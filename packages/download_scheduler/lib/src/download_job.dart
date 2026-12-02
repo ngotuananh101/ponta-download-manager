@@ -11,6 +11,9 @@ class DownloadJob {
     required this.maxConnections,
     required this.sequence,
     this.resumeFrom = const [],
+    this.resumeETag,
+    this.resumeFinalUrl,
+    this.partialPath,
     this.resumeExisting = false,
     this.overwrite = false,
     this.cookie,
@@ -30,6 +33,9 @@ class DownloadJob {
   /// Checkpointed progress to resume from, when this job restarts a
   /// download that already has bytes on disk.
   final List<SegmentProgress> resumeFrom;
+  final String? resumeETag;
+  final Uri? resumeFinalUrl;
+  final String? partialPath;
 
   /// Open the existing partial file instead of creating a new one.
   final bool resumeExisting;

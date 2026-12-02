@@ -11,6 +11,7 @@
   Files.wxs is generated (WiX has no wildcard include); it defines
   FilesComponentGroup with one Component per file, nested Directory
   elements mirroring the Release bundle layout (data/, lib/, bin/, extension/).
+  It also emits the Start Menu shortcut inside the pdm.exe component.
   bin/pdm-native-host.exe and extension/ are copied by CMake and harvested
   with the rest of the bundle. Native messaging registration is per-user
   at app launch, not an elevated MSI custom action.
@@ -28,22 +29,23 @@
     <Media Id="1" Cabinet="media1.cab" EmbedCab="yes" />
     <Feature Id="ProductFeature" Title="Ponta Download Manager" Level="1">
       <ComponentGroupRef Id="FilesComponentGroup" />
-      <ComponentRef Id="ApplicationShortcut" />
     </Feature>
     <StandardDirectory Id="ProgramFiles6432Folder">
-      <Directory Id="INSTALLFOLDER" Name="Ponta Download Manager">
-        <Component Id="ApplicationShortcut" Guid="c8c82c4e-ce1c-4eea-a67e-373d9d4f7b6c">
-          <Shortcut Id="ApplicationStartMenuShortcut"
-                    Name="Ponta Download Manager"
-                    Description="Ponta Download Manager"
-                    Target="[INSTALLFOLDER]pdm.exe"
-                    WorkingDirectory="INSTALLFOLDER" />
-          <RemoveFolder Id="INSTALLFOLDER" On="uninstall" />
-          <RegistryValue Root="HKCU" Key="Software\Ponta\PDM"
-                         Name="installed" Type="integer" Value="1"
-                         KeyPath="yes" />
-        </Component>
-      </Directory>
+      <Directory Id="INSTALLFOLDER" Name="Ponta Download Manager" />
+    </StandardDirectory>
+    <!-- Start Menu directory. The shortcut itself is emitted by
+         generate_wix_files.py inside the generated pdm.exe component,
+         because an advertised shortcut (Advertise="yes") launches its own
+         component's key file. That is the only per-machine shape:
+         ICE43 requires an HKCU key path for a non-advertised shortcut,
+         and this per-machine package may not carry HKCU data (ICE57).
+         ALLUSERS is set (Package scope defaults to per-machine), so
+         ProgramMenuFolder is the All Users Start Menu. The generated
+         RemoveFolder with a distinct Id deletes this folder on uninstall;
+         a RemoveFolder Id is not a Directory reference, so it must not be
+         confused with the Directory Id above. -->
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Directory Id="ApplicationProgramsFolder" Name="Ponta Download Manager" />
     </StandardDirectory>
   </Package>
 </Wix>

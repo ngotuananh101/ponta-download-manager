@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:download_api/download_api.dart';
 import 'package:path/path.dart' as p;
 
+import 'external_tool_process.dart';
 import 'yt_dlp_cookies.dart';
 import 'yt_dlp_progress.dart';
 
@@ -20,13 +21,27 @@ class _RunningDownload {
     required this.controller,
     required this.outputTemplate,
     required this.outputDir,
+    required this.reportFinishedOnStop,
   });
 
   final String downloadId;
   final StreamController<DownloadEvent> controller;
   final String outputTemplate;
   final String outputDir;
+  final bool reportFinishedOnStop;
+  final stopped = Completer<void>();
   Process? process;
+  Timer? killTimer;
+
+  void requestStop() {
+    if (!stopped.isCompleted) stopped.complete();
+    final active = process;
+    if (active == null || killTimer != null) return;
+    active.kill();
+    killTimer = Timer(const Duration(seconds: 1), () {
+      active.kill(ProcessSignal.sigkill);
+    });
+  }
   String? finalPath;
   String lastErrorLine = '';
 
@@ -66,7 +81,8 @@ class _RunningDownload {
 /// Only the download's own stream is exposed; the engine merges it
 /// into its event stream. Pause kills the process and keeps the
 /// partial output; resume re-runs yt-dlp with the same template.
-/// Cancel kills the process and deletes the output.
+/// Cancel kills the process. Only the caller knows whether the
+/// output directory is private and safe to clean up.
 class YtDlpDownloader {
   YtDlpDownloader({
     required this.ytDlpPath,
@@ -101,11 +117,15 @@ class YtDlpDownloader {
   /// for this download; it closes when the download reaches a
   /// terminal state (completed / failed / paused / cancelled). A run
   /// with cookies that fails at format selection is retried once
-  /// without cookies (see [_run]).
+  /// without cookies (see [_run]). Set [reportFinishedOnStop] when the
+  /// caller must publish a successfully staged file even if a stop
+  /// arrived just after the process had finished. The caller owns the
+  /// work directory and its cleanup.
   Stream<DownloadEvent> start({
     required String downloadId,
     required String url,
     required String outputTemplate,
+    bool reportFinishedOnStop = false,
     String? format,
     String? cookie,
     String? referrer,
@@ -118,7 +138,8 @@ class YtDlpDownloader {
       downloadId: downloadId,
       controller: controller,
       outputTemplate: outputTemplate,
-      outputDir: p.dirname(outputTemplate),
+      outputDir: p.absolute(p.dirname(outputTemplate).replaceAll('%%', '%')),
+      reportFinishedOnStop: reportFinishedOnStop,
     );
     _running[downloadId] = running;
     unawaited(
@@ -201,23 +222,23 @@ class YtDlpDownloader {
     // stopped. Now that the process exists, honour the intent; the
     // normal exit path below emits the matching event and completes
     // [running.done], which is what pause()/cancel() wait on.
-    if (running.paused || running.cancelled || running.shuttingDown) {
-      process.kill();
-    }
+    if (running.stopped.isCompleted) running.requestStop();
     // Wait for the output streams to drain, not just for exitCode:
     // exitCode can complete before the last stdout lines (including
     // the printed final path) have been delivered to the listener.
     final stdoutDone = Completer<void>();
     final stderrDone = Completer<void>();
     final stdoutLines = process.stdout
-        .transform(utf8.decoder)
+        .transform(const Utf8Decoder(allowMalformed: true))
         .transform(const LineSplitter());
     final stderrLines = process.stderr
-        .transform(utf8.decoder)
+        .transform(const Utf8Decoder(allowMalformed: true))
         .transform(const LineSplitter());
     final stdoutSub = stdoutLines.listen(
       (line) => _onStdout(running, line),
       onDone: stdoutDone.complete,
+      onError: (Object _, StackTrace _) => stdoutDone.complete(),
+      cancelOnError: true,
     );
     final stderrSub = stderrLines.listen(
       (line) {
@@ -230,8 +251,13 @@ class YtDlpDownloader {
         }
       },
       onDone: stderrDone.complete,
+      onError: (Object _, StackTrace _) => stderrDone.complete(),
+      cancelOnError: true,
     );
     final exitCode = await process.exitCode;
+    running.killTimer?.cancel();
+    running.killTimer = null;
+    running.process = null;
     if (running.shuttingDown) {
       // Engine shutdown: close the stream without an event. The
       // record stays non-terminal so recovery resumes it.
@@ -243,6 +269,8 @@ class YtDlpDownloader {
       // "reaches 100% then starts over" symptom. A finished run is
       // reported like any other; nothing here needs shutting down.
       if (exitCode != 0) {
+        await stdoutSub.cancel();
+        await stderrSub.cancel();
         running.cookieFile?.delete();
         _running.remove(running.downloadId);
         unawaited(running.controller.close());
@@ -258,24 +286,22 @@ class YtDlpDownloader {
       // needed for a paused/cancelled download). Same under
       // shutdown, where a grandchild may hold the pipe open forever:
       // the finished run is reported from the path on disk instead.
-      await stdoutDone.future;
-      await stderrDone.future;
+      await Future.any<void>([
+        Future.wait([stdoutDone.future, stderrDone.future]).then<void>((_) {}),
+        running.stopped.future,
+      ]);
     }
     await stdoutSub.cancel();
     await stderrSub.cancel();
-    if (running.cancelled) {
-      // The process may have exited successfully already: the cancel
-      // then lands while the output is still draining, too late to
-      // stop the transfer. Deleting the file here would throw away a
-      // finished download — and an engine-side delete keeps the file
-      // by default, so the row would vanish along with its output.
-      // Nothing is thrown away unless the run really was stopped.
-      final finished =
-          exitCode == 0 &&
-          (running.finalPath ?? _globFinalPath(running)) != null;
-      if (!finished) {
-        deleteOutput(running.outputTemplate);
+    if (running.reportFinishedOnStop && exitCode == 0 &&
+        (running.cancelled || running.paused)) {
+      final path = _finishedPath(running);
+      if (path != null) {
+        _complete(running, path);
+        return;
       }
+    }
+    if (running.cancelled) {
       _finish(
         running,
         DownloadEvent.stateChanged(
@@ -296,7 +322,7 @@ class YtDlpDownloader {
       return;
     }
     if (exitCode == 0) {
-      final filePath = running.finalPath ?? _globFinalPath(running);
+      final filePath = _finishedPath(running);
       if (filePath == null) {
         _fail(
           running,
@@ -305,13 +331,7 @@ class YtDlpDownloader {
         );
         return;
       }
-      _finish(
-        running,
-        DownloadEvent.completed(
-          downloadId: running.downloadId,
-          filePath: filePath,
-        ),
-      );
+      _complete(running, filePath);
       return;
     }
     final message = running.lastErrorLine.isNotEmpty
@@ -417,61 +437,32 @@ class YtDlpDownloader {
         ],
         url,
       ];
-      Process process;
+      final ProcessResult process;
       try {
-        process = await _processStarter(ytDlpPath, args);
-      } catch (e) {
-        return YtDlpProbeResult(
-          supported: false,
-          errorCode: 'yt-dlp-probe-failed',
-          errorMessage: 'Could not start yt-dlp: $e',
+        process = await runExternalToolProcess(
+          ytDlpPath, args, startProcess: _processStarter, timeout: timeout,
         );
-      }
-      final stdoutBuffer = StringBuffer();
-      final stderrLines = <String>[];
-      final stdoutDone = Completer<void>();
-      final stderrDone = Completer<void>();
-      final stdoutSub = process.stdout
-          .transform(utf8.decoder)
-          .transform(const LineSplitter())
-          .listen(
-            (line) => stdoutBuffer.writeln(line),
-            onDone: stdoutDone.complete,
-          );
-      final stderrSub = process.stderr
-          .transform(utf8.decoder)
-          .transform(const LineSplitter())
-          .listen(
-            (line) {
-              if (line.trim().isNotEmpty) {
-                stderrLines.add(line.trim());
-              }
-            },
-            onDone: stderrDone.complete,
-          );
-      int exitCode;
-      try {
-        exitCode = await process.exitCode.timeout(timeout);
       } on TimeoutException {
-        process.kill();
-        await stdoutSub.cancel();
-        await stderrSub.cancel();
         return const YtDlpProbeResult(
           supported: false,
           errorCode: 'yt-dlp-timeout',
           errorMessage: 'yt-dlp probe timed out',
         );
+      } catch (e) {
+        return YtDlpProbeResult(
+          supported: false,
+          errorCode: 'yt-dlp-probe-failed',
+          errorMessage: scrubCookieMaterial('Could not read yt-dlp output: $e', cookieFile?.file.path),
+        );
       }
-      await stdoutDone.future;
-      await stderrDone.future;
-      await stdoutSub.cancel();
-      await stderrSub.cancel();
+      final stderrLines = const LineSplitter().convert(process.stderr as String)
+          .map((line) => line.trim()).where((line) => line.isNotEmpty);
       // Error lines reach the UI; never surface cookie material.
       final lastError = stderrLines.isEmpty
-          ? 'yt-dlp exited with code $exitCode'
+          ? 'yt-dlp exited with code ${process.exitCode}'
           : scrubCookieMaterial(stderrLines.last, cookieFile?.file.path);
-      if (exitCode == 0) {
-        final result = _probeResultFromJson(stdoutBuffer.toString());
+      if (process.exitCode == 0) {
+        final result = _probeResultFromJson(process.stdout as String);
         if (result != null) {
           return result;
         }
@@ -627,30 +618,31 @@ class YtDlpDownloader {
     }
   }
 
-  /// Fallback when the printed final path was not captured: the
-  /// output file belonging to the template stem, excluding `.part`.
-  String? _globFinalPath(_RunningDownload running) {
+  String? _finishedPath(_RunningDownload running) {
+    final path = running.finalPath;
+    if (path != null &&
+        FileSystemEntity.typeSync(path, followLinks: false) == FileSystemEntityType.file) {
+      return path;
+    }
+    // Only the owner of a private directory can use a disk fallback
+    // when stopping prevented the final stdout line from being read.
+    return running.reportFinishedOnStop ? _stagedFinalPath(running) : null;
+  }
+
+  String? _stagedFinalPath(_RunningDownload running) {
     final stem = p
         .basename(running.outputTemplate)
         .replaceAll('.%(ext)s', '');
-    final dir = Directory(running.outputDir);
-    if (!dir.existsSync()) {
+    try {
+      final outputs = Directory(running.outputDir).listSync(followLinks: false)
+          .whereType<File>()
+          .where((file) => p.basenameWithoutExtension(file.path) == stem &&
+              _outputExtensions.any((ext) => p.extension(file.path) == '.$ext'))
+          .toList();
+      return outputs.length == 1 ? outputs.single.path : null;
+    } on FileSystemException {
       return null;
     }
-    for (final entity in dir.listSync()) {
-      if (entity is! File) {
-        continue;
-      }
-      final name = p.basename(entity.path);
-      if (!_isOwnOutput(name, stem)) {
-        continue;
-      }
-      if (name.endsWith('.part')) {
-        continue;
-      }
-      return entity.path;
-    }
-    return null;
   }
 
   /// Extensions yt-dlp can write for the `-o <stem>.%(ext)s` template
@@ -678,66 +670,11 @@ class YtDlpDownloader {
     'm2ts',
   };
 
-  /// True when [name] is a file yt-dlp wrote for the template with
-  /// this [stem]: `<stem>.<ext>` or a format intermediate
-  /// `<stem>.f<id>.<ext>`, optionally with a `.part` suffix. A plain
-  /// prefix match would also catch unrelated files in the same
-  /// directory, e.g. `<stem>-notes.txt` or `<stem>2.mp4`.
-  static bool _isOwnOutput(String name, String stem) {
-    if (!name.startsWith('$stem.')) {
-      return false;
-    }
-    var rest = name.substring(stem.length + 1);
-    if (rest.endsWith('.part')) {
-      rest = rest.substring(0, rest.length - 5);
-    }
-    final dot = rest.lastIndexOf('.');
-    final ext = dot == -1 ? rest : rest.substring(dot + 1);
-    if (!_outputExtensions.contains(ext)) {
-      return false;
-    }
-    if (dot == -1) {
-      return true;
-    }
-    return RegExp(r'^f\d+$').hasMatch(rest.substring(0, dot));
-  }
-
-  /// Deletes this download's own output files for the template
-  /// (the finished file and any partials). Used by cancel and
-  /// retry, where the download is restarted from scratch.
-  void deleteOutput(String outputTemplate) {
-    _deleteMatching(outputTemplate, partialOnly: false);
-  }
-
-  /// Deletes only this download's own `.part` files for the
-  /// template. Used by delete, where a finished file on disk is kept.
-  void deletePartial(String outputTemplate) {
-    _deleteMatching(outputTemplate, partialOnly: true);
-  }
-
-  void _deleteMatching(String outputTemplate, {required bool partialOnly}) {
-    final stem = p.basename(outputTemplate).replaceAll('.%(ext)s', '');
-    final dir = Directory(p.dirname(outputTemplate));
-    if (!dir.existsSync()) {
-      return;
-    }
-    for (final entity in dir.listSync()) {
-      if (entity is! File) {
-        continue;
-      }
-      final name = p.basename(entity.path);
-      if (!_isOwnOutput(name, stem)) {
-        continue;
-      }
-      if (partialOnly && !name.endsWith('.part')) {
-        continue;
-      }
-      try {
-        entity.deleteSync();
-      } catch (_) {
-        // Best effort: the file may already be gone.
-      }
-    }
+  void _complete(_RunningDownload running, String path) {
+    _finish(running, DownloadEvent.completed(
+      downloadId: running.downloadId,
+      filePath: path,
+    ));
   }
 
   void _fail(_RunningDownload running, String code, String message) {
@@ -768,20 +705,30 @@ class YtDlpDownloader {
       return;
     }
     running.paused = true;
-    running.process?.kill();
-    await running.done.future;
+    await _stopAndWait(running);
   }
 
-  /// Kills the process and deletes the output/partial (cancel).
-  /// Waits until the run is fully cleaned up.
+  /// Kills the process and waits until it has stopped. The caller may
+  /// then clean up any work directory it owns.
   Future<void> cancel(String downloadId) async {
     final running = _running[downloadId];
     if (running == null) {
       return;
     }
     running.cancelled = true;
-    running.process?.kill();
-    await running.done.future;
+    await _stopAndWait(running);
+  }
+
+  Future<void> _stopAndWait(_RunningDownload running) async {
+    running.requestStop();
+    // Do not report success or let the caller remove the staging directory
+    // while an unresponsive process might still be writing to it.
+    await running.done.future.timeout(const Duration(seconds: 3), onTimeout: () {
+      throw const DownloadError(
+        'yt-dlp-stop-timeout',
+        'yt-dlp did not stop in time',
+      );
+    });
   }
 
   /// Kills all running processes without emitting a terminal event
@@ -791,7 +738,7 @@ class YtDlpDownloader {
     final runs = _running.values.toList();
     for (final running in runs) {
       running.shuttingDown = true;
-      running.process?.kill();
+      running.requestStop();
     }
     // Wait for every run to settle before returning. A run that has
     // already exited still has an outcome to report (see _run), and

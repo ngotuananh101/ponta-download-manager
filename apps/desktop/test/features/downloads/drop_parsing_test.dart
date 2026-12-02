@@ -52,6 +52,16 @@ void main() {
       expect(result.urls, isEmpty);
     });
 
+    test('http(s) URIs with no host are skipped', () {
+      final result = parseDroppedContent(
+        const DropPayload(
+          uris: ['http:///f.zip', 'http://:9/g.zip', 'http://'],
+          text: 'http://example.com/a.zip\n',
+        ),
+      );
+      expect(result.urls, ['http://example.com/a.zip']);
+    });
+
     test('a .torrent file is flagged, other files are flagged separately', () {
       final result = parseDroppedContent(
         const DropPayload(

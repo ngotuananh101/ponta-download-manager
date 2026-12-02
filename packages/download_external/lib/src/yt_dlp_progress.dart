@@ -298,8 +298,14 @@ class YtDlpProgressTracker {
       }
     }
     final plan = _plan;
-    if (plan != null) {
-      return _updateWithPlan(plan, stream);
+    if (plan != null && stream.formatId.isNotEmpty) {
+      if (plan.formatIds.contains(stream.formatId) &&
+          _doneBytes.keys.every(plan.formatIds.contains)) {
+        return _updateWithPlan(plan, stream);
+      }
+      // A fallback format invalidates the plan. Count actual transfers
+      // from now on, including when a planned format follows the fallback.
+      _plan = null;
     }
     return _updateWithoutPlan(stream);
   }
@@ -340,11 +346,6 @@ class YtDlpProgressTracker {
   /// goes on, which makes the reported percent fall back on its own.
   int? _runTotal(YtDlpStreamPlan plan, YtDlpStreamUpdate stream) {
     final current = plan.formatIds.indexOf(stream.formatId);
-    if (current < 0) {
-      // yt-dlp downloaded a format the plan did not name (a fallback
-      // pick), so the plan cannot size this run.
-      return null;
-    }
     var total = 0;
     for (var i = 0; i < plan.formatIds.length; i++) {
       final known = i == current

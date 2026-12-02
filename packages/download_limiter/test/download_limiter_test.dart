@@ -185,6 +185,40 @@ void main() {
       // The large request still completes once the refill covers it.
       await large;
     });
+
+    test('a zero rate is unlimited rather than a crash', () async {
+      // The CLI `--limit 0` and the IPC `bytesPerSecond: 0` are accepted
+      // by their contracts. Zero means "no limit", the same wire value as
+      // null, and must never divide by zero in _pump.
+      final bucket = TokenBucket(rateBytesPerSecond: 0);
+      addTearDown(bucket.dispose);
+      expect(bucket.rateBytesPerSecond, isNull);
+      final stopwatch = Stopwatch()..start();
+      await bucket.acquire(1024 * 1024);
+      expect(stopwatch.elapsedMilliseconds, lessThan(500));
+    });
+
+    test('setRate(0) makes the bucket unlimited and wakes waiters', () async {
+      final bucket = TokenBucket(rateBytesPerSecond: 512);
+      addTearDown(bucket.dispose);
+      await bucket.acquire(512);
+      final stopwatch = Stopwatch()..start();
+      final waiting = bucket.acquire(2048);
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+      // Without normalization this throws UnsupportedError (Infinity).
+      bucket.setRate(0);
+      await waiting;
+      expect(bucket.rateBytesPerSecond, isNull);
+      expect(stopwatch.elapsedMilliseconds, lessThan(2000));
+      // A later positive rate restores limiting. The burst keeps the
+      // previous cap (an unlimited interval does not grow it).
+      bucket.setRate(1024);
+      expect(bucket.rateBytesPerSecond, 1024);
+      expect(bucket.burstBytes, 512);
+      final limited = Stopwatch()..start();
+      await bucket.acquire(2048);
+      expect(limited.elapsedMilliseconds, greaterThanOrEqualTo(800));
+    });
   });
 
   group('BandwidthLimiter', () {
@@ -216,6 +250,26 @@ void main() {
       limiter.setGlobalLimit(null);
       await waiting;
       expect(stopwatch.elapsedMilliseconds, lessThan(2000));
+    });
+
+    test('a zero limit is unlimited at every level', () async {
+      final limiter = BandwidthLimiter(
+        globalBytesPerSecond: 0,
+        perDownloadBytesPerSecond: 0,
+      );
+      addTearDown(limiter.dispose);
+      final stopwatch = Stopwatch()..start();
+      await Future.wait([
+        limiter.acquire('a', 1024 * 1024),
+        limiter.acquire('b', 1024 * 1024),
+      ]);
+      expect(stopwatch.elapsedMilliseconds, lessThan(500));
+      limiter.setGlobalLimit(0);
+      limiter.setPerDownloadLimit(0);
+      limiter.setDownloadLimit('a', 0);
+      final unlimited = Stopwatch()..start();
+      await limiter.acquire('a', 1024 * 1024);
+      expect(unlimited.elapsedMilliseconds, lessThan(500));
     });
 
     test('per-download override survives a default change', () async {

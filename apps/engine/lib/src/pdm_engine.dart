@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:math';
 
 import 'package:download_api/download_api.dart';
 import 'package:download_integrity/download_integrity.dart';
@@ -161,6 +162,9 @@ class PdmEngine implements DownloadEngine {
   final _events = StreamController<DownloadEvent>.broadcast();
   StreamSubscription<DownloadEvent>? _schedulerSub;
   final _ytDlpSubs = <String, StreamSubscription<DownloadEvent>>{};
+  // A row may be gone while its last completion is still being delivered.
+  // True means the user also asked to discard the produced file.
+  final _ytDlpDeleting = <String, bool>{};
   final _toolsBusyEvents = StreamController<bool>.broadcast();
   var _externalOperations = 0;
   var _toolsMaintenance = false;
@@ -351,11 +355,44 @@ class PdmEngine implements DownloadEngine {
     return _ytDlp;
   }
 
-  /// The yt-dlp `-o` template for a record: the file stem with
-  /// `%(ext)s`, so yt-dlp chooses the container (mp4/mkv) itself.
-  String _ytDlpTemplate(DownloadRecord record) {
-    final stem = p.basenameWithoutExtension(record.fileName);
-    return p.join(record.directory, '$stem.%(ext)s');
+  /// Each media download writes into a private work directory on the
+  /// destination filesystem. The stored path survives pause and restart.
+  DownloadRecord _withYtDlpWorkDirectory(DownloadRecord record) {
+    if (_hasYtDlpWorkDirectory(record)) {
+      final type = FileSystemEntity.typeSync(
+        record.partialPath, followLinks: false,
+      );
+      if (type == FileSystemEntityType.directory) return record;
+      if (type != FileSystemEntityType.notFound) {
+        throw const DownloadError(
+          'yt-dlp-work-dir', 'Media work path is not a directory',
+        );
+      }
+    }
+    final parent = Directory(p.normalize(p.absolute(record.directory)))
+      ..createSync(recursive: true);
+    final work = parent.createTempSync('.pdm-media-');
+    final next = record.copyWith(partialPath: work.path);
+    _store.upsertDownload(next);
+    return next;
+  }
+
+  bool _hasYtDlpWorkDirectory(DownloadRecord record) =>
+      record.hasOwnedPartialPath &&
+      p.basename(record.partialPath).startsWith('.pdm-media-') &&
+      p.equals(p.dirname(record.partialPath), p.normalize(p.absolute(record.directory)));
+
+  void _deleteYtDlpWorkDirectory(DownloadRecord record) {
+    if (!_hasYtDlpWorkDirectory(record)) return;
+    final path = record.partialPath;
+    try {
+      if (FileSystemEntity.typeSync(path, followLinks: false) ==
+          FileSystemEntityType.directory) {
+        Directory(path).deleteSync(recursive: true);
+      }
+    } on FileSystemException catch (e) {
+      _log.warning('Could not remove the media work directory for ${record.id}', e);
+    }
   }
 
   /// Caps a probe result at the best 30 formats (best first), so the
@@ -431,18 +468,39 @@ class PdmEngine implements DownloadEngine {
       return;
     }
     final headers = _headersFor(record.id, record.url);
-    final sub = downloader
-        .start(
-          downloadId: record.id,
-          url: record.url,
-          outputTemplate: _ytDlpTemplate(record),
-          format: _formatArgFor(record),
-          cookie: headers?.cookie,
-          referrer: headers?.referrer,
-        )
-        .listen(_onYtDlpEvent);
-    _ytDlpSubs[record.id] = sub;
-    _notifyToolsBusy();
+    try {
+      final staged = _withYtDlpWorkDirectory(record);
+      // Use a fixed basename so yt-dlp never interprets a user file
+      // name as an output-template expression.
+      final template = p.join(
+        staged.partialPath.replaceAll('%', '%%'), 'media.%(ext)s',
+      );
+      final sub = downloader
+          .start(
+            downloadId: staged.id,
+            url: staged.url,
+            outputTemplate: template,
+            reportFinishedOnStop: true,
+            format: _formatArgFor(staged),
+            cookie: headers?.cookie,
+            referrer: headers?.referrer,
+          )
+          .listen((event) => _onYtDlpEvent(staged, event));
+      _ytDlpSubs[staged.id] = sub;
+      _notifyToolsBusy();
+    } on FileSystemException catch (e) {
+      _onYtDlpEvent(record, DownloadEvent.failed(
+        downloadId: record.id,
+        code: 'yt-dlp-work-dir',
+        message: e.message,
+      ));
+    } on DownloadError catch (e) {
+      _onYtDlpEvent(record, DownloadEvent.failed(
+        downloadId: record.id,
+        code: e.code,
+        message: e.message,
+      ));
+    }
   }
 
   /// Forwards scheduler events to the engine stream and finalizes
@@ -455,7 +513,8 @@ class PdmEngine implements DownloadEngine {
     // instead of failing: the failed event is swallowed and the
     // download restarts from the mirror URL.
     final failedOver = event.maybeWhen(
-      failed: (downloadId, _, _) => _tryFailOver(downloadId),
+      failed: (downloadId, code, _) => !_disposed &&
+          code != 'file-exists' && _tryFailOver(downloadId),
       orElse: () => false,
     );
     if (failedOver) return;
@@ -515,13 +574,8 @@ class PdmEngine implements DownloadEngine {
     final mirrorUrl = record.mirrors[next];
     // A resume would need the primary's validators, which the
     // mirror may not honour: restart from scratch.
-    final partial = File(record.partialPath);
-    if (partial.existsSync()) {
-      partial.deleteSync();
-    }
-    // Same destination as the failed attempt: overwrite, or the
-    // sink factory refuses it when a finished file is already
-    // there (a retry of a completed download failing over).
+    _deleteOwnedPartial(record);
+    final partialPath = _newPartialPath(record.directory);
     final headers = _headersFor(downloadId, mirrorUrl);
     _scheduler.enqueue(
       id: downloadId,
@@ -530,23 +584,20 @@ class PdmEngine implements DownloadEngine {
       directory: record.directory,
       priority: record.priority,
       maxConnections: record.maxConnections,
-      overwrite: true,
+      overwrite: record.overwrite,
+      partialPath: partialPath,
       cookie: headers?.cookie,
       referrer: headers?.referrer,
     );
-    _store.upsertDownload(
-      DownloadRecord(
-        id: record.id,
-        url: record.url,
-        fileName: record.fileName,
-        directory: record.directory,
+    _store.saveCheckpoint(
+      record.copyWith(
         status: DownloadStatus.queued,
-        priority: record.priority,
-        maxConnections: record.maxConnections,
-        createdAt: record.createdAt,
-        mirrors: record.mirrors,
-        tags: record.tags,
+        downloadedBytes: 0,
+        totalBytes: -1,
+        clearETag: true,
+        partialPath: partialPath,
       ),
+      const [],
     );
     return true;
   }
@@ -566,10 +617,25 @@ class PdmEngine implements DownloadEngine {
   /// Forwards a yt-dlp event to the engine stream and updates the
   /// store record the same way the scheduler's writer does for
   /// native downloads.
-  void _onYtDlpEvent(DownloadEvent event) {
+  void _onYtDlpEvent(DownloadRecord staged, DownloadEvent event) {
     if (_storeClosed) {
       // The app has finished shutting down: no row left to settle and
       // no consumer for the event.
+      return;
+    }
+    final current = _storedRecord(staged.id);
+    if (event is DownloadCompleted) {
+      // Keep all filesystem publication and row/event updates in one
+      // synchronous turn so a late stop cannot observe half the result.
+      final keepFile = current != null || _ytDlpDeleting[staged.id] == false;
+      if (keepFile) {
+        event = _publishYtDlpOutput(current ?? staged, event);
+      }
+    }
+    if (current == null) {
+      // Deleting a row can still leave a finished file, but must not
+      // send another event for the missing row.
+      if (event is! DownloadProgress) _pruneYtDlpSub(staged.id);
       return;
     }
     if (_disposed) {
@@ -626,6 +692,45 @@ class PdmEngine implements DownloadEngine {
     );
   }
 
+  DownloadEvent _publishYtDlpOutput(
+    DownloadRecord record,
+    DownloadCompleted event,
+  ) {
+    try {
+      final source = File(event.filePath);
+      if (!_hasYtDlpWorkDirectory(record) ||
+          !p.equals(p.dirname(source.path), record.partialPath) ||
+          FileSystemEntity.typeSync(source.path, followLinks: false) !=
+              FileSystemEntityType.file) {
+        throw const DownloadError(
+          'yt-dlp-no-output',
+          'yt-dlp did not produce a file in its work directory',
+        );
+      }
+      final stem = p.basenameWithoutExtension(record.fileName);
+      final name = '$stem${p.extension(source.path)}';
+      final destination = p.join(record.directory, name);
+      if (record.overwrite && p.equals(destination, record.destinationPath)) {
+        source.renameSync(destination);
+      } else {
+        publishWithoutReplacing(source, destination);
+      }
+      _deleteYtDlpWorkDirectory(record);
+      return DownloadEvent.completed(
+        downloadId: record.id,
+        filePath: destination,
+      );
+    } on DownloadError catch (e) {
+      return DownloadEvent.failed(
+        downloadId: record.id, code: e.code, message: e.message,
+      );
+    } on FileSystemException catch (e) {
+      return DownloadEvent.failed(
+        downloadId: record.id, code: 'finish-failed', message: e.message,
+      );
+    }
+  }
+
   /// Stores the finished file of a yt-dlp run: the file name is the
   /// real file yt-dlp produced, which may differ from the playlist
   /// name (live.m3u8 -> live.mp4), and destinationPath is derived
@@ -661,10 +766,27 @@ class PdmEngine implements DownloadEngine {
     );
   }
 
-  /// A destination is taken when the file is on disk or a stored
-  /// download already claims it. The store check closes the race
-  /// where two renames pick the same free name while neither file
-  /// exists yet (the first download is still in flight).
+  /// Keep work files on the destination filesystem without claiming a
+  /// pre-existing file named after the destination.
+  String _newPartialPath(String directory) {
+    final random = Random.secure();
+    final token = List.generate(
+      16, (_) => random.nextInt(256).toRadixString(16).padLeft(2, '0'),
+    ).join();
+    return p.join(directory, '.pdm-$token.partial');
+  }
+
+  void _deleteOwnedPartial(DownloadRecord record) {
+    if (!record.hasOwnedPartialPath) return;
+    try {
+      final partial = File(record.partialPath);
+      if (partial.existsSync()) partial.deleteSync();
+    } on FileSystemException catch (e) {
+      _log.warning('Could not remove the partial for ${record.id}', e);
+    }
+  }
+
+  /// A destination is taken when it exists or a stored download claims it.
   bool _isDestinationTaken(String path) {
     if (File(path).existsSync()) return true;
     return _store.listDownloads().any((r) => r.destinationPath == path);
@@ -674,10 +796,11 @@ class PdmEngine implements DownloadEngine {
   Future<ProbeResult> probeUrl(String url) async {
     _throwIfDisposed();
     final uri = Uri.tryParse(url);
-    if (uri == null || !(uri.scheme == 'http' || uri.scheme == 'https')) {
+    if (uri == null || uri.host.isEmpty ||
+        !(uri.scheme == 'http' || uri.scheme == 'https')) {
       throw const DownloadError(
         'invalid-url',
-        'URL must start with http:// or https://',
+        'URL must start with http:// or https:// and include a host',
       );
     }
     if (_isStreamingPlaylist(url)) {
@@ -707,10 +830,11 @@ class PdmEngine implements DownloadEngine {
   Future<YtDlpProbeResult> _probeYtDlp(String url, {String? cookie, String? referrer}) async {
     _throwIfDisposed();
     final uri = Uri.tryParse(url);
-    if (uri == null || !(uri.scheme == 'http' || uri.scheme == 'https')) {
+    if (uri == null || uri.host.isEmpty ||
+        !(uri.scheme == 'http' || uri.scheme == 'https')) {
       throw const DownloadError(
         'invalid-url',
-        'URL must start with http:// or https://',
+        'URL must start with http:// or https:// and include a host',
       );
     }
     // The downloader never throws for a yt-dlp failure: it returns a
@@ -756,6 +880,14 @@ class PdmEngine implements DownloadEngine {
 
   Future<DownloadInfo> _createDownload(CreateDownloadRequest request) async {
     _throwIfDisposed();
+    final uri = Uri.tryParse(request.url);
+    if (uri == null || uri.host.isEmpty ||
+        !(uri.scheme == 'http' || uri.scheme == 'https')) {
+      throw const DownloadError(
+        'invalid-url',
+        'URL must start with http:// or https:// and include a host',
+      );
+    }
     final destination = request.destination;
     var directory = p.dirname(destination);
     if (directory == '.') {
@@ -763,7 +895,7 @@ class PdmEngine implements DownloadEngine {
     }
     var fileName = p.basename(destination);
     if (fileName.isEmpty) {
-      final segments = Uri.parse(request.url).pathSegments;
+      final segments = uri.pathSegments;
       fileName = segments.isNotEmpty ? segments.last : 'download';
       if (fileName.isEmpty) {
         fileName = 'download';
@@ -810,6 +942,7 @@ class PdmEngine implements DownloadEngine {
         url: request.url,
         fileName: fileName,
         directory: directory,
+        overwrite: request.conflictPolicy == FileConflictPolicy.overwrite,
         status: request.paused
             ? DownloadStatus.paused
             : DownloadStatus.queued,
@@ -833,7 +966,7 @@ class PdmEngine implements DownloadEngine {
         _requestHeaders[id] = (
           cookie: request.cookie,
           referrer: request.referrer,
-          origin: Uri.parse(request.url).origin,
+          origin: uri.origin,
         );
       }
       if (request.ytDlpFormat != null) {
@@ -846,6 +979,8 @@ class PdmEngine implements DownloadEngine {
       }
       return _infoFromRecord(record);
     }
+    final partialPath = _newPartialPath(directory);
+    final overwrite = request.conflictPolicy == FileConflictPolicy.overwrite;
     final id = _scheduler.enqueue(
       url: request.url,
       fileName: fileName,
@@ -853,7 +988,8 @@ class PdmEngine implements DownloadEngine {
       priority: request.priority ?? 0,
       maxConnections:
           request.maxConnections ?? config.maxConnectionsPerDownload,
-      overwrite: request.conflictPolicy == FileConflictPolicy.overwrite,
+      overwrite: overwrite,
+      partialPath: partialPath,
       paused: request.paused,
       cookie: request.cookie,
       referrer: request.referrer,
@@ -862,7 +998,7 @@ class PdmEngine implements DownloadEngine {
       _requestHeaders[id] = (
         cookie: request.cookie,
         referrer: request.referrer,
-        origin: Uri.parse(request.url).origin,
+        origin: uri.origin,
       );
     }
     final record = DownloadRecord(
@@ -870,6 +1006,8 @@ class PdmEngine implements DownloadEngine {
       url: request.url,
       fileName: fileName,
       directory: directory,
+      partialPath: partialPath,
+      overwrite: overwrite,
       status: request.paused
           ? DownloadStatus.paused
           : DownloadStatus.queued,
@@ -1057,6 +1195,9 @@ class PdmEngine implements DownloadEngine {
       // rewriting the store to cancelled would leave the two
       // disagreeing.
       final current = _liveRecord(downloadId);
+      if (current != null && current.status != DownloadStatus.completed) {
+        _deleteYtDlpWorkDirectory(current);
+      }
       if (current != null &&
           (current.status == DownloadStatus.completed ||
               current.status == DownloadStatus.cancelled)) {
@@ -1156,25 +1297,21 @@ class PdmEngine implements DownloadEngine {
           'ffmpeg and yt-dlp are required to retry this download.',
         );
       }
-      downloader.deleteOutput(_ytDlpTemplate(current));
-      final ytPartial = File(current.partialPath);
-      if (ytPartial.existsSync()) {
-        ytPartial.deleteSync();
-      }
-      _store.upsertDownload(
-        DownloadRecord(
-          id: current.id,
-          url: current.url,
-          fileName: current.fileName,
-          directory: current.directory,
-          status: DownloadStatus.queued,
-          priority: current.priority,
-          maxConnections: current.maxConnections,
-          mirrors: current.mirrors,
-          tags: current.tags,
-          createdAt: current.createdAt,
-        ),
+      _deleteYtDlpWorkDirectory(current);
+      final next = DownloadRecord(
+        id: current.id,
+        url: current.url,
+        fileName: current.fileName,
+        directory: current.directory,
+        status: DownloadStatus.queued,
+        priority: current.priority,
+        maxConnections: current.maxConnections,
+        mirrors: current.mirrors,
+        tags: current.tags,
+        overwrite: current.overwrite || current.status == DownloadStatus.completed,
+        createdAt: current.createdAt,
       );
+      _store.upsertDownload(next);
       // Announce the restart before the first progress line, for the
       // same reason as resume: the UI keeps a failed row at Failed
       // when progress arrives.
@@ -1184,7 +1321,7 @@ class PdmEngine implements DownloadEngine {
           status: DownloadStatus.queued,
         ),
       );
-      _startYtDlp(current, downloader);
+      _startYtDlp(next, downloader);
       return;
     }
     if (record.status == DownloadStatus.queued ||
@@ -1197,10 +1334,10 @@ class PdmEngine implements DownloadEngine {
       // Retry is for a settled row.
       return;
     }
-    final partial = File(record.partialPath);
-    if (partial.existsSync()) {
-      partial.deleteSync();
-    }
+    _deleteOwnedPartial(record);
+    final partialPath = _newPartialPath(record.directory);
+    final overwrite =
+        record.overwrite || record.status == DownloadStatus.completed;
     // Retry reuses the same id: the same row restarts (like IDM/FDM),
     // so no fresh id is generated and no other download can be
     // overwritten. The scheduler's explicit-id path also advances its
@@ -1220,11 +1357,12 @@ class PdmEngine implements DownloadEngine {
       directory: record.directory,
       priority: record.priority,
       maxConnections: record.maxConnections,
-      overwrite: true,
+      overwrite: overwrite,
+      partialPath: partialPath,
       cookie: headers?.cookie,
       referrer: headers?.referrer,
     );
-    _store.upsertDownload(
+    _store.saveCheckpoint(
       DownloadRecord(
         id: record.id,
         url: record.url,
@@ -1235,8 +1373,11 @@ class PdmEngine implements DownloadEngine {
         maxConnections: record.maxConnections,
         mirrors: record.mirrors,
         tags: record.tags,
+        partialPath: partialPath,
+        overwrite: overwrite,
         createdAt: record.createdAt,
       ),
+      const [],
     );
   }
 
@@ -1267,18 +1408,14 @@ class PdmEngine implements DownloadEngine {
       // and must not announce a status for a row that is gone.
       _claimIntent(downloadId);
       _store.deleteDownload(downloadId);
-      final downloader = await _ytDlpDownloader();
-      await downloader?.cancel(downloadId);
-      if (deleteFile) {
-        // Delete the produced file (and any partial) too.
-        downloader?.deleteOutput(_ytDlpTemplate(record));
-      } else {
-        // Drop yt-dlp partials; the finished file (if any) is kept.
-        downloader?.deletePartial(_ytDlpTemplate(record));
-      }
-      final ytPartial = File(record.partialPath);
-      if (ytPartial.existsSync()) {
-        ytPartial.deleteSync();
+      _ytDlpDeleting[downloadId] = deleteFile;
+      try {
+        // A stopped row needs no tool lookup. The instance that started
+        // a live run is already available here.
+        await _ytDlp?.cancel(downloadId);
+        _deleteYtDlpWorkDirectory(record);
+      } finally {
+        _ytDlpDeleting.remove(downloadId);
       }
     } else {
       // Stop the download if it is running or queued. The scheduler
@@ -1287,12 +1424,10 @@ class PdmEngine implements DownloadEngine {
       _scheduler.cancel(downloadId);
       // Drop the partial file so it does not linger as an orphan. The
       // finished file (if any) is kept on disk unless deleteFile.
-      final partial = File(record.partialPath);
-      if (partial.existsSync()) {
-        partial.deleteSync();
-      }
+      _deleteOwnedPartial(record);
     }
-    if (deleteFile) {
+    if (deleteFile && record.status == DownloadStatus.completed) {
+      // A reserved path is not evidence that this download published a file.
       // Best-effort: a missing or undeletable file never blocks
       // deleting the record. For a completed playlist this is the
       // produced file (the record's fileName was updated on
@@ -1307,14 +1442,8 @@ class PdmEngine implements DownloadEngine {
         // Ignore: the record is deleted below regardless.
       }
     }
-    if (!_disposed) {
-      // The yt-dlp branch deleted the record before its await; this
-      // second delete is for the scheduler branch. The app can quit in
-      // the window the yt-dlp branch waits in, and dispose() closes
-      // the store: writing it afterwards throws out of a
-      // fire-and-forget UI action.
-      _store.deleteDownload(downloadId);
-    }
+    // The media branch deleted its record before waiting for the run.
+    if (!_isYtDlpDownload(record)) _store.deleteDownload(downloadId);
   }
 
   @override
@@ -1331,19 +1460,15 @@ class PdmEngine implements DownloadEngine {
       return;
     }
     if (_isYtDlpDownload(record)) {
-      final downloader = await _ytDlpDownloader();
-      // Delete the produced file (and any partial) too.
-      downloader?.deleteOutput(_ytDlpTemplate(record));
-      final ytPartial = File(record.partialPath);
-      if (ytPartial.existsSync()) {
-        ytPartial.deleteSync();
+      if (!_ytDlpSubs.containsKey(downloadId)) {
+        _deleteYtDlpWorkDirectory(record);
       }
     } else {
       // Drop the partial file so it does not linger as an orphan.
-      final partial = File(record.partialPath);
-      if (partial.existsSync()) {
-        partial.deleteSync();
-      }
+      _deleteOwnedPartial(record);
+    }
+    if (record.status != DownloadStatus.completed) {
+      return;
     }
     // Best-effort: a missing or undeletable file is not an error.
     // For a completed playlist this is the produced file (the
@@ -1428,10 +1553,11 @@ class PdmEngine implements DownloadEngine {
   @override
   Future<void> changeUrl(String downloadId, String url) async {
     final uri = Uri.tryParse(url);
-    if (uri == null || !(uri.scheme == 'http' || uri.scheme == 'https')) {
+    if (uri == null || uri.host.isEmpty ||
+        !(uri.scheme == 'http' || uri.scheme == 'https')) {
       throw const DownloadError(
         'invalid-url',
-        'URL must start with http:// or https://',
+        'URL must start with http:// or https:// and include a host',
       );
     }
     final record = _store.getDownload(downloadId);
@@ -1450,6 +1576,8 @@ class PdmEngine implements DownloadEngine {
         status: record.status,
         downloadedBytes: record.downloadedBytes,
         totalBytes: record.totalBytes,
+        partialPath: record.hasOwnedPartialPath ? record.partialPath : null,
+        overwrite: record.overwrite,
         priority: record.priority,
         maxConnections: record.maxConnections,
         mirrors: record.mirrors,
@@ -1462,10 +1590,11 @@ class PdmEngine implements DownloadEngine {
   @override
   Future<void> addMirror(String downloadId, String url) async {
     final uri = Uri.tryParse(url);
-    if (uri == null || !(uri.scheme == 'http' || uri.scheme == 'https')) {
+    if (uri == null || uri.host.isEmpty ||
+        !(uri.scheme == 'http' || uri.scheme == 'https')) {
       throw const DownloadError(
         'invalid-url',
-        'URL must start with http:// or https://',
+        'URL must start with http:// or https:// and include a host',
       );
     }
     final record = _store.getDownload(downloadId);
@@ -1628,12 +1757,7 @@ class PdmEngine implements DownloadEngine {
       return;
     }
     _disposed = true;
-    // The scheduler's shutdown cancels paused tasks; remember them so
-    // their records stay paused and the next startup can resume them.
-    final paused = _store
-        .listNonTerminal()
-        .where((r) => r.status == DownloadStatus.paused)
-        .toList();
+    _writer.beginShutdown();
     await _ytDlp?.shutdown();
     // Iterate a snapshot: the map is not touched again below, and a
     // subscription cancelled here can deliver a last event. Clearing
@@ -1643,8 +1767,13 @@ class PdmEngine implements DownloadEngine {
     for (final sub in subs) {
       await sub.cancel();
     }
+    // Signal cancellation before shutting down connections, including
+    // requests whose headers have not arrived yet. Keep listening until
+    // the scheduler settles any publication that had already started.
+    final schedulerShutdown = _scheduler.dispose();
+    _transport.close();
+    await schedulerShutdown;
     await _schedulerSub?.cancel();
-    await _scheduler.dispose();
     _requestHeaders.clear();
     _ytDlpFormats.clear();
     _intentSeq.clear();
@@ -1652,16 +1781,7 @@ class PdmEngine implements DownloadEngine {
     await _writer.dispose();
     await _events.close();
     await _toolsBusyEvents.close();
-    for (final record in paused) {
-      final current = _store.getDownload(record.id);
-      if (current != null && current.status == DownloadStatus.cancelled) {
-        _store.upsertDownload(
-          current.copyWith(status: DownloadStatus.paused),
-        );
-      }
-    }
     _limiter.dispose();
-    _transport.close();
     _storeClosed = true;
     _store.close();
   }
@@ -1670,12 +1790,14 @@ class PdmEngine implements DownloadEngine {
     try {
       final sink = job.resumeExisting
           ? await FileChunkSink.openExisting(
-              partialPath: p.join(job.directory, '${job.fileName}.partial'),
+              partialPath: job.partialPath!,
               filePath: p.join(job.directory, job.fileName),
+              overwrite: job.overwrite,
             )
           : await FileChunkSink.create(
               directory: job.directory,
               fileName: job.fileName,
+              partialPath: job.partialPath,
               overwrite: job.overwrite,
             );
       final task = DownloadTask(
@@ -1687,6 +1809,8 @@ class PdmEngine implements DownloadEngine {
         limiter: _limiter,
         priority: job.priority,
         resumeFrom: job.resumeFrom,
+        resumeETag: job.resumeETag,
+        resumeFinalUrl: job.resumeFinalUrl,
         cookie: job.cookie,
         referrer: job.referrer,
       );
@@ -1698,20 +1822,10 @@ class PdmEngine implements DownloadEngine {
         // retry is already running and tracked), and _start is about to
         // throw this one away. Return it unregistered.
         //
-        // The partial this attempt opened is nobody's now, and it must
-        // not outlive it: a retry creates the same path exclusively and
-        // fails with `file-exists` when the orphan is there, so the
-        // download would fail before its first request. Only this
-        // attempt can own the file: the exclusive create means the
-        // replacement's own create either failed or comes after this
-        // one is gone.
-        //
-        // Shutting down is different: nothing replaces the attempt
-        // then, and a resumed sink's partial is the only copy of the
-        // bytes downloaded so far. Close it and leave the file, the
-        // same as the scheduler does for every task it discards on
-        // dispose.
-        if (!_disposed) {
+        // Discard only the file created by this abandoned factory.
+        // During Quit, or if the factory reopened a checkpoint, leave
+        // it on disk for recovery instead.
+        if (!_disposed && !job.resumeExisting) {
           await _discardSink(sink);
         }
         return ScheduledTask(task, sink);
@@ -1751,8 +1865,8 @@ class PdmEngine implements DownloadEngine {
         _store.upsertDownload(
           record.copyWith(
             status: DownloadStatus.failed,
-            errorCode: 'factory-failed',
-            errorMessage: e.toString(),
+            errorCode: e is DownloadError ? e.code : 'factory-failed',
+            errorMessage: e is DownloadError ? e.message : e.toString(),
           ),
         );
       }
@@ -1856,15 +1970,10 @@ class PdmEngine implements DownloadEngine {
     // a queued/downloading one is resumed through the downloader
     // (yt-dlp resumes from its partial when present). Terminal
     // records are left alone.
-    final ytDlpRecords = <DownloadRecord>[];
-    final nativeDecisions = <RecoveryDecision>[];
-    for (final decision in Recovery(_store).reconcile()) {
-      if (_isYtDlpDownload(decision.record)) {
-        ytDlpRecords.add(decision.record);
-      } else {
-        nativeDecisions.add(decision);
-      }
-    }
+    final ytDlpRecords = _store.listNonTerminal().where(_isYtDlpDownload);
+    final nativeDecisions = Recovery(_store).reconcile(
+      include: (record) => !_isYtDlpDownload(record),
+    );
     for (final record in ytDlpRecords) {
       final paused = record.status == DownloadStatus.paused;
       if (record.status == DownloadStatus.completed ||
@@ -1889,7 +1998,13 @@ class PdmEngine implements DownloadEngine {
       // it later resumes from the right place. Only queued and
       // downloading records resume automatically.
       final paused = record.status == DownloadStatus.paused;
-      switch (decision.action) {
+      // Legacy destination-derived partials have no reliable ownership.
+      // Leave those files untouched and start a new owned partial.
+      final action = decision.action == RecoveryAction.resume &&
+              !record.hasOwnedPartialPath
+          ? RecoveryAction.restart
+          : decision.action;
+      switch (action) {
         case RecoveryAction.resume:
           _scheduler.enqueue(
             id: record.id,
@@ -1908,6 +2023,13 @@ class PdmEngine implements DownloadEngine {
                   ),
                 )
                 .toList(),
+            resumeETag: record.eTag,
+            resumeFinalUrl: switch (record.finalUrl) {
+              final url? => Uri.tryParse(url),
+              null => null,
+            },
+            partialPath: record.partialPath,
+            overwrite: record.overwrite,
             resumeExisting: true,
             paused: paused,
           );
@@ -1917,10 +2039,22 @@ class PdmEngine implements DownloadEngine {
             );
           }
         case RecoveryAction.restart:
-          final partial = File(record.partialPath);
-          if (partial.existsSync()) {
-            partial.deleteSync();
+          final partialPath = _newPartialPath(record.directory);
+          // A blocking destination does not give us permission to
+          // delete either file. Keep paused jobs parked; active jobs
+          // report the conflict without starting a transfer.
+          final blocked = !record.overwrite &&
+              FileSystemEntity.typeSync(record.destinationPath, followLinks: false) !=
+                  FileSystemEntityType.notFound;
+          if (blocked && !paused) {
+            _store.upsertDownload(record.copyWith(
+              status: DownloadStatus.failed,
+              errorCode: 'file-exists',
+              errorMessage: 'Destination already exists: ${record.destinationPath}',
+            ));
+            break;
           }
+          if (!blocked) _deleteOwnedPartial(record);
           _scheduler.enqueue(
             id: record.id,
             url: record.url,
@@ -1928,15 +2062,19 @@ class PdmEngine implements DownloadEngine {
             directory: record.directory,
             priority: record.priority,
             maxConnections: record.maxConnections,
+            partialPath: partialPath,
+            overwrite: record.overwrite,
             paused: paused,
           );
-          _store.upsertDownload(
+          _store.saveCheckpoint(
             record.copyWith(
-              status:
-                  paused ? DownloadStatus.paused : DownloadStatus.queued,
+              status: paused ? DownloadStatus.paused : DownloadStatus.queued,
               downloadedBytes: 0,
               totalBytes: -1,
+              clearETag: true,
+              partialPath: partialPath,
             ),
+            const [],
           );
         case RecoveryAction.complete:
           break;

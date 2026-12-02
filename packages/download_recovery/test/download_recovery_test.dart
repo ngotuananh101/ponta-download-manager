@@ -47,7 +47,7 @@ class _FakeTransport implements DownloadTransport {
       statusCode: 200,
       contentLength: data.length,
       supportsRange: true,
-      eTag: 'v1',
+      eTag: '"v1"',
       lastModified: null,
       contentDisposition: null,
       contentType: 'application/octet-stream',
@@ -248,6 +248,8 @@ void main() {
       expect(read.url, 'http://127.0.0.1:9/f.bin');
       expect(read.mirrors, isEmpty);
       expect(read.tags, isEmpty);
+      expect(read.hasOwnedPartialPath, isFalse);
+      expect(read.overwrite, isFalse);
       store.upsertDownload(
         read.copyWith(
           mirrors: ['http://127.0.0.1:9/m.bin'],
@@ -320,6 +322,8 @@ void main() {
       expect(read.url, 'http://127.0.0.1:9/f.bin');
       expect(read.mirrors, isEmpty);
       expect(read.tags, isEmpty);
+      expect(read.hasOwnedPartialPath, isFalse);
+      expect(read.overwrite, isFalse);
       store.upsertDownload(
         read.copyWith(
           mirrors: ['http://127.0.0.1:9/m.bin'],
@@ -412,7 +416,7 @@ void main() {
       expect(record.status, DownloadStatus.completed);
       expect(record.downloadedBytes, 1024);
       expect(record.totalBytes, 1024);
-      expect(record.eTag, 'v1');
+      expect(record.eTag, '"v1"');
       final segments = store.getSegments('dl-1');
       expect(
         segments.fold(0, (sum, s) => sum + s.downloaded),
@@ -874,6 +878,29 @@ void main() {
     });
   });
 
+  test('flush before segment planning preserves the existing checkpoint', () async {
+    final store = DownloadStore.inMemory();
+    addTearDown(store.close);
+    final writer = CheckpointWriter(store);
+    addTearDown(writer.dispose);
+    store.saveCheckpoint(makeRecord(downloadedBytes: 50).copyWith(eTag: '"old"'), [
+      const SegmentRecord(
+        downloadId: 'dl-1', segmentId: 0, start: 0, end: 1023, downloaded: 50,
+      ),
+    ]);
+    final task = DownloadTask(
+      transport: _FakeTransport(data: bytesOf(1024)),
+      sink: _MemorySink(),
+      url: Uri.parse('http://example.test/f.bin'),
+      id: 'dl-1',
+    );
+    writer.track(task, directory: '/tmp', fileName: 'f.bin');
+    writer.flush();
+    expect(store.getSegments('dl-1').map((s) => s.downloaded), [50]);
+    expect(store.getDownload('dl-1')!.downloadedBytes, 50);
+    expect(store.getDownload('dl-1')!.eTag, '"old"');
+  });
+
   group('Recovery', () {
     late Directory tempDir;
 
@@ -983,33 +1010,74 @@ void main() {
       expect(decisions[0].segments[0].end, isNull);
     });
 
-    test('completes a download whose final file exists', () async {
+    test('does not adopt an existing destination for an unstarted row', () async {
       final store = DownloadStore.inMemory();
       addTearDown(store.close);
-      store.upsertDownload(makeRecord(directory: tempDir.path));
-      await File(p.join(tempDir.path, 'f.bin')).writeAsBytes(bytesOf(1024));
-      final decisions = Recovery(store).reconcile();
-      expect(decisions[0].action, RecoveryAction.complete);
-      expect(
-        store.getDownload('dl-1')!.status,
-        DownloadStatus.completed,
-      );
+      final record = makeRecord(directory: tempDir.path, totalBytes: -1);
+      store.upsertDownload(record);
+      await File(record.destinationPath).writeAsBytes([9]);
+      await File(record.partialPath).writeAsBytes([8]);
+
+      expect(Recovery(store).reconcile().single.action, isNot(RecoveryAction.complete));
+      expect(store.getDownload(record.id)!.status, DownloadStatus.paused);
+      expect(await File(record.destinationPath).readAsBytes(), [9]);
+      expect(await File(record.partialPath).readAsBytes(), [8]);
     });
 
-    test('completing a download removes its leftover partial file', () async {
+    test('reconciles publication interrupted before removing the work link',
+        () async {
+      final store = DownloadStore.inMemory();
+      addTearDown(store.close);
+      final record = makeRecord(
+        directory: tempDir.path,
+        status: DownloadStatus.downloading,
+        downloadedBytes: 1024,
+      ).copyWith(partialPath: p.join(tempDir.path, '.pdm-work.partial'));
+      final data = bytesOf(1024);
+      await File(record.partialPath).writeAsBytes(data);
+      final link = await Process.run(
+        'ln', [record.partialPath, record.destinationPath],
+      );
+      expect(link.exitCode, 0, reason: '${link.stderr}');
+      store.saveCheckpoint(record, [
+        const SegmentRecord(
+          downloadId: 'dl-1',
+          segmentId: 0,
+          start: 0,
+          end: 1023,
+          downloaded: 1024,
+        ),
+      ]);
+
+      expect(Recovery(store).reconcile().single.action, RecoveryAction.complete);
+      expect(store.getDownload(record.id)!.status, DownloadStatus.completed);
+      expect(await File(record.partialPath).exists(), isFalse);
+      expect(await File(record.destinationPath).readAsBytes(), data);
+    }, skip: !(Platform.isLinux || Platform.isMacOS));
+
+    test('matching destination size alone does not prove completion', () async {
       final store = DownloadStore.inMemory();
       addTearDown(store.close);
       store.upsertDownload(makeRecord(directory: tempDir.path));
       await File(p.join(tempDir.path, 'f.bin')).writeAsBytes(bytesOf(1024));
-      await File(p.join(tempDir.path, 'f.bin.partial')).writeAsBytes(
-        bytesOf(512),
-      );
       final decisions = Recovery(store).reconcile();
-      expect(decisions[0].action, RecoveryAction.complete);
-      expect(
-        await File(p.join(tempDir.path, 'f.bin.partial')).exists(),
-        isFalse,
-      );
+      expect(decisions[0].action, RecoveryAction.restart);
+      expect(store.getDownload('dl-1')!.status, DownloadStatus.paused);
+    });
+
+    test('a different destination does not invalidate a checkpoint', () async {
+      final store = DownloadStore.inMemory();
+      addTearDown(store.close);
+      final record = makeRecord(directory: tempDir.path, downloadedBytes: 512);
+      store.saveCheckpoint(record, [
+        const SegmentRecord(
+          downloadId: 'dl-1', segmentId: 0, start: 0, end: 1023, downloaded: 512,
+        ),
+      ]);
+      await File(record.destinationPath).writeAsBytes(bytesOf(1024));
+      await File(record.partialPath).writeAsBytes(bytesOf(512, 1));
+      expect(Recovery(store).reconcile().single.action, RecoveryAction.resume);
+      expect(await File(record.partialPath).readAsBytes(), bytesOf(512, 1));
     });
 
     test('marks a corrupt record unrecoverable', () {
@@ -1035,6 +1103,7 @@ void main() {
         id: 'dl-1',
         maxConnections: 1,
         retryDelay: const Duration(milliseconds: 10),
+        resumeETag: '"v1"',
         resumeFrom: const [
           SegmentProgress(
             segmentId: 0,

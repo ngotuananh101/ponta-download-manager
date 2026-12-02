@@ -6,6 +6,7 @@ import 'package:archive/archive.dart';
 import 'package:crypto/crypto.dart';
 import 'package:path/path.dart' as p;
 
+import 'external_tool_process.dart';
 import 'external_tool_release.dart';
 import 'external_tool_release_client.dart';
 import 'external_tool_versions.dart';
@@ -81,7 +82,7 @@ class ExternalToolInstaller {
         if (chmod.exitCode != 0) throw const FileSystemException('Cannot mark executable');
       }
       final result = await (_runProcess?.call(executable.path, release.tool.versionArguments) ??
-          _runVersion(executable.path, release.tool.versionArguments));
+          runExternalToolProcess(executable.path, release.tool.versionArguments));
       final version = parseToolVersion(release.tool, '${result.stdout}\n${result.stderr}');
       if (result.exitCode != 0 || version == null ||
           !isToolVersionCompatible(release.tool, version, release.version) ||
@@ -121,23 +122,6 @@ class ExternalToolInstaller {
       return ToolMutationResult(tool: tool, changed: changed, error: error.toString());
     }
     return ToolMutationResult(tool: tool, changed: changed);
-  }
-}
-
-/// Kills and reaps a health-check process on timeout; Future.timeout alone would
-/// leave the verified staging executable locked on Windows.
-Future<ProcessResult> _runVersion(String executable, List<String> arguments) async {
-  final process = await Process.start(executable, arguments);
-  final stdout = process.stdout.transform(const SystemEncoding().decoder).join();
-  final stderr = process.stderr.transform(const SystemEncoding().decoder).join();
-  try {
-    final code = await process.exitCode.timeout(const Duration(seconds: 10));
-    return ProcessResult(process.pid, code, await stdout, await stderr);
-  } on TimeoutException {
-    process.kill();
-    await process.exitCode;
-    await Future.wait([stdout, stderr]);
-    rethrow;
   }
 }
 

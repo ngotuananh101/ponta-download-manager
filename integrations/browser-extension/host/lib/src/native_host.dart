@@ -29,11 +29,38 @@ class NativeHost {
   Future<void> run(Stream<List<int>> input, StreamSink<List<int>> output) async {
     var queue = Future<void>.value();
     final done = Completer<void>();
+    var stopped = false;
+
+    // The browser port can close while a request is in flight. A failed
+    // write means no later reply can be delivered either, so stop the
+    // loop instead of leaving the queue on a failed future (which would
+    // swallow every message after it and never complete [done]).
+    void stop(Object error) {
+      if (stopped) {
+        return;
+      }
+      stopped = true;
+      _log.warning('Stopping native host after a failed output write: $error');
+      if (!done.isCompleted) {
+        done.complete();
+      }
+    }
+
     final subscription = NativeMessageCodec.decode(input).listen(
       (message) {
         queue = queue.then((_) async {
+          if (stopped) {
+            return;
+          }
           final reply = await _handle(message);
-          output.add(NativeMessageCodec.encode(reply));
+          if (stopped) {
+            return;
+          }
+          try {
+            output.add(NativeMessageCodec.encode(reply));
+          } catch (e) {
+            stop(e);
+          }
         });
       },
       onError: (Object e) {
@@ -41,7 +68,9 @@ class NativeHost {
       },
       onDone: () async {
         await queue;
-        done.complete();
+        if (!done.isCompleted) {
+          done.complete();
+        }
       },
       cancelOnError: false,
     );

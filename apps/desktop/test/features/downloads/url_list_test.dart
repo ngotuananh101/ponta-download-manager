@@ -37,6 +37,18 @@ void main() {
       );
     });
 
+    test('drops http(s) lines with no host', () {
+      expect(
+        parseUrlList(
+          'http:///f.bin\n'
+          'http://:9/f.bin\n'
+          'http://\n'
+          'http://example.com/a.bin\n',
+        ),
+        ['http://example.com/a.bin'],
+      );
+    });
+
     test('empty or whitespace-only input parses to no urls', () {
       expect(parseUrlList(''), isEmpty);
       expect(parseUrlList('  \n\n  '), isEmpty);

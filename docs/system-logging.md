@@ -14,8 +14,9 @@ The System section displays the current `system.log` path and provides
 
 Logs rotate at 2 MiB, retaining the current file and three numbered backups.
 Each record and the pending write queue are bounded. File write failures disable
-logging rather than failing downloads; the System section reports the last
-logging error when opened. Logging covers application/engine log records in the
+logging for the current session rather than failing downloads or changing the
+saved preference. The System section reports the error. Select **Save** again
+or restart PDM to retry. Logging covers application/engine log records in the
 desktop process, not arbitrary operating-system logs or the separate native-host
 process.
 
@@ -39,9 +40,10 @@ not reject legitimate HTML downloads or change redirect/download behavior.
 
 ## Browser download handoff
 
-The browser extension intercepts a download after Chrome determines its filename.
-It keeps the browser-suggested filename, cancels the browser transfer, and sends
-metadata to PDM. It does not transfer the browser's response body or connection.
+The browser extension sends metadata to PDM, preserving the browser-suggested
+filename when available. It cancels the browser transfer only after PDM
+acknowledges the request. It does not transfer the browser's response body or
+connection.
 
 The current interception path sends `DownloadItem.url`, not `DownloadItem.finalUrl`.
 Cookies are collected for that original URL, and the referrer is forwarded when

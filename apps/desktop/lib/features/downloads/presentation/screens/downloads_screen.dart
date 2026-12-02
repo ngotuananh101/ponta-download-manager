@@ -496,21 +496,39 @@ class _DownloadsScreenState extends ConsumerState<DownloadsScreen> {
 
   Future<void> _pauseActive(List<Download> items) async {
     final actions = ref.read(downloadsActionsProvider);
+    final failures = <Failure>[];
     for (final d in items) {
       if (d.state == DownloadState.downloading ||
           d.state == DownloadState.queued) {
-        await actions.pauseDownload(d.id);
+        final result = await actions.pauseDownload(d.id);
+        result.fold(failures.add, (_) {});
       }
     }
+    _reportBulkFailures('pause', failures);
   }
 
   Future<void> _resumePaused(List<Download> items) async {
     final actions = ref.read(downloadsActionsProvider);
+    final failures = <Failure>[];
     for (final d in items) {
       if (d.state == DownloadState.paused) {
-        await actions.resumeDownload(d.id);
+        final result = await actions.resumeDownload(d.id);
+        result.fold(failures.add, (_) {});
       }
     }
+    _reportBulkFailures('resume', failures);
+  }
+
+  /// Reports a bulk action's failures in one snackbar: the rows are
+  /// the engine's to change, so the only truth is what each call
+  /// returned. Success is silent — the table updates from events.
+  void _reportBulkFailures(String action, List<Failure> failures) {
+    if (failures.isEmpty || !mounted) return;
+    final message = failures.length == 1
+        ? 'Could not $action 1 download: ${failures.single.message}'
+        : 'Could not $action ${failures.length} downloads: '
+            '${failures.first.message}';
+    _showMessage(message);
   }
 
   // --- Bulk selection bar ---
@@ -556,19 +574,27 @@ class _DownloadsScreenState extends ConsumerState<DownloadsScreen> {
   Future<void> _bulkPause() async {
     final actions = ref.read(downloadsActionsProvider);
     final ids = _selected.toList();
+    final failures = <Failure>[];
+    final done = <String>{};
     for (final id in ids) {
-      await actions.pauseDownload(id);
+      final result = await actions.pauseDownload(id);
+      result.fold(failures.add, (_) => done.add(id));
     }
-    if (mounted) setState(() => _selected.clear());
+    _reportBulkFailures('pause', failures);
+    if (mounted) setState(() => _selected.removeAll(done));
   }
 
   Future<void> _bulkCancel() async {
     final actions = ref.read(downloadsActionsProvider);
     final ids = _selected.toList();
+    final failures = <Failure>[];
+    final done = <String>{};
     for (final id in ids) {
-      await actions.cancelDownload(id);
+      final result = await actions.cancelDownload(id);
+      result.fold(failures.add, (_) => done.add(id));
     }
-    if (mounted) setState(() => _selected.clear());
+    _reportBulkFailures('cancel', failures);
+    if (mounted) setState(() => _selected.removeAll(done));
   }
 
   Future<void> _bulkDelete(List<Download> items) async {
@@ -1963,7 +1989,15 @@ class _AddDownloadDialogState extends ConsumerState<_AddDownloadDialog> {
       _probing = true;
       _error = null;
     });
-    final result = await ref.read(downloadsActionsProvider).probeUrl(url);
+    Either<Failure, ProbeResult> result;
+    try {
+      result = await ref.read(downloadsActionsProvider).probeUrl(url);
+    } catch (e) {
+      // The repository maps engine failures, but an unexpected throw
+      // must not leave the dialog stuck in "Checking link…" with OK
+      // disabled: show it and let the user retry.
+      result = Left(UnexpectedFailure(e.toString()));
+    }
     if (!mounted) return;
     result.fold(
       (failure) => setState(() {

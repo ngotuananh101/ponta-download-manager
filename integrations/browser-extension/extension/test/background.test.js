@@ -1,6 +1,10 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const {setupExtension, fileNameFromUrl} = require('../background.js');
+const {
+  setupExtension,
+  fileNameFromUrl,
+  HANDOFF_TIMEOUT_MS,
+} = require('../background.js');
 
 function fakePort(name) {
   const messageListeners = [];
@@ -45,6 +49,8 @@ function fakeChrome() {
     clicked: [],
     created: [],
     determiningFilename: [],
+    changed: [],
+    erased: [],
     message: [],
     tabRemoved: [],
     tabUpdated: [],
@@ -60,6 +66,35 @@ function fakeChrome() {
   const storageValues = {pdmIntercept: true};
   const sessionValues = {};
   const storageChangeListeners = [];
+  // Fake clock: setupExtension can take injected timer functions, so
+  // a test can run the native-reply timeout without waiting 90 s.
+  const timers = [];
+  const fakeTimers = {
+    setTimeout: (fn, ms) => {
+      const handle = {fn, ms, cleared: false};
+      timers.push(handle);
+      return handle;
+    },
+    clearTimeout: (handle) => {
+      if (handle) handle.cleared = true;
+    },
+  };
+  // Download calls that can be held open or made to fail, so a test
+  // can model the real ordering of callbacks and lastError.
+  const pauseCallbacks = [];
+  const cancelCallbacks = [];
+  let pauseAuto = true;
+  let pauseSucceeds = true;
+  let cancelAuto = true;
+  let cancelSucceeds = true;
+  const downloadState = (predicate) => {
+    const fn = listeners.changed[0];
+    if (fn) fn(predicate);
+  };
+  const erasedState = (id) => {
+    const fn = listeners.erased[0];
+    if (fn) fn(id);
+  };
   let activeTabId = 1;
   let activeTabUrl = 'https://www.youtube.com/watch?v=dQw4w9WgXcQ';
   const chromeApi = {
@@ -105,8 +140,20 @@ function fakeChrome() {
       onDeterminingFilename: {
         addListener: (fn) => listeners.determiningFilename.push(fn),
       },
+      onChanged: {addListener: (fn) => listeners.changed.push(fn)},
+      onErased: {addListener: (fn) => listeners.erased.push(fn)},
       cancel: (id, cb) => {
         cancelled.push(id);
+        if (!cancelAuto) {
+          cancelCallbacks.push({id, cb});
+          return;
+        }
+        if (!cancelSucceeds) {
+          chromeApi.runtime.lastError = {message: 'cancel refused'};
+          if (cb) cb();
+          chromeApi.runtime.lastError = null;
+          return;
+        }
         if (cb) cb();
       },
       erase: (query, cb) => {
@@ -115,6 +162,16 @@ function fakeChrome() {
       },
       pause: (id, cb) => {
         paused.push(id);
+        if (!pauseAuto) {
+          pauseCallbacks.push({id, cb});
+          return;
+        }
+        if (!pauseSucceeds) {
+          chromeApi.runtime.lastError = {message: 'pause refused'};
+          if (cb) cb();
+          chromeApi.runtime.lastError = null;
+          return;
+        }
         if (cb) cb();
       },
       resume: (id, cb) => {
@@ -173,11 +230,55 @@ function fakeChrome() {
     resumed,
     storageValues,
     sessionValues,
+    timers,
+    fakeTimers,
+    // True when a timer is registered and still live.
+    liveTimer: () => timers.some((t) => !t.cleared),
+    liveTimers: () => timers.filter((t) => !t.cleared).length,
+    holdPause: () => {
+      pauseAuto = false;
+    },
+    releasePause: (succeeds = true) => {
+      while (pauseCallbacks.length > 0) {
+        const {cb} = pauseCallbacks.shift();
+        chromeApi.runtime.lastError = succeeds
+          ? null
+          : {message: 'pause refused'};
+        if (cb) cb();
+        chromeApi.runtime.lastError = null;
+      }
+    },
+    pauseRefused: () => {
+      pauseSucceeds = false;
+    },
+    holdCancel: () => {
+      cancelAuto = false;
+    },
+    releaseCancel: (succeeds = true) => {
+      while (cancelCallbacks.length > 0) {
+        const {cb} = cancelCallbacks.shift();
+        chromeApi.runtime.lastError = succeeds
+          ? null
+          : {message: 'cancel refused'};
+        if (cb) cb();
+        chromeApi.runtime.lastError = null;
+      }
+    },
+    emitDownloadChanged: downloadState,
+    emitDownloadErased: erasedState,
     setActiveTabId: (id) => {
       activeTabId = id;
     },
     setActiveTabUrl: (url) => {
       activeTabUrl = url;
+    },
+    // Runs the oldest live timer and returns the delay it was set with.
+    fireTimer: () => {
+      const handle = timers.find((t) => !t.cleared);
+      assert.ok(handle, 'no live timer');
+      handle.cleared = true;
+      handle.fn();
+      return handle.ms;
     },
   };
 }
@@ -203,16 +304,25 @@ function emitDownloadCreated(listeners, item) {
 
 function emitDeterminingFilename(listeners, item) {
   assert.equal(listeners.determiningFilename.length, 1);
-  let suggested = false;
-  const suggest = () => {
-    suggested = true;
+  // Chrome may call suggest asynchronously, long after the listener
+  // returned, so the helper reports its calls through getters.
+  const state = {
+    deferred: false,
+    suggested: false,
+    suggestCount: 0,
+    suggestion: null,
   };
-  const deferred = listeners.determiningFilename[0](item, suggest);
-  return {deferred, suggested};
+  const suggest = (details) => {
+    state.suggested = true;
+    state.suggestCount += 1;
+    state.suggestion = details || null;
+  };
+  state.deferred = listeners.determiningFilename[0](item, suggest);
+  return state;
 }
 
-function installed(chromeApi, listeners) {
-  setupExtension(chromeApi);
+function installed(chromeApi, listeners, options) {
+  setupExtension(chromeApi, options);
   assert.equal(listeners.installed.length, 1);
   listeners.installed[0]();
 }
@@ -341,9 +451,9 @@ test('a click with no url posts nothing', () => {
   assert.equal(ports.length, 0);
 });
 
-test('a browser download is intercepted: cancel + erase + post to PDM', () => {
-  const {chromeApi, listeners, ports, cancelled, erased, paused} =
-    fakeChrome();
+test('an accepted handoff cancels and erases only after the native reply', () => {
+  const {chromeApi, listeners, ports, cancelled, erased, paused,
+    notifications} = fakeChrome();
   installed(chromeApi, listeners);
   emitDownloadCreated(listeners, {
     id: 7,
@@ -352,32 +462,176 @@ test('a browser download is intercepted: cancel + erase + post to PDM', () => {
     state: 'in_progress',
   });
   // Created only pauses and holds the download; the cancel happens
-  // once the filename is determined, so the Save As dialog is
-  // deferred first.
+  // once PDM accepts it, so a rejected handoff can keep the browser's
+  // own download.
   assert.deepEqual(paused, [7]);
   assert.deepEqual(cancelled, []);
+  assert.deepEqual(erased, []);
   assert.equal(ports.length, 0);
-  const {deferred, suggested} = emitDeterminingFilename(listeners, {
+  const state = emitDeterminingFilename(listeners, {
     id: 7,
     url: 'https://example.com/files/setup.exe',
     filename: 'setup.exe',
     state: 'in_progress',
   });
-  assert.equal(deferred, true);
-  assert.equal(suggested, false);
-  assert.deepEqual(cancelled, [7]);
-  assert.deepEqual(erased, [{id: 7}]);
+  assert.equal(state.deferred, true);
+  assert.equal(state.suggested, false);
+  // Deferred but nothing cancelled: PDM has not answered yet.
+  assert.deepEqual(cancelled, []);
+  assert.deepEqual(erased, []);
   assert.equal(ports.length, 1);
   assert.equal(ports[0].posted.length, 1);
   const message = ports[0].posted[0];
   assert.equal(message.type, 'download.create');
   assert.equal(message.url, 'https://example.com/files/setup.exe');
   assert.equal(message.fileName, 'setup.exe');
+
+  ports[0]._emitMessage({id: message.id, ok: true, downloadId: 'dl-1'});
+  assert.deepEqual(cancelled, [7]);
+  assert.deepEqual(erased, [{id: 7}]);
+  // The accepted download is PDM's: Chrome's Save As stays cancelled,
+  // so suggest is never called.
+  assert.equal(state.suggested, false);
+  assert.equal(ports[0].disconnected, true);
+  assert.equal(notifications.length, 1);
+  assert.equal(notifications[0].title, 'Download added');
+});
+
+test('a rejected handoff resumes the browser download and suggests its name', () => {
+  const {chromeApi, listeners, ports, cancelled, erased, paused, resumed,
+    notifications} = fakeChrome();
+  installed(chromeApi, listeners);
+  emitDownloadCreated(listeners, {
+    id: 8,
+    url: 'https://example.com/files/setup.exe',
+    filename: 'setup.exe',
+    state: 'in_progress',
+  });
+  const state = emitDeterminingFilename(listeners, {
+    id: 8,
+    url: 'https://example.com/files/setup.exe',
+    filename: 'setup.exe',
+    state: 'in_progress',
+  });
+  assert.equal(state.deferred, true);
+  assert.equal(state.suggested, false);
+  const message = ports[0].posted[0];
+  ports[0]._emitMessage({id: message.id, ok: false, message: 'Engine is not running'});
+  // The browser keeps its own download: nothing was cancelled or
+  // erased, the paused download is resumed and the deferred Save As
+  // is released exactly once.
+  assert.deepEqual(cancelled, []);
+  assert.deepEqual(erased, []);
+  assert.deepEqual(paused, [8]);
+  assert.deepEqual(resumed, [8]);
+  assert.equal(state.suggestCount, 1);
+  assert.equal(notifications.length, 1);
+  assert.equal(notifications[0].title, 'PDM download failed');
+  assert.equal(notifications[0].message, 'Engine is not running');
+});
+
+test('a handoff disconnect keeps the browser download', () => {
+  const {chromeApi, listeners, ports, cancelled, erased, resumed, notifications} =
+    fakeChrome();
+  installed(chromeApi, listeners);
+  emitDownloadCreated(listeners, {
+    id: 9,
+    url: 'https://example.com/a.zip',
+    filename: 'a.zip',
+    state: 'in_progress',
+  });
+  const state = emitDeterminingFilename(listeners, {
+    id: 9,
+    url: 'https://example.com/a.zip',
+    filename: 'a.zip',
+    state: 'in_progress',
+  });
+  ports[0]._emitDisconnect();
+  assert.deepEqual(cancelled, []);
+  assert.deepEqual(erased, []);
+  assert.deepEqual(resumed, [9]);
+  assert.equal(state.suggestCount, 1);
+  assert.equal(notifications.length, 1);
+  assert.equal(notifications[0].title, 'PDM download failed');
+});
+
+test('a handoff that times out keeps the browser download', () => {
+  const {chromeApi, listeners, ports, cancelled, erased, resumed, notifications,
+    fakeTimers, fireTimer} = fakeChrome();
+  installed(chromeApi, listeners, {timers: fakeTimers});
+  emitDownloadCreated(listeners, {
+    id: 10,
+    url: 'https://example.com/b.zip',
+    filename: 'b.zip',
+    state: 'in_progress',
+  });
+  const state = emitDeterminingFilename(listeners, {
+    id: 10,
+    url: 'https://example.com/b.zip',
+    filename: 'b.zip',
+    state: 'in_progress',
+  });
+  assert.equal(ports.length, 1);
+  const ms = fireTimer();
+  assert.equal(ms, HANDOFF_TIMEOUT_MS);
+  assert.deepEqual(cancelled, []);
+  assert.deepEqual(erased, []);
+  assert.deepEqual(resumed, [10]);
+  assert.equal(state.suggestCount, 1);
+  assert.equal(ports[0].disconnected, true);
+  assert.equal(notifications.length, 1);
+  assert.equal(notifications[0].title, 'PDM download failed');
+  assert.match(notifications[0].message, /respond|responded/i);
+});
+
+test('a late native reply after a timeout is ignored', () => {
+  const {chromeApi, listeners, ports, cancelled, erased, resumed, notifications,
+    fakeTimers, fireTimer} = fakeChrome();
+  installed(chromeApi, listeners, {timers: fakeTimers});
+  emitDownloadCreated(listeners, {
+    id: 18,
+    url: 'https://example.com/late.zip',
+    filename: 'late.zip',
+    state: 'in_progress',
+  });
+  emitDeterminingFilename(listeners, {
+    id: 18,
+    url: 'https://example.com/late.zip',
+    filename: 'late.zip',
+    state: 'in_progress',
+  });
+  fireTimer();
+  ports[0]._emitMessage({id: ports[0].posted[0].id, ok: true, downloadId: 'dl-2'});
+  assert.deepEqual(cancelled, []);
+  assert.deepEqual(erased, []);
+  assert.deepEqual(resumed, [18]);
+  assert.equal(notifications.length, 1);
+});
+
+test('determiningFilename twice for the held download sends once', () => {
+  const {chromeApi, listeners, ports, cancelled, erased} = fakeChrome();
+  installed(chromeApi, listeners);
+  const item = {
+    id: 19,
+    url: 'https://example.com/c.zip',
+    filename: 'c.zip',
+    state: 'in_progress',
+  };
+  emitDownloadCreated(listeners, item);
+  const first = emitDeterminingFilename(listeners, item);
+  const second = emitDeterminingFilename(listeners, item);
+  assert.equal(first.deferred, true);
+  assert.equal(second.deferred, true);
+  assert.equal(ports.length, 1);
+  assert.equal(ports[0].posted.length, 1);
+  ports[0]._emitMessage({id: ports[0].posted[0].id, ok: true, downloadId: 'dl-3'});
+  assert.deepEqual(cancelled, [19]);
+  assert.deepEqual(erased, [{id: 19}]);
 });
 
 test('an intercepted download sends the item referrer', () => {
-  const {chromeApi, listeners, ports} = fakeChrome();
-  installed(chromeApi, listeners);
+  const {chromeApi, listeners, ports, fakeTimers} = fakeChrome();
+  installed(chromeApi, listeners, {timers: fakeTimers});
   emitDownloadCreated(listeners, {
     id: 11,
     url: 'https://example.com/files/setup.exe',
@@ -425,8 +679,8 @@ test('interception off does nothing on download created', () => {
 });
 
 test('the intercepted file name comes from the browser filename', () => {
-  const {chromeApi, listeners, ports} = fakeChrome();
-  installed(chromeApi, listeners);
+  const {chromeApi, listeners, ports, fakeTimers} = fakeChrome();
+  installed(chromeApi, listeners, {timers: fakeTimers});
   emitDownloadCreated(listeners, {
     id: 10,
     url: 'https://example.com/download?id=42',
@@ -462,6 +716,304 @@ test('an intercepted download that PDM rejects shows the error', () => {
   assert.equal(notifications.length, 1);
   assert.equal(notifications[0].title, 'PDM download failed');
   assert.equal(notifications[0].message, 'Engine is not running');
+});
+
+test('a hold whose filename stage never comes releases the download', () => {
+  const {chromeApi, listeners, ports, resumed, notifications, fakeTimers,
+    fireTimer} = fakeChrome();
+  installed(chromeApi, listeners, {timers: fakeTimers});
+  // Chromium can skip determiningFilename entirely (for example when
+  // the download is already paused): the hold must not strand it.
+  emitDownloadCreated(listeners, {
+    id: 30,
+    url: 'https://example.com/stuck.zip',
+    filename: 'stuck.zip',
+    state: 'in_progress',
+  });
+  assert.deepEqual(resumed, []);
+  assert.equal(fireTimer(), HANDOFF_TIMEOUT_MS);
+  assert.deepEqual(resumed, [30]);
+  assert.equal(ports.length, 0);
+  assert.equal(notifications.length, 1);
+  assert.equal(notifications[0].title, 'PDM download failed');
+});
+
+test('a handoff that starts clears the hold timer', () => {
+  const {chromeApi, listeners, ports, resumed, fakeTimers, liveTimers} =
+    fakeChrome();
+  installed(chromeApi, listeners, {timers: fakeTimers});
+  const item = {
+    id: 31,
+    url: 'https://example.com/one.zip',
+    filename: 'one.zip',
+    state: 'in_progress',
+  };
+  emitDownloadCreated(listeners, item);
+  emitDeterminingFilename(listeners, item);
+  assert.equal(ports.length, 1);
+  // The send's own timeout now bounds the download; the hold timer
+  // would release a download PDM is still working on.
+  assert.equal(liveTimers(), 1);
+  assert.deepEqual(resumed, []);
+});
+
+test("a context action that PDM never answers times out and reports it", () => {
+  const {chromeApi, listeners, ports, notifications, fakeTimers, fireTimer} =
+    fakeChrome();
+  installed(chromeApi, listeners, {timers: fakeTimers});
+  listeners.clicked[0]({linkUrl: 'https://example.com/slow.zip'});
+  assert.equal(ports.length, 1);
+  assert.equal(fireTimer(), HANDOFF_TIMEOUT_MS);
+  assert.equal(ports[0].disconnected, true);
+  assert.equal(notifications.length, 1);
+  assert.equal(notifications[0].title, 'PDM download failed');
+  assert.match(notifications[0].message, /respond/i);
+});
+
+test('a context action whose postMessage throws reports it once', () => {
+  const {chromeApi, listeners, ports, notifications, fakeTimers} = fakeChrome();
+  installed(chromeApi, listeners, {timers: fakeTimers});
+  chromeApi.runtime.connectNative = () => {
+    const port = fakePort('com.ponta.pdm');
+    port.postMessage = () => {
+      throw new Error('port closed');
+    };
+    return port;
+  };
+  listeners.clicked[0]({linkUrl: 'https://example.com/throw.zip'});
+  assert.equal(ports.length, 0);
+  assert.equal(notifications.length, 1);
+  assert.equal(notifications[0].title, 'PDM download failed');
+});
+
+test('a cookies API that throws still posts the download', () => {
+  const {chromeApi, listeners, ports, notifications, fakeTimers} = fakeChrome();
+  installed(chromeApi, listeners, {timers: fakeTimers});
+  chromeApi.cookies.getAll = () => {
+    throw new Error('no permission');
+  };
+  listeners.clicked[0]({linkUrl: 'https://example.com/no-cookie.zip'});
+  assert.equal(ports.length, 1);
+  assert.equal(ports[0].posted.length, 1);
+  assert.equal(ports[0].posted[0].type, 'download.create');
+  assert.equal(notifications.length, 0);
+});
+
+test('an accepted handoff erases only after the cancel succeeded', () => {
+  const {chromeApi, listeners, ports, cancelled, erased, fakeTimers,
+    holdCancel, releaseCancel} = fakeChrome();
+  installed(chromeApi, listeners, {timers: fakeTimers});
+  const item = {
+    id: 32,
+    url: 'https://example.com/two.zip',
+    filename: 'two.zip',
+    state: 'in_progress',
+  };
+  emitDownloadCreated(listeners, item);
+  emitDeterminingFilename(listeners, item);
+  holdCancel();
+  ports[0]._emitMessage({id: ports[0].posted[0].id, ok: true, downloadId: 'dl-9'});
+  assert.deepEqual(cancelled, [32]);
+  // The cancel has not answered: erasing now would drop a download
+  // the browser may still have.
+  assert.deepEqual(erased, []);
+  releaseCancel(true);
+  assert.deepEqual(erased, [{id: 32}]);
+});
+
+test('a failed cancel leaves the entry in place instead of erasing it', () => {
+  const {chromeApi, listeners, ports, erased, fakeTimers} = fakeChrome();
+  installed(chromeApi, listeners, {timers: fakeTimers});
+  chromeApi.downloads.cancel = (id, cb) => {
+    chromeApi.runtime.lastError = {message: 'cancel refused'};
+    if (cb) cb();
+    chromeApi.runtime.lastError = null;
+  };
+  const item = {
+    id: 33,
+    url: 'https://example.com/three.zip',
+    filename: 'three.zip',
+    state: 'in_progress',
+  };
+  emitDownloadCreated(listeners, item);
+  emitDeterminingFilename(listeners, item);
+  ports[0]._emitMessage({id: ports[0].posted[0].id, ok: true, downloadId: 'dl-10'});
+  assert.deepEqual(erased, []);
+});
+
+test('a download the user already paused is not paused again', () => {
+  const {chromeApi, listeners, paused, fakeTimers} = fakeChrome();
+  installed(chromeApi, listeners, {timers: fakeTimers});
+  emitDownloadCreated(listeners, {
+    id: 34,
+    url: 'https://example.com/four.zip',
+    filename: 'four.zip',
+    state: 'in_progress',
+    paused: true,
+  });
+  assert.deepEqual(paused, []);
+});
+
+test('a failed handoff does not resume a download the user had paused', () => {
+  const {chromeApi, listeners, ports, resumed, fakeTimers} = fakeChrome();
+  installed(chromeApi, listeners, {timers: fakeTimers});
+  const item = {
+    id: 35,
+    url: 'https://example.com/five.zip',
+    filename: 'five.zip',
+    state: 'in_progress',
+    paused: true,
+  };
+  emitDownloadCreated(listeners, item);
+  emitDeterminingFilename(listeners, item);
+  ports[0]._emitMessage({
+    id: ports[0].posted[0].id,
+    ok: false,
+    message: 'Engine is not running',
+  });
+  assert.deepEqual(resumed, []);
+});
+
+test('a failed handoff before our pause answered still resumes the download', () => {
+  const {chromeApi, listeners, ports, paused, resumed, fakeTimers,
+    holdPause, releasePause} = fakeChrome();
+  installed(chromeApi, listeners, {timers: fakeTimers});
+  holdPause();
+  const item = {
+    id: 36,
+    url: 'https://example.com/six.zip',
+    filename: 'six.zip',
+    state: 'in_progress',
+  };
+  emitDownloadCreated(listeners, item);
+  emitDeterminingFilename(listeners, item);
+  assert.deepEqual(paused, [36]);
+  ports[0]._emitMessage({
+    id: ports[0].posted[0].id,
+    ok: false,
+    message: 'Engine is not running',
+  });
+  assert.deepEqual(resumed, []);
+  // The handoff failed before our own pause landed; the late pause
+  // must not leave the browser download stopped.
+  releasePause(true);
+  assert.deepEqual(resumed, [36]);
+});
+
+test('a failed pause during a failed handoff does not resume anything', () => {
+  const {chromeApi, listeners, ports, paused, resumed, fakeTimers,
+    holdPause, releasePause} = fakeChrome();
+  installed(chromeApi, listeners, {timers: fakeTimers});
+  holdPause();
+  const item = {
+    id: 37,
+    url: 'https://example.com/seven.zip',
+    filename: 'seven.zip',
+    state: 'in_progress',
+  };
+  emitDownloadCreated(listeners, item);
+  emitDeterminingFilename(listeners, item);
+  ports[0]._emitMessage({
+    id: ports[0].posted[0].id,
+    ok: false,
+    message: 'Engine is not running',
+  });
+  // Our pause never took effect, so there is nothing to resume.
+  releasePause(false);
+  assert.deepEqual(paused, [37]);
+  assert.deepEqual(resumed, []);
+});
+
+test('a failed handoff before our pause answered with interception off still resumes', () => {
+  const {chromeApi, listeners, paused, resumed, fakeTimers, holdPause,
+    releasePause} = fakeChrome();
+  installed(chromeApi, listeners, {timers: fakeTimers});
+  holdPause();
+  emitDownloadCreated(listeners, {
+    id: 38,
+    url: 'https://example.com/eight.zip',
+    filename: 'eight.zip',
+    state: 'in_progress',
+  });
+  emitMessage(listeners, {type: 'intercept.set', enabled: false});
+  assert.deepEqual(paused, [38]);
+  assert.deepEqual(resumed, []);
+  releasePause(true);
+  assert.deepEqual(resumed, [38]);
+});
+
+test('an accepted handoff that resolved before our pause answered is not resumed', () => {
+  const {chromeApi, listeners, ports, paused, resumed, fakeTimers,
+    holdPause, releasePause} = fakeChrome();
+  installed(chromeApi, listeners, {timers: fakeTimers});
+  holdPause();
+  const item = {
+    id: 39,
+    url: 'https://example.com/nine.zip',
+    filename: 'nine.zip',
+    state: 'in_progress',
+  };
+  emitDownloadCreated(listeners, item);
+  emitDeterminingFilename(listeners, item);
+  ports[0]._emitMessage({id: ports[0].posted[0].id, ok: true, downloadId: 'dl-11'});
+  assert.deepEqual(paused, [39]);
+  releasePause(true);
+  assert.deepEqual(resumed, []);
+});
+
+test('a handoff the native host cannot start gives the download back', () => {
+  const {chromeApi, listeners, cancelled, erased, resumed, notifications,
+    fakeTimers, liveTimer} = fakeChrome();
+  installed(chromeApi, listeners, {timers: fakeTimers});
+  chromeApi.runtime.connectNative = () => {
+    throw new Error('native host missing');
+  };
+  emitDownloadCreated(listeners, {
+    id: 20,
+    url: 'https://example.com/i.zip',
+    filename: 'i.zip',
+    state: 'in_progress',
+  });
+  const state = emitDeterminingFilename(listeners, {
+    id: 20,
+    url: 'https://example.com/i.zip',
+    filename: 'i.zip',
+    state: 'in_progress',
+  });
+  assert.deepEqual(cancelled, []);
+  assert.deepEqual(erased, []);
+  assert.deepEqual(resumed, [20]);
+  assert.equal(state.suggestCount, 1);
+  assert.equal(notifications.length, 1);
+  assert.equal(notifications[0].title, 'PDM download failed');
+  // Nothing is left pending to fire on a download PDM never heard of.
+  assert.equal(liveTimer(), false);
+});
+
+test('a handoff in flight when interception is turned off gives the download back', () => {
+  const {chromeApi, listeners, ports, ports: allPorts, cancelled, erased,
+    resumed, notifications, fakeTimers} = fakeChrome();
+  installed(chromeApi, listeners, {timers: fakeTimers});
+  const item = {
+    id: 21,
+    url: 'https://example.com/j.zip',
+    filename: 'j.zip',
+    state: 'in_progress',
+  };
+  emitDownloadCreated(listeners, item);
+  const state = emitDeterminingFilename(listeners, item);
+  assert.equal(ports.length, 1);
+  emitMessage(listeners, {type: 'intercept.set', enabled: false});
+  assert.deepEqual(cancelled, []);
+  assert.deepEqual(erased, []);
+  assert.deepEqual(resumed, [21]);
+  assert.equal(state.suggestCount, 1);
+  assert.equal(notifications.length, 0);
+  assert.equal(allPorts[0].disconnected, true);
+  // PDM answering late must not cancel the browser download now.
+  allPorts[0]._emitMessage({id: allPorts[0].posted[0].id, ok: true, downloadId: 'dl-7'});
+  assert.deepEqual(cancelled, []);
+  assert.deepEqual(erased, []);
 });
 
 test('determiningFilename is not deferred for a download that was never held', () => {
@@ -505,22 +1057,52 @@ test('turning interception off after the hold releases the download', () => {
   assert.equal(ports.length, 0);
 });
 
-test('without onDeterminingFilename, created cancels at once', () => {
-  const {chromeApi, listeners, ports, cancelled} = fakeChrome();
-  // An older browser without the determiningFilename event: the
-  // two-stage flow is unavailable, so interception falls back to
-  // cancelling in onCreated.
+test('without onDeterminingFilename, created hands off before cancelling', () => {
+  const {chromeApi, listeners, ports, paused, cancelled, erased, resumed,
+    fakeTimers} = fakeChrome();
+  // Firefox has no determiningFilename event: the two-stage flow is
+  // unavailable, so the handoff starts in onCreated. The browser
+  // download is still paused first and only cancelled once PDM
+  // accepts it.
   delete chromeApi.downloads.onDeterminingFilename;
-  installed(chromeApi, listeners);
+  installed(chromeApi, listeners, {timers: fakeTimers});
   emitDownloadCreated(listeners, {
     id: 14,
     url: 'https://example.com/d.zip',
     filename: 'd.zip',
     state: 'in_progress',
   });
-  assert.deepEqual(cancelled, [14]);
+  assert.deepEqual(paused, [14]);
+  assert.deepEqual(cancelled, []);
+  assert.deepEqual(erased, []);
   assert.equal(ports.length, 1);
   assert.equal(ports[0].posted[0].type, 'download.create');
+  ports[0]._emitMessage({id: ports[0].posted[0].id, ok: true, downloadId: 'dl-8'});
+  assert.deepEqual(cancelled, [14]);
+  assert.deepEqual(erased, [{id: 14}]);
+  assert.deepEqual(resumed, []);
+});
+
+test('without onDeterminingFilename, a rejected handoff keeps the download', () => {
+  const {chromeApi, listeners, ports, paused, cancelled, erased, resumed,
+    fakeTimers} = fakeChrome();
+  delete chromeApi.downloads.onDeterminingFilename;
+  installed(chromeApi, listeners, {timers: fakeTimers});
+  emitDownloadCreated(listeners, {
+    id: 15,
+    url: 'https://example.com/e.zip',
+    filename: 'e.zip',
+    state: 'in_progress',
+  });
+  ports[0]._emitMessage({
+    id: ports[0].posted[0].id,
+    ok: false,
+    message: 'Engine is not running',
+  });
+  assert.deepEqual(paused, [15]);
+  assert.deepEqual(cancelled, []);
+  assert.deepEqual(erased, []);
+  assert.deepEqual(resumed, [15]);
 });
 
 test('media.found stores items per tab and media.list returns them', () => {
@@ -568,7 +1150,53 @@ test('media.download posts a download.create to PDM', () => {
   assert.equal(ports[0].posted[0].type, 'download.create');
   assert.equal(ports[0].posted[0].url, 'https://cdn.example.com/clip.mp4');
   assert.equal(ports[0].posted[0].fileName, 'clip.mp4');
+  // The popup must wait for PDM, not for the forward: the answer
+  // arrives only when the native host answers.
+  assert.equal(reply.async, true);
+  assert.equal(reply.response(), undefined);
+  ports[0]._emitMessage({
+    id: ports[0].posted[0].id,
+    ok: true,
+    downloadId: 'dl-5',
+  });
   assert.deepEqual(reply.response(), {ok: true});
+});
+
+test('media.download forwards a native failure to the popup', () => {
+  const {chromeApi, listeners, ports} = fakeChrome();
+  installed(chromeApi, listeners);
+  const reply = emitMessage(listeners, {
+    type: 'media.download',
+    url: 'https://cdn.example.com/clip.mp4',
+    fileName: 'clip.mp4',
+  });
+  ports[0]._emitMessage({
+    id: ports[0].posted[0].id,
+    ok: false,
+    code: 'internal',
+    message: 'Engine is not running',
+  });
+  assert.equal(reply.async, true);
+  assert.deepEqual(reply.response(), {
+    ok: false,
+    code: 'internal',
+    message: 'Engine is not running',
+  });
+});
+
+test('media.download answers a disconnect so the popup does not wait forever', () => {
+  const {chromeApi, listeners, ports} = fakeChrome();
+  installed(chromeApi, listeners);
+  const reply = emitMessage(listeners, {
+    type: 'media.download',
+    url: 'https://cdn.example.com/clip.mp4',
+    fileName: 'clip.mp4',
+  });
+  chromeApi.runtime.lastError = {message: 'No such native host'};
+  ports[0]._emitDisconnect();
+  const response = reply.response();
+  assert.equal(response.ok, false);
+  assert.equal(response.code, 'connection-closed');
 });
 
 test('media.download forwards the referrer', () => {
@@ -823,6 +1451,9 @@ test('ytdlp.download posts download.create with ytDlpFormat', () => {
   assert.equal(message.referrer, 'https://www.youtube.com/watch?v=probe5');
   assert.equal(message.ytDlpFormat, '137');
   assert.equal(message.cookie, 'session=abc');
+  assert.equal(reply.async, true);
+  assert.equal(reply.response(), undefined);
+  ports[0]._emitMessage({id: message.id, ok: true, downloadId: 'dl-6'});
   assert.deepEqual(reply.response(), {ok: true});
 });
 

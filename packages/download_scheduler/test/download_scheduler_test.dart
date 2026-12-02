@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:download_api/download_api.dart';
 import 'package:download_core/download_core.dart';
 import 'package:download_scheduler/download_scheduler.dart';
+import 'package:download_storage/download_storage.dart';
 import 'package:download_transport/download_transport.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
@@ -50,7 +51,7 @@ class _FakeTransport implements DownloadTransport {
       statusCode: 200,
       contentLength: data.length,
       supportsRange: true,
-      eTag: 'v1',
+      eTag: '"v1"',
       lastModified: null,
       contentDisposition: null,
       contentType: 'application/octet-stream',
@@ -142,6 +143,39 @@ class _RecordingSink extends _NullSink {
   @override
   Future<void> close() async {
     onClose();
+  }
+}
+
+class _GatedPublishSink implements FileChunkSink {
+  _GatedPublishSink(this.sink, this.publishing, this.release);
+
+  final FileChunkSink sink;
+  final Completer<void> publishing;
+  final Future<void> release;
+
+  @override
+  String get filePath => sink.filePath;
+
+  @override
+  String get partialPath => sink.partialPath;
+
+  @override
+  Future<int> get length => sink.length;
+
+  @override
+  Future<void> write(int offset, List<int> bytes) => sink.write(offset, bytes);
+
+  @override
+  Future<void> close() => sink.close();
+
+  @override
+  Future<void> discard() => sink.discard();
+
+  @override
+  Future<File> finish({int? expectedLength}) async {
+    publishing.complete();
+    await release;
+    return sink.finish(expectedLength: expectedLength);
   }
 }
 
@@ -577,17 +611,16 @@ void main() {
         data: bytesOf(1024),
         chunkDelay: const Duration(milliseconds: 10),
       );
-      final releases = <Completer<void>>[];
+      final releaseReplacement = Completer<void>();
       var restarted = false;
       late DownloadScheduler scheduler;
       scheduler = DownloadScheduler(
         maxConcurrent: 1,
         taskFactory: (job) async {
-          releases.add(Completer<void>());
           if (job.url.endsWith('/slow')) {
             // The replacement's factory is held, so nothing about it can
             // be blamed for the old attempt's report.
-            await releases.last.future;
+            await releaseReplacement.future;
           }
           final sink = _NullSink();
           final task = DownloadTask(
@@ -628,6 +661,7 @@ void main() {
         maxConnections: 1,
         id: 'dl-1',
       );
+      addTearDown(() => releaseReplacement.complete());
       await waitFor(() => restarted);
       await Future<void>.delayed(const Duration(milliseconds: 150));
       expect(
@@ -1240,7 +1274,7 @@ void main() {
       await waitForStatus(scheduler, b, DownloadStatus.completed);
       await waitForStatus(scheduler, c, DownloadStatus.completed);
       expect(infoOf(scheduler, a).downloadedBytes, 4096);
-      expect(transport.ifRanges, contains('v1'));
+      expect(transport.ifRanges, contains('"v1"'));
     });
 
     test('pausing during the probe stops the download', () async {
@@ -2024,6 +2058,48 @@ void main() {
         timeout: const Duration(seconds: 2),
       );
       await waitForStatus(scheduler, id, DownloadStatus.completed);
+    });
+
+    test('publishing attempt cannot report completion for its replacement', () async {
+      final directory = await Directory.systemTemp.createTemp('pdm-publish-');
+      addTearDown(() => directory.delete(recursive: true));
+      final publishing = Completer<void>();
+      final release = Completer<void>();
+      final transport = _FakeTransport(data: bytesOf(128));
+      final scheduler = DownloadScheduler(taskFactory: (job) async {
+        final sink = job.url.endsWith('/first')
+            ? _GatedPublishSink(
+                await FileChunkSink.create(
+                  directory: directory.path,
+                  fileName: 'first.bin',
+                ),
+                publishing,
+                release.future,
+              )
+            : _NullSink();
+        return ScheduledTask(
+          DownloadTask(transport: transport, sink: sink, url: Uri.parse(job.url),
+              id: job.id, maxConnections: 1),
+          sink,
+        );
+      });
+      final completions = <String>[];
+      final sub = scheduler.events.listen((event) {
+        event.whenOrNull(completed: (_, filePath) => completions.add(filePath));
+      });
+      addTearDown(sub.cancel);
+      addTearDown(scheduler.dispose);
+      addTearDown(() {
+        if (!release.isCompleted) release.complete();
+      });
+      final id = scheduler.enqueue(url: 'http://example.test/first', fileName: 'first.bin');
+      await publishing.future.timeout(const Duration(seconds: 2));
+      scheduler.enqueue(id: id, url: 'http://example.test/second',
+          fileName: 'second.bin', paused: true);
+      release.complete();
+      await scheduler.dispose();
+      expect(infoOf(scheduler, id).status, DownloadStatus.paused);
+      expect(completions, isEmpty);
     });
 
     test('pauseAll pauses everything and resumeAll restarts it', () async {

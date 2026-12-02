@@ -33,8 +33,11 @@ class Recovery {
 
   final DownloadStore store;
 
-  List<RecoveryDecision> reconcile() {
-    return store.listNonTerminal().map(_decide).toList();
+  List<RecoveryDecision> reconcile({bool Function(DownloadRecord)? include}) {
+    return store.listNonTerminal()
+        .where((record) => include == null || include(record))
+        .map(_decide)
+        .toList();
   }
 
   RecoveryDecision _decide(DownloadRecord record) {
@@ -45,40 +48,33 @@ class Recovery {
         reason: 'record is missing its URL or file name',
       );
     }
+    final partial = File(record.partialPath);
     final finalFile = File(record.destinationPath);
-    if (finalFile.existsSync()) {
-      final size = finalFile.lengthSync();
-      if (record.totalBytes < 0 || size == record.totalBytes) {
-        store.upsertDownload(
-          record.copyWith(
-            status: DownloadStatus.completed,
-            downloadedBytes: size,
-          ),
-        );
-        // The download is already complete, so a leftover partial is
-        // orphaned. Delete it best-effort: a failed delete must not
-        // fail recovery.
+    // A destination can predate this attempt or appear while the app
+    // is closed. Size cannot prove ownership. Only reconcile a known
+    // complete partial when it and the destination are the same file
+    // (the crash window between linking and removing the partial).
+    if (record.hasOwnedPartialPath &&
+        record.status == DownloadStatus.downloading &&
+        record.totalBytes > 0 && record.downloadedBytes == record.totalBytes &&
+        partial.existsSync() && finalFile.existsSync() &&
+        FileSystemEntity.identicalSync(partial.path, finalFile.path) &&
+        finalFile.lengthSync() == record.totalBytes) {
+      final segments = store.getSegments(record.id);
+      if (segments.isNotEmpty && segments.every((s) => s.isComplete)) {
+        store.upsertDownload(record.copyWith(status: DownloadStatus.completed));
         try {
-          final partial = File(record.partialPath);
-          if (partial.existsSync()) {
-            partial.deleteSync();
-          }
-        } catch (_) {
-          // Best effort only: the final file is intact either way.
+          partial.deleteSync();
+        } on FileSystemException {
+          // The published file still exists; cleanup is best effort.
         }
         return RecoveryDecision(
           record: record,
           action: RecoveryAction.complete,
-          reason: 'final file already exists with the expected size',
+          reason: 'the completed partial was published to the final path',
         );
       }
-      return RecoveryDecision(
-        record: record,
-        action: RecoveryAction.restart,
-        reason: 'final file exists but has an unexpected size',
-      );
     }
-    final partial = File(record.partialPath);
     if (!partial.existsSync()) {
       return RecoveryDecision(
         record: record,

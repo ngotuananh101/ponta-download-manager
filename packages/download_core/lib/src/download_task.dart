@@ -39,7 +39,10 @@ class DownloadTask {
     this.maxConnections = 4,
     this.maxRetries = 3,
     this.retryDelay = const Duration(seconds: 1),
+    this.readTimeout = const Duration(seconds: 30),
     this.resumeFrom = const [],
+    this.resumeETag,
+    this.resumeFinalUrl,
     this.limiter,
     this.priority = 0,
     this.cookie,
@@ -69,7 +72,15 @@ class DownloadTask {
   final int maxConnections;
   final int maxRetries;
   final Duration retryDelay;
+
+  /// Maximum time spent awaiting the next network chunk, not time
+  /// spent applying the rate limit or writing to disk.
+  final Duration readTimeout;
   final List<SegmentProgress> resumeFrom;
+
+  /// Strong validator and resource identity associated with saved bytes.
+  final String? resumeETag;
+  final Uri? resumeFinalUrl;
   final BandwidthLimiter? limiter;
   final int priority;
 
@@ -89,7 +100,7 @@ class DownloadTask {
   /// Total bytes when known, -1 when unknown.
   int get totalBytes => _total;
 
-  /// ETag validator from the probe, when the server sent one.
+  /// Strong probe ETag used to request the current ranged bytes.
   String? get eTag => _eTag;
 
   /// URL after following redirects, when the probe ran.
@@ -121,6 +132,9 @@ class DownloadTask {
   // downloaded in the last window, so a single fast chunk does not
   // spike the reading and the value tracks the current rate.
   static const _speedWindow = Duration(milliseconds: 500);
+  // RFC 9110 opaque-tag: exclude whitespace, control bytes, and quotes
+  // inside the tag. In particular, a joined list is not a strong tag.
+  static final _strongETag = RegExp(r'^"[\x21\x23-\x7e\x80-\xff]*"$');
   DateTime? _speedWindowStart;
   int _speedWindowBytes = 0;
   int _bytesPerSecond = 0;
@@ -153,7 +167,8 @@ class DownloadTask {
       final info = await transport.probe(url, headers: _headers);
       _total = info.contentLength ?? -1;
       _fileName = info.fileName;
-      _eTag = info.eTag;
+      final tag = info.eTag;
+      _eTag = tag != null && _strongETag.hasMatch(tag) ? tag : null;
       _finalUrl = info.finalUrl;
       var segmented = false;
       if (info.supportsRange &&
@@ -186,6 +201,10 @@ class DownloadTask {
       await _waitIfPaused();
       if (_cancelled) {
         return _finish(DownloadStatus.cancelled);
+      }
+      if (!segmented) {
+        // A full GET need not be the representation returned by HEAD.
+        _eTag = null;
       }
       _setStatus(DownloadStatus.downloading);
       try {
@@ -375,6 +394,12 @@ class DownloadTask {
 
   _SegmentState _stateFor(Segment segment) {
     final state = _SegmentState(segment);
+    // Weak or missing validators do not prove that saved bytes still
+    // belong to this representation. Restart instead of splicing.
+    if (_eTag == null || _eTag != resumeETag ||
+        _finalUrl != (resumeFinalUrl ?? url)) {
+      return state;
+    }
     for (final entry in resumeFrom) {
       if (entry.segmentId == segment.id &&
           entry.start == segment.start &&
@@ -403,6 +428,7 @@ class DownloadTask {
     }
     _connectionLimit = 1;
     _downloaded = 0;
+    _eTag = null;
     const single = Segment(id: 0, start: 0, end: null);
     _segmentStates.clear();
     _segmentStates.add(_SegmentState(single));
@@ -547,7 +573,7 @@ class DownloadTask {
     final start = segment.start + state.downloaded;
     final stream = transport.openStream(
       url,
-      start: start,
+      start: start == 0 && segment.end == null ? null : start,
       end: segment.end,
       ifRange: _eTag,
       headers: _headers,
@@ -555,7 +581,12 @@ class DownloadTask {
     final iterator = StreamIterator<List<int>>(stream);
     _iterators[iterator] = null;
     try {
-      while (await iterator.moveNext()) {
+      while (await iterator.moveNext().timeout(
+        readTimeout,
+        onTimeout: () => throw const DownloadError(
+          'timeout', 'Timed out waiting for the next download chunk',
+        ),
+      )) {
         final chunk = iterator.current;
         final remaining = segment.length == null
             ? null
