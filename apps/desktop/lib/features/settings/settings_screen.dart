@@ -6,6 +6,8 @@ import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 import 'package:pdm/app/app_header.dart';
 import 'package:pdm/core/services/autostart_service.dart';
+import 'package:pdm/core/services/system_log_providers.dart';
+import 'package:flutter/services.dart' show Clipboard, ClipboardData;
 import 'package:pdm/core/services/window_service.dart';
 import 'package:pdm/features/downloads/providers/download_providers.dart';
 import 'package:pdm/shared/theme/app_tokens.dart';
@@ -47,6 +49,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   late final TextEditingController _connections;
   late FileConflictPolicy? _conflict;
   late bool _launchAtStartup;
+  late bool _systemLoggingEnabled;
   late WindowAction _windowAction;
   late StartupState _startupState;
   late DeleteAction _deleteAction;
@@ -67,6 +70,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     _connections = TextEditingController(text: '${settings.maxConnectionsPerDownload}');
     _conflict = settings.fileConflictPolicy;
     _launchAtStartup = settings.launchAtStartup;
+    _systemLoggingEnabled = settings.systemLoggingEnabled;
     _windowAction = settings.windowAction;
     _startupState = settings.startupState;
     _deleteAction = settings.deleteAction;
@@ -116,6 +120,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
         maxConnectionsPerDownload: int.parse(_connections.text),
         fileConflictPolicy: _conflict,
         launchAtStartup: _launchAtStartup,
+        systemLoggingEnabled: _systemLoggingEnabled,
         windowAction: _windowAction,
         startupState: _startupState,
         deleteAction: _deleteAction,
@@ -307,6 +312,21 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
         onChanged: _saving || (!canEnableAutostart && !_launchAtStartup) ? null
           : (value) => setState(() => _launchAtStartup = value)),
       const SizedBox(height: AppSpacing.s4),
+      SwitchListTile(key: const Key('system-logging'), contentPadding: EdgeInsets.zero,
+        title: const Text('Enable system logging'),
+        subtitle: const Text('Save local diagnostics for download problems. Applies after Save. '
+          'URLs are redacted; up to four 2 MB log files are retained.'),
+        value: _systemLoggingEnabled,
+        onChanged: _saving ? null : (value) => setState(() => _systemLoggingEnabled = value)),
+      SelectableText(ref.read(systemLogServiceProvider).filePath,
+        style: AppTextSize.xs.textStyle()),
+      Align(alignment: Alignment.centerLeft,
+        child: TextButton(onPressed: _saving ? null : _copyLogPath,
+          child: const Text('Copy log path'))),
+      if (ref.read(systemLogServiceProvider).lastError case final error?)
+        Text(error, style: AppTextSize.xs.textStyle(
+          color: Theme.of(context).colorScheme.error)),
+      const SizedBox(height: AppSpacing.s4),
       _fieldLabel('When minimizing or closing'),
       DropdownButtonFormField<WindowAction>(initialValue: _windowAction,
         isExpanded: true,
@@ -325,6 +345,18 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
           DropdownMenuItem(value: StartupState.tray, child: Text('Minimized to tray')),
         ], onChanged: _saving ? null : (value) => setState(() => _startupState = value!)),
     ]);
+  }
+
+  Future<void> _copyLogPath() async {
+    try {
+      await Clipboard.setData(ClipboardData(text: ref.read(systemLogServiceProvider).filePath));
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Log path copied')));
+      }
+    } catch (error) {
+      if (mounted) setState(() => _error = 'Could not copy log path: $error');
+    }
   }
 
   // A label above the field instead of the field's floating label: at the

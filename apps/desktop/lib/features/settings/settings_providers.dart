@@ -1,5 +1,6 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:pdm/core/services/autostart_service.dart';
+import 'package:pdm/core/services/system_log_providers.dart';
 import 'package:pdm/features/downloads/data/services/file_conflict_settings.dart';
 import 'package:pdm/features/downloads/providers/download_providers.dart';
 import 'app_settings.dart';
@@ -23,11 +24,15 @@ class SettingsController extends Notifier<AppSettings> {
     final previous = store.loadSettings();
     final autostartChanged = previous.launchAtStartup != settings.launchAtStartup;
     final autostart = ref.read(autostartServiceProvider);
+    final logging = ref.read(systemLogServiceProvider);
+    final loggingWasEnabled = logging.enabled;
     try {
       if (autostartChanged) await autostart.setEnabled(settings.launchAtStartup);
       try {
+        logging.setEnabled(settings.systemLoggingEnabled);
         store.saveSettings(settings, recentDirectories: recentDirectories);
       } catch (error) {
+        logging.setEnabled(loggingWasEnabled);
         if (autostartChanged) {
           try {
             await autostart.setEnabled(previous.launchAtStartup);

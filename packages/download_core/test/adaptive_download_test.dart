@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:download_api/download_api.dart';
 import 'package:download_core/download_core.dart';
 import 'package:download_transport/download_transport.dart';
+import 'package:logging/logging.dart';
 import 'package:test/test.dart';
 
 import 'download_core_test.dart' show MemorySink;
@@ -69,6 +70,24 @@ Matcher _error(String code) =>
     isA<DownloadError>().having((error) => error.code, 'code', code);
 
 void main() {
+  test('task diagnostics identify the run, transfer mode, and terminal result', () async {
+    final previous = Logger.root.level;
+    Logger.root.level = Level.FINE;
+    final records = <LogRecord>[];
+    final listener = Logger.root.onRecord.listen(records.add);
+    addTearDown(() async {
+      await listener.cancel();
+      Logger.root.level = previous;
+    });
+    final sink = MemorySink();
+    await _task(_Transport((start, end) => Stream.value(_body.sublist(start, end! + 1))), sink).run();
+    final messages = records.map((record) => record.message).join('\n');
+    expect(messages, contains('Download adaptive'));
+    expect(messages, contains('segmented=true'));
+    expect(messages, contains('completed'));
+    expect(messages, contains('32/32 bytes'));
+  });
+
   for (final code in ['http-429', 'http-503', 'network']) {
     test('recovers at two active range streams after $code without restarting', () async {
       final release = Completer<void>();

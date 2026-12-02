@@ -174,6 +174,28 @@ void main() {
     expect(store.loadSettings().deleteAction, DeleteAction.deleteFile);
   });
 
+  testWidgets('System logging stays a draft until Save and persists the toggle', (tester) async {
+    await open(tester);
+    await chooseSection(tester, 'System');
+    final toggle = find.byKey(const Key('system-logging'));
+    await tester.ensureVisible(toggle);
+    await tester.tap(toggle);
+    await tester.pumpAndSettle();
+    expect(store.loadSettings().toJson()['systemLoggingEnabled'], isFalse);
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Open settings'));
+    await tester.pumpAndSettle();
+    await chooseSection(tester, 'System');
+    await tester.ensureVisible(toggle);
+    expect(tester.widget<SwitchListTile>(toggle).value, isFalse);
+    await tester.tap(toggle);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Save'));
+    await tester.pumpAndSettle();
+    expect(store.loadSettings().toJson()['systemLoggingEnabled'], isTrue);
+  });
+
   testWidgets('saving from System persists download fields edited earlier',
       (tester) async {
     await open(tester);

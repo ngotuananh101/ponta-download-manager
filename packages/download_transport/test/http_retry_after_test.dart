@@ -3,9 +3,41 @@ import 'dart:io';
 
 import 'package:download_api/download_api.dart';
 import 'package:download_transport/download_transport.dart';
+import 'package:logging/logging.dart';
 import 'package:test/test.dart';
 
 void main() {
+  test('HTTP diagnostics distinguish an HTML response from a redirected file', () async {
+    final previous = Logger.root.level;
+    Logger.root.level = Level.FINE;
+    final records = <LogRecord>[];
+    final listener = Logger.root.onRecord.listen(records.add);
+    addTearDown(() async {
+      await listener.cancel();
+      Logger.root.level = previous;
+    });
+    final transport = HttpTransport(client: FakeHttpClient((method, uri, headers) async =>
+      FakeHttpClientResponse(statusCode: 200, headers: {
+        'content-type': 'text/html; charset=utf-8',
+        'content-length': '4',
+      }, bodyChunks: method == 'HEAD' ? [] : [[60, 104, 62, 10]],
+        redirects: [_Redirect(Uri.parse('/landing'))])));
+    addTearDown(transport.close);
+    final url = Uri.parse('https://example.test/file');
+    await transport.probe(url, headers: {'cookie': 'do-not-log-cookie'});
+    await transport.openStream(url, headers: {'referer': 'https://example.test/?token=do-not-log-referrer'})
+        .drain<void>();
+    final messages = records.map((r) => r.message).join('\n');
+    expect(messages, contains('HEAD'));
+    expect(messages, contains('GET'));
+    expect(messages, contains('status=200'));
+    expect(messages, contains('contentType=text/html'));
+    expect(messages, contains('finalUrl=https://example.test/landing'));
+    expect(messages, contains('redirects=1'));
+    expect(messages, isNot(contains('do-not-log')));
+    expect(records.any((r) => r.level == Level.WARNING && r.message.contains('HTML')), isTrue);
+  });
+
   test('rejects an ignored range without draining the response body', () async {
     final stopped = Completer<void>();
     final body = StreamController<List<int>>(onCancel: stopped.complete);
@@ -361,6 +393,16 @@ void main() {
       );
     });
   });
+}
+
+class _Redirect implements RedirectInfo {
+  _Redirect(this.location);
+  @override
+  final Uri location;
+  @override
+  String get method => 'GET';
+  @override
+  int get statusCode => 302;
 }
 
 typedef _OpenHandler = Future<HttpClientResponse> Function(

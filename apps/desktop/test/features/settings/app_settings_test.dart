@@ -85,6 +85,18 @@ void main() {
     expect(store.loadRecentDirectories(), ['/good']);
   });
 
+  test('system logging is opt-in and survives persistence and export', () {
+    expect(store.loadSettings().toJson()['systemLoggingEnabled'], isFalse);
+    expect(store.importJson('{"systemLoggingEnabled":true}'), isTrue);
+    expect(store.loadSettings().toJson()['systemLoggingEnabled'], isTrue);
+    final exported = store.exportJson();
+    file.deleteSync();
+    expect(store.importJson(exported), isTrue);
+    expect(store.loadSettings().toJson()['systemLoggingEnabled'], isTrue);
+    store.importJson('{"systemLoggingEnabled":"true"}');
+    expect(store.loadSettings().toJson()['systemLoggingEnabled'], isFalse);
+  });
+
   test('invalid saves are rejected before modifying the file', () {
     store.saveSettings(const AppSettings());
     final before = file.readAsStringSync();

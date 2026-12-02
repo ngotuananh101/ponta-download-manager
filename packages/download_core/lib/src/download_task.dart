@@ -148,6 +148,8 @@ class DownloadTask {
   Future<DownloadInfo> run() async {
     _setStatus(DownloadStatus.queued);
     try {
+      _log.fine('Download $id starting: $url maxConnections=$maxConnections '
+          'cookiePresent=${cookie != null} referrerPresent=${referrer != null}');
       final info = await transport.probe(url, headers: _headers);
       _total = info.contentLength ?? -1;
       _fileName = info.fileName;
@@ -177,6 +179,8 @@ class DownloadTask {
           _total = validation.totalBytes!;
         }
       }
+      _log.fine('Download $id probed: finalUrl=$_finalUrl contentType=${info.contentType} '
+          'total=$_total segmented=$segmented');
       // A pause that landed during the probe takes effect here: wait
       // for resume instead of starting the download while paused.
       await _waitIfPaused();
@@ -248,6 +252,7 @@ class DownloadTask {
       // Always close the event stream before run() returns or throws,
       // so every event added above has been delivered by then.
       await _events.close();
+      _log.info('Download $id ended: ${_status.name} $_downloaded/$_total bytes');
       if (closeFailure != null) {
         throw closeFailure;
       }
@@ -318,6 +323,7 @@ class DownloadTask {
   }
 
   void _fail(DownloadError error) {
+    _log.warning('Download $id failed (${error.code}): ${error.message}');
     _setStatus(DownloadStatus.failed);
     _events.add(
       DownloadEvent.failed(
