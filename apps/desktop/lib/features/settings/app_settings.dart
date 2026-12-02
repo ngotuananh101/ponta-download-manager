@@ -16,6 +16,7 @@ class AppSettings {
     this.maxConnectionsPerDownload = 8,
     this.fileConflictPolicy,
     this.launchAtStartup = false,
+    this.systemLoggingEnabled = false,
     this.windowAction = WindowAction.tray,
     this.startupState = StartupState.normal,
     this.deleteAction = DeleteAction.ask,
@@ -26,6 +27,7 @@ class AppSettings {
   final int maxConnectionsPerDownload;
   final FileConflictPolicy? fileConflictPolicy;
   final bool launchAtStartup;
+  final bool systemLoggingEnabled;
   final WindowAction windowAction;
   final StartupState startupState;
   final DeleteAction deleteAction;
@@ -48,6 +50,7 @@ class AppSettings {
         _ => null,
       },
       launchAtStartup: json['launchAtStartup'] == true,
+      systemLoggingEnabled: json['systemLoggingEnabled'] == true,
       windowAction: json['windowAction'] == 'quit'
           ? WindowAction.quit : WindowAction.tray,
       startupState: json['startupState'] == 'tray'
@@ -79,6 +82,7 @@ class AppSettings {
     'maxConnectionsPerDownload': maxConnectionsPerDownload,
     'fileConflictPolicy': fileConflictPolicy?.name,
     'launchAtStartup': launchAtStartup,
+    'systemLoggingEnabled': systemLoggingEnabled,
     'windowAction': windowAction.name,
     'startupState': startupState.name,
     'deleteAction': deleteAction.name,

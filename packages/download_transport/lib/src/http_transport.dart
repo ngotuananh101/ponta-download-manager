@@ -256,7 +256,21 @@ class HttpTransport implements DownloadTransport {
     // compressed body whose Content-Length no longer matches it.
     request.headers.set('accept-encoding', 'identity');
     headers?.forEach(request.headers.set);
-    return request.close();
+    _log.fine('HTTP $method $url range=${headers?['range'] ?? 'none'} '
+        'cookiePresent=${headers?.containsKey('cookie') ?? false} '
+        'referrerPresent=${headers?.containsKey('referer') ?? false}');
+    final response = await request.close();
+    final type = response.headers.contentType?.mimeType;
+    _log.fine('HTTP $method response: status=${response.statusCode} '
+        'finalUrl=${_finalUrl(url, response)} redirects=${response.redirects.length} '
+        'contentType=$type contentLength=${response.headers.contentLength} '
+        'contentRange=${response.headers.value('content-range')} '
+        'acceptRanges=${response.headers.value('accept-ranges')}');
+    if (method == 'GET' && (type == 'text/html' || type == 'application/xhtml+xml')) {
+      _log.warning('HTTP GET returned HTML, which may be a landing, login, or challenge page; '
+          'an HTTP 200 is not proof that the intended file was served');
+    }
+    return response;
   }
 
   Future<ResourceInfo> _probeWithRange(

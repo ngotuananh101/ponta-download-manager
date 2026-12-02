@@ -13,6 +13,7 @@ class FileConflictSettings {
     : _filePath = filePath ?? p.join(defaultAppDataDir(), 'settings.json');
 
   final String _filePath;
+  String get directory => p.dirname(_filePath);
 
   AppSettings loadSettings() => AppSettings.fromJson(_readJson());
   FileConflictPolicy? load() => loadSettings().fileConflictPolicy;

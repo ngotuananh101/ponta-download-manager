@@ -16,6 +16,7 @@ import 'package:riverpod_annotation/riverpod_annotation.dart';
 import '../../features/downloads/domain/entities/download.dart';
 import '../../features/downloads/providers/download_providers.dart';
 import '../../features/settings/settings_providers.dart';
+import 'system_log_providers.dart';
 import 'window_preferences.dart';
 import 'window_restore.dart';
 import 'linux_desktop_service.dart';
@@ -201,6 +202,7 @@ class WindowService extends _$WindowService {
 
   Future<void> _finishQuit() async {
     await _stopEngine();
+    await ref.read(systemLogServiceProvider).dispose();
     _closeWindow();
   }
 

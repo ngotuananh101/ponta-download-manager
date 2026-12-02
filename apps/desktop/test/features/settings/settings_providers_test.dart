@@ -1,6 +1,8 @@
 import 'dart:io';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:logging/logging.dart';
+import 'package:pdm/core/services/system_log_providers.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pdm/core/services/autostart_service.dart';
 import 'package:pdm/features/downloads/data/services/file_conflict_settings.dart';
@@ -9,6 +11,68 @@ import 'package:pdm/features/settings/app_settings.dart';
 import 'package:pdm/features/settings/settings_providers.dart';
 
 void main() {
+  test('saved logging preference applies live and reloads on startup', () async {
+    final temp = Directory.systemTemp.createTempSync('pdm-log-prefs-');
+    final store = FileConflictSettings(filePath: '${temp.path}/settings.json');
+    final container = ProviderContainer(overrides: [
+      fileConflictSettingsProvider.overrideWithValue(store),
+    ]);
+    final service = container.read(systemLogServiceProvider);
+    try {
+      await container.read(appSettingsProvider.notifier).importJson('{"systemLoggingEnabled":true}');
+      expect(service.enabled, isTrue);
+      Logger('SettingsTest').fine('live diagnostics');
+      await service.flush();
+      expect(File(service.filePath).readAsStringSync(), contains('live diagnostics'));
+      await container.read(appSettingsProvider.notifier).importJson('{"systemLoggingEnabled":false}');
+      expect(service.enabled, isFalse);
+    } finally {
+      await service.dispose();
+      container.dispose();
+      temp.deleteSync(recursive: true);
+    }
+  });
+
+  test('persisted logging starts before the settings notifier or engine is read', () async {
+    final temp = Directory.systemTemp.createTempSync('pdm-log-startup-');
+    final store = FileConflictSettings(filePath: '${temp.path}/settings.json');
+    store.importJson('{"systemLoggingEnabled":true}');
+    final container = ProviderContainer(overrides: [
+      fileConflictSettingsProvider.overrideWithValue(store),
+    ]);
+    final service = container.read(systemLogServiceProvider);
+    try {
+      expect(service.enabled, isTrue);
+      Logger('StartupTest').fine('early startup record');
+      await service.flush();
+      expect(File(service.filePath).readAsStringSync(), contains('early startup record'));
+    } finally {
+      await service.dispose();
+      container.dispose();
+      temp.deleteSync(recursive: true);
+    }
+  });
+
+  test('failed persistence restores the previous disabled logging state', () async {
+    final temp = Directory.systemTemp.createTempSync('pdm-log-rollback-');
+    final blocked = '${temp.path}/settings.json';
+    Directory(blocked).createSync();
+    final container = ProviderContainer(overrides: [
+      fileConflictSettingsProvider.overrideWithValue(FileConflictSettings(filePath: blocked)),
+    ]);
+    final service = container.read(systemLogServiceProvider);
+    try {
+      await expectLater(container.read(appSettingsProvider.notifier).importJson(
+          '{"systemLoggingEnabled":true}'), throwsA(isA<FileSystemException>()));
+      expect(service.enabled, isFalse);
+      expect(container.read(appSettingsProvider).systemLoggingEnabled, isFalse);
+    } finally {
+      await service.dispose();
+      container.dispose();
+      temp.deleteSync(recursive: true);
+    }
+  });
+
   test('saved and imported preferences publish only after persistence', () async {
     final temp = Directory.systemTemp.createTempSync('pdm-prefs-');
     addTearDown(() => temp.deleteSync(recursive: true));
