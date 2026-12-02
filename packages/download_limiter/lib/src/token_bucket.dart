@@ -24,14 +24,25 @@ class _PendingRequest {
 /// it: any queued request whose bytes fit the current tokens is
 /// served, in queue order.
 ///
-/// A null rate is unlimited: requests pass immediately.
+/// A null rate is unlimited: requests pass immediately. A zero rate is
+/// normalized to unlimited as well, so the CLI (`--limit 0`) and IPC
+/// (`bytesPerSecond: 0`), which both accept non-negative values, do not
+/// divide by zero. Callers that want to hold traffic must stop requesting
+/// bandwidth instead of setting a zero rate.
 class TokenBucket {
   TokenBucket({int? rateBytesPerSecond, int? burstBytes})
-      : _rate = rateBytesPerSecond,
-        _burst = burstBytes ?? rateBytesPerSecond ?? 0 {
+      : _rate = _normalizeRate(rateBytesPerSecond),
+        // An unlimited bucket has no default burst to accumulate; a later
+        // setRate starts from the new rate's burst.
+        _burst = burstBytes ?? _normalizeRate(rateBytesPerSecond) ?? 0 {
     _tokens = _burst.toDouble();
     _stopwatch.start();
   }
+
+  /// Treats zero like null: both mean no limit (CLI `--limit 0` and IPC
+  /// `bytesPerSecond: 0` are accepted as non-negative values).
+  static int? _normalizeRate(int? rateBytesPerSecond) =>
+      rateBytesPerSecond == 0 ? null : rateBytesPerSecond;
 
   int? _rate;
   int _burst;
@@ -47,7 +58,7 @@ class TokenBucket {
 
   void setRate(int? rateBytesPerSecond) {
     _refill();
-    _rate = rateBytesPerSecond;
+    _rate = _normalizeRate(rateBytesPerSecond);
     if (_rate != null) {
       // Lowering the rate must also lower the burst and drop the
       // tokens accumulated above it: otherwise the old burst lets a

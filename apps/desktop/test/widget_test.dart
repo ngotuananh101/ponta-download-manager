@@ -1962,6 +1962,98 @@ void main() {
     expect(items.every((item) => item.height == 32), isTrue);
   });
 
+  testWidgets('a probe that throws resets the add dialog', (tester) async {
+    mockClipboard(tester, null);
+    final actions = MockDownloadsActions();
+    when(() => actions.probeUrl(any()))
+        .thenThrow(StateError('PdmEngine disposed'));
+    await pumpApp(tester, actions: actions);
+    await tester.tap(find.text('Add download'));
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.byType(TextField).last,
+      'http://127.0.0.1:9/f.bin',
+    );
+    await tester.pump();
+    await tester.tap(find.text('OK'));
+    await tester.pumpAndSettle();
+    // The spinner must stop even when the probe threw: otherwise the
+    // dialog is stuck in "Checking link…" with OK disabled.
+    expect(find.text('Checking link…'), findsNothing);
+    expect(find.textContaining('PdmEngine disposed'), findsOneWidget);
+    // OK is enabled again: a second tap probes again instead of the
+    // dialog sitting there with a dead button.
+    await tester.tap(find.text('OK'));
+    await tester.pumpAndSettle();
+    verify(() => actions.probeUrl(any())).called(2);
+    expect(find.textContaining('PdmEngine disposed'), findsOneWidget);
+    expect(find.text('New download'), findsNothing);
+    verifyNever(() => actions.addDownload(any()));
+  });
+
+  testWidgets('Pause all reports failed pauses', (tester) async {
+    final actions = MockDownloadsActions();
+    when(() => actions.pauseDownload(any()))
+        .thenAnswer((_) async => const Left(UnexpectedFailure('Pause failed')));
+    await pumpApp(tester, actions: actions);
+    await tester.tap(find.byTooltip('Menu'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Pause all'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Pause failed'), findsOneWidget);
+  });
+
+  testWidgets('Resume all reports failed resumes', (tester) async {
+    const paused = Download(
+      id: 'dl-1',
+      url: 'http://127.0.0.1:9/f.bin',
+      fileName: 'f.bin',
+      state: DownloadState.paused,
+      downloadedBytes: 500,
+      totalBytes: 1000,
+    );
+    final actions = MockDownloadsActions();
+    when(() => actions.resumeDownload(any())).thenAnswer(
+      (_) async => const Left(UnexpectedFailure('Resume failed')),
+    );
+    await pumpApp(tester, downloads: const [paused], actions: actions);
+    await tester.tap(find.byTooltip('Menu'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Resume all'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Resume failed'), findsOneWidget);
+  });
+
+  testWidgets('bulk Pause reports failures for the selection',
+      (tester) async {
+    final actions = MockDownloadsActions();
+    when(() => actions.pauseDownload(any()))
+        .thenAnswer((_) async => const Left(UnexpectedFailure('Pause failed')));
+    await pumpApp(tester, actions: actions);
+    await tester.tap(find.text('f.bin'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Pause'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Pause failed'), findsOneWidget);
+    // The failed rows stay selected so the user can retry.
+    expect(find.text('1 selected'), findsOneWidget);
+  });
+
+  testWidgets('bulk Cancel reports failures for the selection',
+      (tester) async {
+    final actions = MockDownloadsActions();
+    when(() => actions.cancelDownload(any())).thenAnswer(
+      (_) async => const Left(UnexpectedFailure('Cancel failed')),
+    );
+    await pumpApp(tester, actions: actions);
+    await tester.tap(find.text('f.bin'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Cancel failed'), findsOneWidget);
+    expect(find.text('1 selected'), findsOneWidget);
+  });
+
   testWidgets('the right-side menu uses xs text in compact rows', (
     tester,
   ) async {

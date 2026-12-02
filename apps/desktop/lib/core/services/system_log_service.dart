@@ -5,7 +5,13 @@ import 'dart:io';
 import 'package:logging/logging.dart';
 import 'package:path/path.dart' as p;
 
+import 'system_log_state.dart';
+
 /// Local, opt-in diagnostics. Never records response bodies or request headers.
+///
+/// The persisted preference (whether the user wants logging) and the runtime
+/// state (whether records are actually being written) are separate: a write
+/// failure stops logging for this session but never edits the preference.
 class SystemLogService {
   SystemLogService({required this.directory,
       this.maxFileBytes = 2 * 1024 * 1024, this.maxRecordBytes = 8 * 1024}) {
@@ -19,11 +25,41 @@ class SystemLogService {
   final int maxRecordBytes;
   String get filePath => p.join(directory, 'system.log');
   bool get enabled => _subscription != null;
-  String? lastError;
+
+  /// The last runtime failure, or null after a clean (re)enable.
+  String? get lastError => _state.error;
+
+  /// Assigning an error publishes it without touching the preference; the
+  /// provider uses this when logging cannot be enabled at startup.
+  set lastError(String? value) =>
+      _publish(active: _state.active, error: value);
+
+  SystemLogState _state = const SystemLogState(active: false);
+
+  /// The runtime state (active plus the last error), separate from the
+  /// persisted preference.
+  SystemLogState get state => _state;
+
+  /// A listenable view for widgets; it never edits the Settings draft.
+  late final SystemLogStatus _status = SystemLogStatus(() => _state);
+  SystemLogStatus get status => _status;
+
   StreamSubscription<LogRecord>? _subscription;
   Level? _previousLevel;
   Future<void> _pending = Future.value();
+  Future<void>? _disposeFuture;
+  var _statusDisposed = false;
   var _queuedBytes = 0;
+
+  void _publish({required bool active, String? error}) {
+    final next = SystemLogState(active: active, error: error);
+    if (next == _state) return;
+    _state = next;
+    // A queued write may fail while dispose is draining it. Updating the
+    // state stays safe, but notifying a disposed ChangeNotifier asserts and
+    // would reject the flush.
+    if (!_statusDisposed) _status.refresh();
+  }
 
   void setEnabled(bool value) {
     if (value == enabled) return;
@@ -33,15 +69,20 @@ class SystemLogService {
       if (subscription != null) unawaited(subscription.cancel());
       if (_previousLevel != null) Logger.root.level = _previousLevel!;
       _previousLevel = null;
+      // Keep a runtime error visible: the user must still see why logging
+      // stopped before a later Save re-enables it.
+      _publish(active: false, error: _state.error);
       return;
     }
     // Fail synchronously so a settings save can roll back before publishing.
     Directory(directory).createSync(recursive: true);
     File(filePath).openSync(mode: FileMode.append).closeSync();
-    lastError = null;
     _previousLevel = Logger.root.level;
     Logger.root.level = Level.FINE;
     _subscription = Logger.root.onRecord.listen(_record);
+    // A successful (re)enable proves the destination works and clears the
+    // previous session error.
+    _publish(active: true, error: null);
     Logger('SystemLog').info('System logging enabled');
   }
 
@@ -65,7 +106,12 @@ class SystemLogService {
       if (size + bytes.length > maxFileBytes) await _rotate();
       await file.writeAsBytes(bytes, mode: FileMode.append, flush: true);
     }).catchError((Object error) {
-      lastError = 'Could not write system log: $error';
+      _publish(
+        active: false,
+        error: 'Could not write system log: $error',
+      );
+      // Stop this session's writes; the persisted preference is untouched so
+      // the next launch can retry it and the Settings UI can offer a Save.
       setEnabled(false);
     }).whenComplete(() => _queuedBytes -= bytes.length);
   }
@@ -82,9 +128,17 @@ class SystemLogService {
   /// Flush before quitting; disabling retains already queued diagnostics.
   Future<void> flush() => _pending;
 
-  Future<void> dispose() async {
+  /// Stops logging, flushes queued records, and releases the status
+  /// notifier. Safe to call twice; awaiting the returned future waits for the
+  /// final writes.
+  Future<void> dispose() {
+    final existing = _disposeFuture;
+    if (existing != null) return existing;
     setEnabled(false);
-    await flush();
+    // The notifier is released synchronously even if callers only await later.
+    _statusDisposed = true;
+    _status.dispose();
+    return _disposeFuture = flush();
   }
 
   String _redact(String text) {

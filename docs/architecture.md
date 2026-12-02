@@ -410,9 +410,17 @@ On completion:
 1.  Verify total size.
 2.  Verify checksum if a trusted checksum is available.
 3.  Flush data as required by the durability policy.
-4.  Atomically rename the partial file to its final name where
-    supported.
-5.  Persist the completed state.
+4.  Atomically publish the partial at its final name. If overwrite
+    was not authorized, use a no-replace operation even when the name
+    was free at the start of the transfer.
+5.  Persist the completed state only after publication succeeds.
+
+Media downloads run yt-dlp in a per-download work directory next to the
+final destination. Pause and restart reuse that directory; cancel and retry
+clean up only recorded work directories. Legacy partials in the shared
+destination directory are left alone. Publish the reported media file under
+its actual extension; an overwrite of the requested path does not authorize
+replacing a different path chosen by the media container.
 
 ------------------------------------------------------------------------
 
@@ -478,11 +486,15 @@ with the original download.
 
 Use validators:
 
--   Prefer strong ETag with conditional range requests (`If-Range`).
--   Use Last-Modified only as a weaker fallback.
--   If the validator changes or the server returns a full response
-    instead of the requested range, discard incompatible partial
-    progress or restart safely.
+-   Reuse checkpointed bytes only with a matching strong ETag for the
+    same resource; send that ETag with conditional range requests
+    (`If-Range`).
+-   Restart from byte zero if the resource changes, the validator is
+    missing or weak, or the server answers a conditional range request
+    with a full response.
+-   Leave legacy partials without recorded ownership untouched. A
+    file at the destination with a matching size does not by itself
+    prove that the app published it.
 
 On engine startup:
 

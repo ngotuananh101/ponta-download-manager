@@ -73,6 +73,74 @@ void main() {
     }
   });
 
+  test('a runtime write failure keeps the preference but reports inactive state',
+      () async {
+    final temp = Directory.systemTemp.createTempSync('pdm-log-runtime-');
+    addTearDown(() => temp.deleteSync(recursive: true));
+    final store = FileConflictSettings(filePath: '${temp.path}/settings.json');
+    final container = ProviderContainer.test(overrides: [
+      fileConflictSettingsProvider.overrideWithValue(store),
+    ]);
+    final service = container.read(systemLogServiceProvider);
+    await container.read(appSettingsProvider.notifier)
+        .importJson('{"systemLoggingEnabled":true}');
+    expect(service.state.active, isTrue);
+    // Put a directory where the log file goes: the next append fails.
+    File(service.filePath).deleteSync();
+    Directory(service.filePath).createSync();
+    Logger('SettingsTest').info('cannot be written');
+    await service.flush();
+    expect(service.state.active, isFalse);
+    expect(service.state.error, contains('Could not write system log'));
+    // The user's preference is untouched; only the runtime state changed.
+    expect(container.read(appSettingsProvider).systemLoggingEnabled, isTrue);
+    expect(store.loadSettings().systemLoggingEnabled, isTrue);
+    // The preference is separate from the runtime state, so the next launch
+    // retries it. While the destination is still unwritable that retry fails
+    // visibly instead of pretending logging is active.
+    final blockedAgain = ProviderContainer.test(overrides: [
+      fileConflictSettingsProvider.overrideWithValue(store),
+    ]);
+    addTearDown(blockedAgain.dispose);
+    final blockedService = blockedAgain.read(systemLogServiceProvider);
+    expect(blockedService.state.active, isFalse);
+    expect(blockedService.state.error, contains('Could not enable system logging'));
+    await blockedService.dispose();
+    // Once the destination works again, the stored preference applies.
+    Directory(service.filePath).deleteSync();
+    final fresh = ProviderContainer.test(overrides: [
+      fileConflictSettingsProvider.overrideWithValue(store),
+    ]);
+    addTearDown(fresh.dispose);
+    final restarted = fresh.read(systemLogServiceProvider);
+    expect(restarted.enabled, isTrue);
+    await restarted.dispose();
+  });
+
+  test('re-enabling through a save clears a session write failure', () async {
+    final temp = Directory.systemTemp.createTempSync('pdm-log-retry-');
+    addTearDown(() => temp.deleteSync(recursive: true));
+    final store = FileConflictSettings(filePath: '${temp.path}/settings.json');
+    final container = ProviderContainer.test(overrides: [
+      fileConflictSettingsProvider.overrideWithValue(store),
+    ]);
+    final service = container.read(systemLogServiceProvider);
+    await container.read(appSettingsProvider.notifier)
+        .importJson('{"systemLoggingEnabled":true}');
+    File(service.filePath).deleteSync();
+    Directory(service.filePath).createSync();
+    Logger('SettingsTest').info('cannot be written');
+    await service.flush();
+    expect(service.state.active, isFalse);
+    // Repair the destination and save the same preference again.
+    Directory(service.filePath).deleteSync();
+    await container.read(appSettingsProvider.notifier)
+        .save(const AppSettings(systemLoggingEnabled: true));
+    expect(service.state.active, isTrue);
+    expect(service.state.error, isNull);
+    expect(container.read(appSettingsProvider).systemLoggingEnabled, isTrue);
+  });
+
   test('saved and imported preferences publish only after persistence', () async {
     final temp = Directory.systemTemp.createTempSync('pdm-prefs-');
     addTearDown(() => temp.deleteSync(recursive: true));

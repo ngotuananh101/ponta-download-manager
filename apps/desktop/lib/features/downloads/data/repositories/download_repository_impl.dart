@@ -19,20 +19,15 @@ class DownloadRepositoryImpl implements DownloadRepository {
   Stream<List<Download>> watchDownloads() => _datasource.watchDownloads();
 
   @override
-  Future<Either<Failure, ProbeResult>> probeUrl(String url) async {
-    final uri = Uri.tryParse(url);
-    if (uri == null ||
-        !uri.hasScheme ||
-        (uri.scheme != 'http' && uri.scheme != 'https')) {
-      return const Left(
-        ValidationFailure('URL must start with http:// or https://'),
+  Future<Either<Failure, ProbeResult>> probeUrl(String url) {
+    if (!_isHttpUrl(url)) {
+      return Future.value(
+        const Left(
+          ValidationFailure('URL must start with http:// or https://'),
+        ),
       );
     }
-    try {
-      return Right(await _datasource.probeUrl(url));
-    } on DownloadError catch (e) {
-      return Left(_toFailure(e));
-    }
+    return _guard(() => _datasource.probeUrl(url));
   }
 
   @override
@@ -42,16 +37,15 @@ class DownloadRepositoryImpl implements DownloadRepository {
     String? fileName,
     FileConflictPolicy? conflictPolicy,
     bool paused = false,
-  }) async {
-    final uri = Uri.tryParse(url);
-    if (uri == null ||
-        !uri.hasScheme ||
-        (uri.scheme != 'http' && uri.scheme != 'https')) {
-      return const Left(
-        ValidationFailure('URL must start with http:// or https://'),
+  }) {
+    if (!_isHttpUrl(url)) {
+      return Future.value(
+        const Left(
+          ValidationFailure('URL must start with http:// or https://'),
+        ),
       );
     }
-    try {
+    return _guard(() async {
       final info = await _datasource.addDownload(
         url,
         directory: directory,
@@ -59,10 +53,19 @@ class DownloadRepositoryImpl implements DownloadRepository {
         conflictPolicy: conflictPolicy,
         paused: paused,
       );
-      return Right(downloadFromInfo(info));
-    } on DownloadError catch (e) {
-      return Left(_toFailure(e));
-    }
+      return downloadFromInfo(info);
+    });
+  }
+
+  /// An http(s) URL with a real host. `Uri` accepts `http:///f.bin`
+  /// and `http://:9/f.bin` with an empty host; sending those to the
+  /// engine (and then `HttpClient.openUrl`) would fail outside the
+  /// failure path, leaving the Add dialog stuck.
+  bool _isHttpUrl(String url) {
+    final uri = Uri.tryParse(url);
+    return uri != null &&
+        (uri.scheme == 'http' || uri.scheme == 'https') &&
+        uri.host.isNotEmpty;
   }
 
   @override
@@ -119,26 +122,12 @@ class DownloadRepositoryImpl implements DownloadRepository {
       _act(() => _datasource.removeTag(id, tag));
 
   @override
-  Future<Either<Failure, UpdateCheckResult>> checkForUpdate(String id) async {
-    // Like getSegments: _act is for void actions, so a
-    // value-returning call inlines the same try/catch.
-    try {
-      return Right(await _datasource.checkForUpdate(id));
-    } on DownloadError catch (e) {
-      return Left(_toFailure(e));
-    }
-  }
+  Future<Either<Failure, UpdateCheckResult>> checkForUpdate(String id) =>
+      _guard(() => _datasource.checkForUpdate(id));
 
   @override
-  Future<Either<Failure, IntegrityResult>> verifyFile(String id) async {
-    // Like getSegments: _act is for void actions, so a
-    // value-returning call inlines the same try/catch.
-    try {
-      return Right(await _datasource.verifyFile(id));
-    } on DownloadError catch (e) {
-      return Left(_toFailure(e));
-    }
-  }
+  Future<Either<Failure, IntegrityResult>> verifyFile(String id) =>
+      _guard(() => _datasource.verifyFile(id));
 
   @override
   Future<Either<Failure, Unit>> setGlobalBandwidthLimit(
@@ -148,31 +137,40 @@ class DownloadRepositoryImpl implements DownloadRepository {
   @override
   Future<Either<Failure, List<DownloadSegment>>> getSegments(
     String id,
-  ) async {
-    try {
-      return Right(await _datasource.getSegments(id));
-    } on DownloadError catch (e) {
-      return Left(_toFailure(e));
-    }
-  }
+  ) =>
+      _guard(() => _datasource.getSegments(id));
 
-  Future<Either<Failure, Unit>> _act(Future<void> Function() call) async {
+  Future<Either<Failure, Unit>> _act(Future<void> Function() call) =>
+      _guard(() async {
+        await call();
+        return unit;
+      });
+
+  /// Runs [call] behind the repository's failure boundary. A
+  /// [DownloadError] is a known engine failure; anything else (for
+  /// example a `StateError` from a disposed engine, or a filesystem
+  /// exception from a file action) must still become a `Left` —
+  /// otherwise the UI action throws and the user gets no feedback.
+  Future<Either<Failure, T>> _guard<T>(Future<T> Function() call) async {
     try {
-      await call();
-      return const Right(unit);
+      return Right(await call());
     } on DownloadError catch (e) {
       return Left(_toFailure(e));
+    } catch (e) {
+      return Left(UnexpectedFailure(e.toString()));
     }
   }
 
   Failure _toFailure(DownloadError error) {
     if (error.code == 'file-exists') {
-      // The engine reports 'Destination already exists: <path>'.
+      // The conflict dialog needs the actual final path. An occupied
+      // temporary work path is a different failure, not an invitation
+      // to overwrite or rename the destination.
       const prefix = 'Destination already exists: ';
-      final destination = error.message.startsWith(prefix)
-          ? error.message.substring(prefix.length)
-          : '';
-      return FileExistsFailure(destination);
+      if (error.message.startsWith(prefix)) {
+        final destination = error.message.substring(prefix.length);
+        if (destination.isNotEmpty) return FileExistsFailure(destination);
+      }
     }
     if (error.code == IpcErrorCode.notFound) {
       return const ValidationFailure('Download not found');

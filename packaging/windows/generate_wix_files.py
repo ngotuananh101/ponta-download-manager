@@ -7,6 +7,14 @@ before `wix build`: it walks the bundle directory
 with Directory elements mirroring the bundle layout (data/, lib/,
 bin/ — the external tools live in bin/).
 
+The pdm.exe component also carries the Start Menu entry as an advertised
+shortcut (Advertise="yes"). An advertised shortcut launches its own
+component's key file, so it cannot live in a separate component; and it is
+the only shape that fits this per-machine package: ICE43 requires an HKCU
+key path for a non-advertised shortcut, while ICE57 forbids HKCU data in a
+per-machine component. Advertise="yes" also forbids a Target attribute.
+ApplicationProgramsFolder is declared in pdm.wxs under ProgramMenuFolder.
+
 Component GUIDs are deterministic (uuid5 over the relative path), so a
 rebuild of the same tree produces the same component identities and
 MajorUpgrade can replace files in place.
@@ -27,6 +35,15 @@ from xml.sax.saxutils import escape
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_SOURCE = Path("apps/desktop/build/windows/x64/runner/Release")
 DEFAULT_OUTPUT = Path("packaging/windows/Files.wxs")
+
+# The bundle's main executable. Its component owns the Start Menu entry.
+EXECUTABLE = "pdm.exe"
+
+# Start Menu directory declared in pdm.wxs under ProgramMenuFolder. The
+# shortcut and its RemoveFolder reference it by Id, not by nesting.
+SHORTCUT_DIRECTORY = "ApplicationProgramsFolder"
+SHORTCUT_NAME = "Ponta Download Manager"
+SHORTCUT_DESCRIPTION = "Ponta Download Manager"
 
 # WiX identifiers: letters, digits, _ and . (must start with a letter
 # or _), at most 72 characters.
@@ -134,6 +151,25 @@ def render(source_dir, directories, files):
             f'        <File Id="{file_id}" Source="{escape(source)}"'
             ' KeyPath="yes" />'
         )
+        if rel == EXECUTABLE:
+            # Siblings of the key file, not nested inside it: the compiler
+            # parses a Component-level Shortcut/RemoveFolder directly. An
+            # advertised shortcut launches this component's key file, and
+            # its Directory defaults to the component's (Program Files), so
+            # the Start Menu directory must be named explicitly. The
+            # RemoveFolder Id is a RemoveFile identifier, not a Directory
+            # reference; keep it distinct from the Directory Id.
+            lines.append(
+                f'        <Shortcut Id="ApplicationStartMenuShortcut"'
+                f' Directory="{SHORTCUT_DIRECTORY}"'
+                f' Name="{escape(SHORTCUT_NAME)}"'
+                f' Description="{escape(SHORTCUT_DESCRIPTION)}"'
+                ' Advertise="yes" />'
+            )
+            lines.append(
+                f'        <RemoveFolder Id="RemoveApplicationProgramsFolder"'
+                f' Directory="{SHORTCUT_DIRECTORY}" On="uninstall" />'
+            )
         lines.append("      </Component>")
     lines.append("    </ComponentGroup>")
     lines.append("  </Fragment>")

@@ -243,6 +243,69 @@ void main() {
       });
     });
 
+    test('a completed event applies the produced file path and name', () {
+      fakeAsync((async) {
+        final dir = Directory.systemTemp.createTempSync('pdm-completed-');
+        addTearDown(() => dir.deleteSync(recursive: true));
+        final produced = '${dir.path}/live.mp4';
+        File(produced).writeAsBytesSync([1, 2, 3]);
+        when(() => engine.listDownloads()).thenAnswer(
+          (_) async => [
+            DownloadInfo(
+              id: 'dl-1',
+              url: 'https://example.com/live.m3u8',
+              fileName: 'live.m3u8',
+              status: DownloadStatus.downloading,
+              totalBytes: 0,
+              filePath: '${dir.path}/live.m3u8',
+            ),
+          ],
+        );
+        final source = datasource();
+        final emitted = <List<Download>>[];
+        final sub = source.watchDownloads().listen(emitted.add);
+        async.flushMicrotasks();
+        expect(emitted.last.single.fileName, 'live.m3u8');
+        // yt-dlp produced live.mp4 from the live.m3u8 playlist. The
+        // completed event carries the actual file; the row must show
+        // it, or file actions would target a path that never existed.
+        events.add(
+          DownloadEvent.completed(downloadId: 'dl-1', filePath: produced),
+        );
+        async.flushMicrotasks();
+        expect(emitted.last.single.state, DownloadState.completed);
+        expect(emitted.last.single.fileName, 'live.mp4');
+        expect(emitted.last.single.filePath, produced);
+        sub.cancel();
+        unawaited(source.dispose());
+      });
+    });
+
+    test('a completed event with no file path keeps the known metadata', () {
+      fakeAsync((async) {
+        when(() => engine.listDownloads()).thenAnswer(
+          (_) async => [info(status: DownloadStatus.downloading, filePath: '/tmp/f.bin')],
+        );
+        final source = datasource();
+        final emitted = <List<Download>>[];
+        final sub = source.watchDownloads().listen(emitted.add);
+        async.flushMicrotasks();
+        expect(emitted.last.single.fileName, 'f.bin');
+        // The scheduler emits its sink path, but a sink-less task can
+        // report an empty path. An empty path must not blank the row's
+        // name or destination.
+        events.add(
+          DownloadEvent.completed(downloadId: 'dl-1', filePath: ''),
+        );
+        async.flushMicrotasks();
+        expect(emitted.last.single.state, DownloadState.completed);
+        expect(emitted.last.single.fileName, 'f.bin');
+        expect(emitted.last.single.filePath, '/tmp/f.bin');
+        sub.cancel();
+        unawaited(source.dispose());
+      });
+    });
+
     test('addDownload joins the list from the create response', () async {
       when(
         () => engine.listDownloads(),

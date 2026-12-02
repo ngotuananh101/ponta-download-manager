@@ -7,9 +7,8 @@ typedef ExternalToolProcessStarter = Future<Process> Function(
   List<String> arguments,
 );
 
-/// Runs a health check while retaining ownership of its process. On timeout,
-/// terminate and reap it before returning so it cannot keep a managed binary
-/// open (notably on Windows).
+/// Bounds startup, process exit and output collection. Output pipes may stay
+/// open after exit if a child inherited them, so never drain them on timeout.
 Future<ProcessResult> runExternalToolProcess(
   String executable,
   List<String> arguments, {
@@ -18,23 +17,72 @@ Future<ProcessResult> runExternalToolProcess(
 }) async {
   final starter = startProcess ?? Process.start;
   final stopwatch = Stopwatch()..start();
-  final process = await starter(executable, arguments).timeout(timeout);
-  final stdout = process.stdout.transform(const SystemEncoding().decoder).join();
-  final stderr = process.stderr.transform(const SystemEncoding().decoder).join();
-  try {
-    final remaining = timeout - stopwatch.elapsed;
-    if (remaining <= Duration.zero) throw TimeoutException('Tool health check timed out');
-    final exitCode = await process.exitCode.timeout(remaining);
-    return ProcessResult(process.pid, exitCode, await stdout, await stderr);
-  } on TimeoutException {
-    process.kill();
-    try {
-      await process.exitCode.timeout(const Duration(seconds: 2));
-    } on TimeoutException {
+  var startExpired = false;
+  final process = await starter(executable, arguments).then((process) {
+    if (startExpired) {
       process.kill(ProcessSignal.sigkill);
-      await process.exitCode;
+      unawaited(_bestEffort(() async {
+        await Future.wait([
+          process.stdout.listen(null).cancel(),
+          process.stderr.listen(null).cancel(),
+        ]);
+      }));
     }
-    await Future.wait([stdout, stderr]);
+    return process;
+  }).timeout(timeout, onTimeout: () {
+    startExpired = true;
     throw TimeoutException('Tool health check timed out', timeout);
+  });
+
+  final stdout = StreamIterator(process.stdout.transform(const SystemEncoding().decoder));
+  final stderr = StreamIterator(process.stderr.transform(const SystemEncoding().decoder));
+  var exited = false;
+  final exit = process.exitCode.then((code) {
+    exited = true;
+    return code;
+  });
+  try {
+    final result = await Future.wait<Object>([
+      exit,
+      _collect(stdout),
+      _collect(stderr),
+    ], eagerError: true).timeout(timeout - stopwatch.elapsed);
+    return ProcessResult(process.pid, result[0] as int, result[1], result[2]);
+  } catch (error) {
+    // Cancelling the streams also releases any pending reads. Bound process
+    // cleanup separately so even a failed kill cannot block the caller.
+    unawaited(_bestEffort(stdout.cancel));
+    unawaited(_bestEffort(stderr.cancel));
+    if (!exited) {
+      process.kill();
+      try {
+        await exit.timeout(const Duration(seconds: 2));
+      } on TimeoutException {
+        process.kill(ProcessSignal.sigkill);
+        await _bestEffort(() async {
+          await exit.timeout(const Duration(seconds: 2));
+        });
+      }
+    }
+    if (error is TimeoutException) {
+      throw TimeoutException('Tool health check timed out', timeout);
+    }
+    rethrow;
+  }
+}
+
+Future<String> _collect(StreamIterator<String> chunks) async {
+  final output = StringBuffer();
+  while (await chunks.moveNext()) {
+    output.write(chunks.current);
+  }
+  return output.toString();
+}
+
+Future<void> _bestEffort(Future<void> Function() cleanup) async {
+  try {
+    await cleanup();
+  } catch (_) {
+    // Preserve the original health-check failure.
   }
 }

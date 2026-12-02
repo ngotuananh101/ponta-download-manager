@@ -1,6 +1,7 @@
 import 'package:download_api/download_api.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mocktail/mocktail.dart';
+import 'package:pdm/core/error/failures.dart';
 import 'package:pdm/features/downloads/data/datasources/engine_download_datasource.dart';
 import 'package:pdm/features/downloads/data/repositories/download_repository_impl.dart';
 import 'package:pdm/features/downloads/domain/entities/download.dart';
@@ -69,6 +70,36 @@ void main() {
       verifyNever(() => datasource.probeUrl(any()));
     });
 
+    test('probeUrl rejects an http url with no host', () async {
+      for (final url in ['http:///f.bin', 'http://:9/f.bin', 'http://']) {
+        final result = await repository.probeUrl(url);
+        expect(result.isLeft(), isTrue, reason: url);
+        result.fold(
+          (failure) => expect(
+            failure.message,
+            'URL must start with http:// or https://',
+          ),
+          (_) => fail('expected a failure for $url'),
+        );
+      }
+      verifyNever(() => datasource.probeUrl(any()));
+    });
+
+    test('addDownload rejects an http url with no host', () async {
+      for (final url in ['http:///f.bin', 'http://:9/f.bin', 'http://']) {
+        final result = await repository.addDownload(url);
+        expect(result.isLeft(), isTrue, reason: url);
+        result.fold(
+          (failure) => expect(
+            failure.message,
+            'URL must start with http:// or https://',
+          ),
+          (_) => fail('expected a failure for $url'),
+        );
+      }
+      verifyNever(() => datasource.addDownload(any()));
+    });
+
     test('probeUrl returns the probed file name and size', () async {
       const probe = ProbeResult(
         url: 'http://127.0.0.1:9/f.bin',
@@ -96,6 +127,28 @@ void main() {
       expect(result.isLeft(), isTrue);
       result.fold(
         (failure) => expect(failure.message, 'connection refused'),
+        (_) => fail('expected a failure'),
+      );
+    });
+
+    test('probeUrl maps an unexpected exception to a failure', () async {
+      when(() => datasource.probeUrl(any()))
+          .thenThrow(StateError('PdmEngine disposed'));
+      final result = await repository.probeUrl('http://127.0.0.1:9/f.bin');
+      expect(result.isLeft(), isTrue);
+      result.fold(
+        (failure) => expect(failure.message, contains('PdmEngine disposed')),
+        (_) => fail('expected a failure'),
+      );
+    });
+
+    test('addDownload maps an unexpected exception to a failure', () async {
+      when(() => datasource.addDownload(any()))
+          .thenThrow(StateError('PdmEngine disposed'));
+      final result = await repository.addDownload('http://127.0.0.1:9/f.bin');
+      expect(result.isLeft(), isTrue);
+      result.fold(
+        (failure) => expect(failure.message, contains('PdmEngine disposed')),
         (_) => fail('expected a failure'),
       );
     });
@@ -149,6 +202,29 @@ void main() {
       expect(result.isLeft(), isTrue);
       result.fold(
         (failure) => expect(failure.message, 'boom'),
+        (_) => fail('expected a failure'),
+      );
+    });
+
+    test('pause maps an unexpected exception to a failure', () async {
+      when(() => datasource.pauseDownload(any()))
+          .thenThrow(StateError('PdmEngine disposed'));
+      final result = await repository.pauseDownload('dl-1');
+      expect(result.isLeft(), isTrue);
+      result.fold(
+        (failure) => expect(failure.message, contains('PdmEngine disposed')),
+        (_) => fail('expected a failure'),
+      );
+    });
+
+    test('an occupied work path is not a destination conflict', () async {
+      when(() => datasource.addDownload(any())).thenThrow(
+        const DownloadError('file-exists', 'Partial file already exists: '
+            '/downloads/.pdm-fixture.partial'),
+      );
+      final result = await repository.addDownload('http://127.0.0.1:9/f.bin');
+      result.fold(
+        (failure) => expect(failure, isA<UnexpectedFailure>()),
         (_) => fail('expected a failure'),
       );
     });

@@ -34,6 +34,46 @@ class _ThrowingCloseSink extends MemorySink {
 }
 
 void main() {
+  test('a stalled body fails instead of waiting indefinitely', () async {
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    final release = Completer<void>();
+    addTearDown(() async {
+      release.complete();
+      await server.close(force: true);
+    });
+    server.listen((request) async {
+      final response = request.response;
+      response.headers.contentLength = 2;
+      if (request.method == 'HEAD') {
+        await response.close();
+        return;
+      }
+      response.bufferOutput = false;
+      response.add([1]);
+      await response.flush();
+      await release.future;
+      response.add([2]);
+      try {
+        await response.close();
+      } on HttpException {
+        // The timeout may already have disconnected the client.
+      }
+    });
+    final transport = HttpTransport();
+    addTearDown(transport.close);
+    final task = DownloadTask(
+      transport: transport,
+      sink: MemorySink(),
+      url: Uri.parse('http://127.0.0.1:${server.port}/file'),
+      id: 'stalled',
+      readTimeout: const Duration(milliseconds: 100),
+      maxRetries: 0,
+    );
+    await expectLater(
+      task.run().timeout(const Duration(milliseconds: 600)),
+      throwsA(isA<DownloadError>().having((e) => e.code, 'code', 'timeout')),
+    );
+  });
   late HttpServer server;
   late Uri base;
 

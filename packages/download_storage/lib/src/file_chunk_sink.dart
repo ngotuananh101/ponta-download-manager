@@ -6,6 +6,8 @@ import 'package:download_core/download_core.dart';
 import 'package:logging/logging.dart';
 import 'package:path/path.dart' as p;
 
+import 'publish_file.dart';
+
 final _log = Logger('FileChunkSink');
 
 /// File-backed [ChunkSink]: one coordinated writer (§6.2) writing to a
@@ -15,7 +17,10 @@ class FileChunkSink implements ChunkSink {
     this._file, {
     required this.filePath,
     required this.partialPath,
-  });
+    required bool overwrite,
+  }) : _overwrite = overwrite;
+
+  final bool _overwrite;
 
   /// Creates a new partial file exclusively. Throws [DownloadError]
   /// (`file-exists`) when the final path already exists, unless
@@ -23,28 +28,27 @@ class FileChunkSink implements ChunkSink {
   static Future<FileChunkSink> create({
     required String directory,
     required String fileName,
+    String? partialPath,
     bool overwrite = false,
   }) async {
     final finalPath = p.join(directory, fileName);
-    final partialPath = '$finalPath.partial';
+    final workPath = partialPath ?? '$finalPath.partial';
     await Directory(directory).create(recursive: true);
-    if (!overwrite && await File(finalPath).exists()) {
-      throw DownloadError(
-        'file-exists',
-        'Destination already exists: $finalPath',
-      );
-    }
+    if (!overwrite) await _requireFreeDestination(finalPath);
+    final partial = File(workPath);
     try {
-      await File(partialPath).create(exclusive: true);
+      await partial.create(exclusive: true);
     } on FileSystemException {
-      throw DownloadError(
-        'file-exists',
-        'Partial file already exists: $partialPath',
-      );
+      if (await FileSystemEntity.type(workPath, followLinks: false) ==
+          FileSystemEntityType.notFound) {
+        rethrow;
+      }
+      throw DownloadError('file-exists', 'Partial file already exists: $workPath');
     }
-    final file = await File(partialPath).open(mode: FileMode.append);
-    _log.fine('Created partial file $partialPath');
-    return FileChunkSink._(file, filePath: finalPath, partialPath: partialPath);
+    final file = await partial.open(mode: FileMode.append);
+    _log.fine('Created partial file $workPath');
+    return FileChunkSink._(file,
+        filePath: finalPath, partialPath: workPath, overwrite: overwrite);
   }
 
   /// Reopens an existing partial file without truncating it, so a
@@ -57,19 +61,31 @@ class FileChunkSink implements ChunkSink {
   /// Throws [DownloadError] (`partial-missing`) when the partial file
   /// is gone: opening in append mode would otherwise silently create
   /// an empty file, and the resumed segments would then write into
-  /// offsets that were never downloaded.
+  /// offsets that were never downloaded. A destination that already
+  /// exists is rejected unless [overwrite] was authorized.
   static Future<FileChunkSink> openExisting({
     required String partialPath,
     required String filePath,
+    bool overwrite = false,
   }) async {
-    if (!await File(partialPath).exists()) {
+    if (await FileSystemEntity.type(partialPath, followLinks: false) !=
+        FileSystemEntityType.file) {
       throw DownloadError(
         'partial-missing',
         'Partial file does not exist: $partialPath',
       );
     }
+    if (!overwrite) await _requireFreeDestination(filePath);
     final file = await File(partialPath).open(mode: FileMode.append);
-    return FileChunkSink._(file, filePath: filePath, partialPath: partialPath);
+    return FileChunkSink._(file,
+        filePath: filePath, partialPath: partialPath, overwrite: overwrite);
+  }
+
+  static Future<void> _requireFreeDestination(String path) async {
+    if (await FileSystemEntity.type(path, followLinks: false) !=
+        FileSystemEntityType.notFound) {
+      throw DownloadError('file-exists', 'Destination already exists: $path');
+    }
   }
 
   final RandomAccessFile _file;
@@ -122,9 +138,9 @@ class FileChunkSink implements ChunkSink {
     await _file.close();
   }
 
-  /// Flushes, closes and atomically renames the partial file to the
-  /// final path. Returns the final file. Idempotent.
-  Future<File> finish() async {
+  /// Publishes the partial atomically, replacing only when requested.
+  /// [expectedLength] trims a stale tail from a restarted transfer.
+  Future<File> finish({int? expectedLength}) async {
     if (_finished) {
       return File(filePath);
     }
@@ -132,13 +148,31 @@ class FileChunkSink implements ChunkSink {
       throw StateError('FileChunkSink was discarded');
     }
     await close();
-    if (await File(filePath).exists()) {
-      // Renaming over an existing destination is intentional for
-      // overwrite retries (the old file stays until the new download
-      // renames over it), but it must not happen silently.
-      _log.warning('Overwriting existing destination $filePath');
+    final partial = File(partialPath);
+    if (expectedLength != null) {
+      final actual = await partial.length();
+      if (actual < expectedLength) {
+        throw DownloadError('size-mismatch',
+            'Partial has $actual bytes, expected $expectedLength');
+      }
+      if (actual > expectedLength) {
+        final handle = await partial.open(mode: FileMode.append);
+        try {
+          await handle.truncate(expectedLength);
+          await handle.flush();
+        } finally {
+          await handle.close();
+        }
+      }
     }
-    await File(partialPath).rename(filePath);
+    if (_overwrite) {
+      if (await File(filePath).exists()) {
+        _log.warning('Overwriting existing destination $filePath');
+      }
+      await partial.rename(filePath);
+    } else {
+      publishWithoutReplacing(partial, filePath);
+    }
     _finished = true;
     _log.fine('Finished $partialPath -> $filePath');
     return File(filePath);

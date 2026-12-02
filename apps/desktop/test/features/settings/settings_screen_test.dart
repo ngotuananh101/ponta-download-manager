@@ -1,9 +1,13 @@
 import 'dart:io';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_riverpod/misc.dart' show Override;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:pdm/core/services/browser_extension_installer.dart';
+import 'package:pdm/core/services/system_log_providers.dart';
+import 'package:pdm/core/services/system_log_service.dart';
+import 'package:pdm/core/services/system_log_state.dart';
 import 'package:pdm/features/downloads/data/services/file_conflict_settings.dart';
 import 'package:pdm/features/downloads/presentation/screens/downloads_screen.dart';
 import 'package:pdm/features/downloads/providers/download_providers.dart';
@@ -33,7 +37,8 @@ void main() {
   tearDown(() => temp.deleteSync(recursive: true));
 
   Future<void> open(WidgetTester tester, {bool downloads = false,
-      Future<String?> Function()? picker}) async {
+      Future<String?> Function()? picker,
+      List<Override> overrides = const []}) async {
     if (downloads) {
       tester.view.physicalSize = const Size(1100, 800);
       tester.view.devicePixelRatio = 1;
@@ -47,6 +52,7 @@ void main() {
       dropTargetEnabledProvider.overrideWithValue(false),
       downloadsProvider.overrideWith((ref) => Stream.value([])),
       browserIntegrationStatusProvider.overrideWith((ref) async => snapshot),
+      ...overrides,
     ], child: MaterialApp(theme: AppTheme.dark,
       home: downloads ? const DownloadsScreen() : Scaffold(body: Builder(
         builder: (context) => TextButton(onPressed: () => Navigator.of(context).push(
@@ -182,6 +188,7 @@ void main() {
     await tester.tap(toggle);
     await tester.pumpAndSettle();
     expect(store.loadSettings().toJson()['systemLoggingEnabled'], isFalse);
+    expect(find.byKey(const Key('system-logging-session-state')), findsOneWidget);
     await tester.tap(find.text('Cancel'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Open settings'));
@@ -194,6 +201,35 @@ void main() {
     await tester.tap(find.text('Save'));
     await tester.pumpAndSettle();
     expect(store.loadSettings().toJson()['systemLoggingEnabled'], isTrue);
+  });
+
+  testWidgets('a runtime logging failure shows the session-only state and retries on Save',
+      (tester) async {
+    store.saveSettings(const AppSettings(systemLoggingEnabled: true));
+    // The real file-failure path is covered in system_log_state_test.dart.
+    // Here a scriptable service stands in for it so the widget test stays in
+    // fake async: it starts inactive with the error the service publishes,
+    // and Save enables it like the real setEnabled would.
+    final service = _StubLogService(
+      directory: '${temp.path}/logs',
+      state: const SystemLogState(
+        active: false,
+        error: 'Could not write system log: read-only file system'),
+    );
+    await open(tester, overrides: [
+      systemLogServiceProvider.overrideWithValue(service),
+    ]);
+    await chooseSection(tester, 'System');
+    expect(find.byKey(const Key('system-logging-error')), findsOneWidget);
+    expect(find.textContaining('Select Save to try again'), findsOneWidget);
+    // The toggle reflects the stored preference, not the runtime state.
+    expect(tester.widget<SwitchListTile>(
+      find.byKey(const Key('system-logging'))).value, isTrue);
+    await tester.tap(find.text('Save'));
+    await tester.pumpAndSettle();
+    expect(service.state.active, isTrue);
+    expect(service.state.error, isNull);
+    expect(store.loadSettings().systemLoggingEnabled, isTrue);
   });
 
   testWidgets('saving from System persists download fields edited earlier',
@@ -232,4 +268,41 @@ void main() {
     expect(find.byType(SettingsScreen), findsNothing);
     expect(File('${temp.path}/settings.json').existsSync(), isFalse);
   });
+}
+
+/// Stands in for the real service's runtime state without touching the disk.
+class _StubLogService extends SystemLogService {
+  _StubLogService({
+    required super.directory,
+    required SystemLogState state,
+  }) : _stateValue = state, super(maxFileBytes: 2048, maxRecordBytes: 1024);
+
+  SystemLogState _stateValue;
+  bool _active = false;
+
+  @override
+  bool get enabled => _active;
+
+  @override
+  SystemLogState get state => _stateValue;
+
+  @override
+  set lastError(String? value) => _publish(value == null
+      ? SystemLogState(active: _active)
+      : SystemLogState(active: _active, error: value));
+
+  @override
+  void setEnabled(bool value) {
+    if (value == enabled) return;
+    _active = value;
+    _publish(value
+        ? const SystemLogState(active: true)
+        : SystemLogState(active: false, error: _stateValue.error));
+  }
+
+  void _publish(SystemLogState next) {
+    if (next == _stateValue) return;
+    _stateValue = next;
+    status.refresh();
+  }
 }

@@ -303,6 +303,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
 
   Widget _buildSystem() {
     final canEnableAutostart = ref.watch(autostartServiceProvider).canEnable;
+    final logService = ref.read(systemLogServiceProvider);
     return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
       SwitchListTile(contentPadding: EdgeInsets.zero,
         title: const Text('Launch at system startup'),
@@ -318,14 +319,36 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
           'URLs are redacted; up to four 2 MB log files are retained.'),
         value: _systemLoggingEnabled,
         onChanged: _saving ? null : (value) => setState(() => _systemLoggingEnabled = value)),
-      SelectableText(ref.read(systemLogServiceProvider).filePath,
-        style: AppTextSize.xs.textStyle()),
-      Align(alignment: Alignment.centerLeft,
-        child: TextButton(onPressed: _saving ? null : _copyLogPath,
-          child: const Text('Copy log path'))),
-      if (ref.read(systemLogServiceProvider).lastError case final error?)
-        Text(error, style: AppTextSize.xs.textStyle(
-          color: Theme.of(context).colorScheme.error)),
+      // The switch shows the saved preference; the runtime state can differ
+      // after a write failure (logging stops for this session) or before a
+      // draft change is saved. Both facts must be visible.
+      ListenableBuilder(listenable: logService.status,
+        builder: (context, _) {
+          final runtime = logService.state;
+          return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            if (_systemLoggingEnabled != runtime.active)
+              Text(
+                _systemLoggingEnabled
+                  ? runtime.error == null
+                    ? 'Saving will start system logging.'
+                    : 'System logging is off for this session because it could not '
+                      'write the log file. Select Save to try again.'
+                  : 'System logging is still active from the last save. '
+                    'Select Save to turn it off.',
+                key: const Key('system-logging-session-state'),
+                style: AppTextSize.xs.textStyle(
+                  color: Theme.of(context).colorScheme.error)),
+            if (_systemLoggingEnabled && runtime.error != null)
+              Text(runtime.error!, key: const Key('system-logging-error'),
+                style: AppTextSize.xs.textStyle(
+                  color: Theme.of(context).colorScheme.error)),
+            SelectableText(logService.filePath, key: const Key('log-path'),
+              style: AppTextSize.xs.textStyle()),
+            Align(alignment: Alignment.centerLeft,
+              child: TextButton(onPressed: _saving ? null : _copyLogPath,
+                child: const Text('Copy log path'))),
+          ]);
+        }),
       const SizedBox(height: AppSpacing.s4),
       _fieldLabel('When minimizing or closing'),
       DropdownButtonFormField<WindowAction>(initialValue: _windowAction,

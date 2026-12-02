@@ -74,8 +74,20 @@ class DownloadStore {
     if (version == 1) {
       _migrateV1ToV2();
     }
-    // Both paths end at the same schema.
-    _db.userVersion = 2;
+    if (version < 3) {
+      _db.execute('BEGIN;');
+      try {
+        _db.execute('ALTER TABLE downloads '
+            'ADD COLUMN owns_partial INTEGER NOT NULL DEFAULT 0;');
+        _db.execute('ALTER TABLE downloads '
+            'ADD COLUMN overwrite_destination INTEGER NOT NULL DEFAULT 0;');
+        _db.userVersion = 3;
+        _db.execute('COMMIT;');
+      } catch (_) {
+        _db.execute('ROLLBACK;');
+        rethrow;
+      }
+    }
   }
 
   /// Adds the v2 columns (mirrors and tags, stored as JSON text).
@@ -111,8 +123,9 @@ class DownloadStore {
         id, url, final_url, destination_path, partial_path, file_name,
         directory, total_bytes, downloaded_bytes, etag, last_modified,
         supports_range, status, priority, max_connections, error_code,
-        error_message, mirrors, tags, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        error_message, mirrors, tags, created_at, updated_at,
+        owns_partial, overwrite_destination
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(id) DO UPDATE SET
         url = excluded.url,
         final_url = excluded.final_url,
@@ -132,7 +145,9 @@ class DownloadStore {
         error_message = excluded.error_message,
         mirrors = excluded.mirrors,
         tags = excluded.tags,
-        updated_at = excluded.updated_at;
+        updated_at = excluded.updated_at,
+        owns_partial = excluded.owns_partial,
+        overwrite_destination = excluded.overwrite_destination;
       ''',
       [
         record.id,
@@ -158,6 +173,8 @@ class DownloadStore {
         jsonEncode(record.tags),
         record.createdAt.millisecondsSinceEpoch,
         now,
+        record.hasOwnedPartialPath ? 1 : 0,
+        record.overwrite ? 1 : 0,
       ],
     );
   }
@@ -275,6 +292,8 @@ class DownloadStore {
       errorMessage: row['error_message'] as String?,
       mirrors: _stringList(row['mirrors'] as String?),
       tags: _stringList(row['tags'] as String?),
+      partialPath: row['owns_partial'] == 1 ? row['partial_path'] as String : null,
+      overwrite: row['overwrite_destination'] == 1,
       createdAt: DateTime.fromMillisecondsSinceEpoch(
         row['created_at'] as int,
       ),
