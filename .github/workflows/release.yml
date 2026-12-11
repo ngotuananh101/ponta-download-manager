@@ -74,6 +74,16 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
+      # flutter-action extracts the SDK ZIP with unzip, which is not on
+      # every Windows runner image's Git Bash PATH.
+      - name: Install unzip for Flutter setup
+        shell: pwsh
+        run: choco install unzip --version=6.0.0.20250209 -y
+
+      - name: Verify unzip is available in Git Bash
+        shell: bash
+        run: command -v unzip
+
       - uses: subosito/flutter-action@v2
         with:
           flutter-version: '3.50.0'
