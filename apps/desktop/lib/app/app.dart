@@ -74,19 +74,19 @@ class _PdmAppState extends State<PdmApp> {
       // OS theme is. AppTheme.light is kept in code if a light theme is
       // ever wanted back.
       themeMode: ThemeMode.dark,
-      // Rounded window frame: the native window is undecorated
-      // with a transparent background (see main.dart), so clipping
-      // the home screen rounds the window's corners. A maximized
-      // window goes square, like the runner's own background.
-      home: ClipRRect(
+      // Clip the Navigator, not just its home route, so Settings, dialogs,
+      // and route transitions share the undecorated window's rounded frame.
+      // Maximized windows remain square.
+      builder: (context, child) => ClipRRect(
         borderRadius: _isMaximized
             ? BorderRadius.zero
             : BorderRadius.circular(10),
-        child: Consumer(builder: (context, ref, _) {
-          ref.watch(externalToolsStartupCheckProvider);
-          return const DownloadsScreen();
-        }),
+        child: child,
       ),
+      home: Consumer(builder: (context, ref, _) {
+        ref.watch(externalToolsStartupCheckProvider);
+        return const DownloadsScreen();
+      }),
     );
   }
 }

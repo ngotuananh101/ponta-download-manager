@@ -9,6 +9,7 @@ import 'package:download_external/download_external.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pdm/core/services/external_tools_service.dart';
+import 'package:pdm/core/services/system_log_service.dart';
 import 'package:pdm/features/downloads/data/datasources/engine_download_datasource.dart';
 import 'package:pdm/app/providers/engine_runtime_providers.dart';
 import 'package:pdm/features/settings/presentation/providers/external_tools_controller.dart';
@@ -23,6 +24,49 @@ class _SeededController extends ExternalToolsController {
 }
 
 void main() {
+  for (final enabled in [true, false]) {
+    test('failed tool update is logged only when system logging is enabled=$enabled', () async {
+      final temp = await Directory.systemTemp.createTemp('updater-log-');
+      final log = SystemLogService(directory: '${temp.path}/logs');
+      log.setEnabled(enabled);
+      final client = ExternalToolReleaseClient(cacheDirectory: temp, request: (_, _) async =>
+        ToolHttpResponse(200, {}, Stream.value(utf8.encode('incorrect download'))));
+      final service = ExternalToolsUpdateService(releases: client,
+        installer: ExternalToolInstaller(userToolsDirectory: Directory('${temp.path}/bin'), releases: client),
+        resolveTools: () async => const ExternalTools(ffmpegPath: null, ytDlpPath: null), isWindows: false);
+      final engine = PdmEngine.open(databasePath: '${temp.path}/db');
+      final datasource = EngineDownloadDatasource(engine: engine, downloadDirectory: temp.path);
+      final snapshot = ExternalToolsSnapshot([
+        ExternalToolStatus(tool: ExternalTool.ffmpeg, origin: ExternalToolOrigin.bundled,
+          currentVersion: '7.0.2', hasDownloadedCopy: false,
+          latest: ExternalToolRelease(tool: ExternalTool.ffmpeg, version: '9.1',
+            url: Uri.https('github.com', '/ffmpeg'), sha256: '0' * 64, sizeBytes: 18,
+            archiveFormat: ToolArchiveFormat.tarXz, releaseId: '1')),
+      ]);
+      final container = ProviderContainer(overrides: [
+        ...featureBindings(),
+        externalToolsControllerProvider.overrideWith(() => _SeededController(snapshot)),
+        externalToolsUpdateServiceProvider.overrideWithValue(service),
+        downloadDatasourceProvider.overrideWithValue(datasource),
+      ]);
+      addTearDown(() async {
+        container.dispose(); service.close(); await datasource.dispose();
+        await log.dispose(); await temp.delete(recursive: true);
+      });
+      await container.read(externalToolsControllerProvider.notifier).installUpdate(ExternalTool.ffmpeg);
+      expect(container.read(externalToolsControllerProvider).results.single.error, contains('SHA-256'));
+      await log.flush();
+      if (enabled) {
+        final text = await File(log.filePath).readAsString();
+        expect(text, contains('ffmpeg'));
+        expect(text, contains('SHA-256'));
+        expect(text, contains('WARNING'));
+      } else {
+        expect(await File(log.filePath).exists(), isFalse);
+      }
+    });
+  }
+
   test('individual update keeps other offers, excludes overlap and refreshes engine before inspection', () async {
     final temp = await Directory.systemTemp.createTemp('individual-updater-');
     final bin = Directory('${temp.path}/bin')..createSync();
@@ -102,6 +146,9 @@ void main() {
 
   test('startup checks once per container and offline errors never imply updates', () async {
     final temp = await Directory.systemTemp.createTemp('updater-provider-');
+    final log = SystemLogService(directory: '${temp.path}/logs');
+    log.setEnabled(true);
+    addTearDown(log.dispose);
     var checks = 0;
     final client = ExternalToolReleaseClient(cacheDirectory: temp, request: (_, _) async {
       checks++;
@@ -130,5 +177,13 @@ void main() {
       expect(container.read(externalToolsControllerProvider).error, contains('busy'));
     });
     expect(container.read(externalToolsControllerProvider).mutating, isFalse);
+    await log.flush();
+    final text = await File(log.filePath).readAsString();
+    expect(text, contains('ytDlp update check failed'));
+    expect(text, contains('ffmpeg update check failed'));
+    expect(text, contains('quickjs update check failed'));
+    expect(text, contains('ytDlp removal failed'));
+    expect(text, contains('busy'));
+    await log.dispose();
   });
 }

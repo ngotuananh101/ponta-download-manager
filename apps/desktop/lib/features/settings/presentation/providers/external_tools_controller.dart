@@ -1,5 +1,6 @@
 import 'package:download_external/external_tool_models.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:logging/logging.dart';
 import '../../providers/external_tools_dependencies.dart';
 
 class ExternalToolsUiState {
@@ -23,6 +24,8 @@ final externalToolsBusyProvider = StreamProvider<bool>((ref) =>
   ref.watch(externalToolsMaintenanceProvider).busyChanges);
 
 class ExternalToolsController extends Notifier<ExternalToolsUiState> {
+  static final _log = Logger('ExternalTools');
+
   @override
   ExternalToolsUiState build() => const ExternalToolsUiState();
 
@@ -31,8 +34,14 @@ class ExternalToolsController extends Notifier<ExternalToolsUiState> {
     state = ExternalToolsUiState(snapshot: state.snapshot, checking: true);
     try {
       final snapshot = await ref.read(externalToolsOperationsProvider).checkAll();
+      for (final status in snapshot.tools) {
+        if (status.checkError != null) {
+          _log.warning('${status.tool.name} update check failed', status.checkError);
+        }
+      }
       if (ref.mounted) state = ExternalToolsUiState(snapshot: snapshot);
-    } catch (error) {
+    } catch (error, stack) {
+      _log.warning('External tool update check failed', error, stack);
       if (ref.mounted) state = ExternalToolsUiState(snapshot: state.snapshot, error: error.toString());
     }
   }
@@ -56,12 +65,18 @@ class ExternalToolsController extends Notifier<ExternalToolsUiState> {
                     mutating: true, progress: progress);
                 }
               });
+        for (final result in results) {
+          if (result.error != null) {
+            _log.warning('${result.tool.name} ${remove ? 'removal' : 'update'} failed', result.error);
+          }
+        }
         // Refresh even if local inspection later fails, before releasing gate.
         if (results.any((result) => result.changed)) await refresh();
         final snapshot = await service.inspectInstalled(previous ?? ExternalToolsSnapshot(const []));
         if (ref.mounted) state = ExternalToolsUiState(snapshot: snapshot, results: results);
       });
-    } catch (error) {
+    } catch (error, stack) {
+      _log.warning('${tool.name} ${remove ? 'removal' : 'update'} failed', error, stack);
       if (ref.mounted) state = ExternalToolsUiState(snapshot: previous, error: error.toString());
     }
   }
