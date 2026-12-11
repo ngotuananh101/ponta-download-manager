@@ -4,9 +4,12 @@ import 'dart:io';
 import 'package:download_api/download_api.dart';
 import 'package:download_core/download_core.dart';
 import 'package:download_scheduler/download_scheduler.dart';
+import 'package:download_storage/download_storage.dart';
 import 'package:download_transport/download_transport.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
+
+import 'file_task_fixture.dart';
 
 class _NullSink implements ChunkSink {
   @override
@@ -50,7 +53,7 @@ class _FakeTransport implements DownloadTransport {
       statusCode: 200,
       contentLength: data.length,
       supportsRange: true,
-      eTag: 'v1',
+      eTag: '"v1"',
       lastModified: null,
       contentDisposition: null,
       contentType: 'application/octet-stream',
@@ -74,6 +77,9 @@ class _FakeTransport implements DownloadTransport {
     int? start,
     int? end,
     String? ifRange,
+    Uri? expectedFinalUrl,
+    int? expectedTotalBytes,
+    void Function(int? contentLength)? onFullResponse,
     Map<String, String>? headers,
   }) async* {
     startedUrls.add(url.toString());
@@ -108,6 +114,9 @@ List<int> bytesOf(int length, [int seed = 0]) =>
 DownloadScheduler _makeScheduler(
   _FakeTransport transport, {
   int maxConcurrent = 3,
+  PublishDownload? publish,
+  void Function(int)? beforePublish,
+  void Function()? afterPublish,
 }) {
   return DownloadScheduler(
     maxConcurrent: maxConcurrent,
@@ -121,7 +130,8 @@ DownloadScheduler _makeScheduler(
         maxConnections: job.maxConnections,
         retryDelay: const Duration(milliseconds: 10),
       );
-      return ScheduledTask(task, sink);
+      return ScheduledTask(task, sink, publish: publish,
+          beforePublish: beforePublish, afterPublish: afterPublish);
     },
   );
 }
@@ -142,6 +152,44 @@ class _RecordingSink extends _NullSink {
   @override
   Future<void> close() async {
     onClose();
+  }
+}
+
+class _GatedPublishSink implements FileChunkSink {
+  _GatedPublishSink(this.sink, this.publishing, this.release);
+
+  final FileChunkSink sink;
+  final Completer<void> publishing;
+  final Future<void> release;
+
+  @override
+  String get filePath => sink.filePath;
+
+  @override
+  String get partialPath => sink.partialPath;
+
+  @override
+  Future<int> get length => sink.length;
+
+  @override
+  Future<void> write(int offset, List<int> bytes) => sink.write(offset, bytes);
+
+  @override
+  Future<void> close() => sink.close();
+
+  @override
+  Future<void> discard() => sink.discard();
+
+  @override
+  Future<File> finish({
+    int? expectedLength,
+    void Function()? beforePublish,
+    void Function()? afterPublish,
+  }) async {
+    publishing.complete();
+    await release;
+    return sink.finish(expectedLength: expectedLength,
+        beforePublish: beforePublish, afterPublish: afterPublish);
   }
 }
 
@@ -228,13 +276,86 @@ Future<void> waitForStatus(
 void main() {
   group('DownloadScheduler', () {
 
-    test('the default factory builds a task carrying the job headers',
+    test('injected publisher completes before the terminal event', () async {
+      final order = <String>[];
+      final scheduler = _makeScheduler(_FakeTransport(data: bytesOf(16)),
+        publish: ({required expectedLength, required beforePublish, afterPublish}) async {
+          expect(expectedLength, 16);
+          beforePublish();
+          order.add('published');
+          afterPublish?.call();
+        },
+        beforePublish: (length) {
+          expect(length, 16);
+          order.add('fenced');
+        },
+        afterPublish: () => order.add('checkpointed'),
+      );
+      addTearDown(scheduler.dispose);
+      final completed = scheduler.events.firstWhere((e) => e is DownloadCompleted);
+      scheduler.enqueue(url: 'http://example.test/a', fileName: 'a.bin');
+      await completed;
+      expect(order, ['fenced', 'published', 'checkpointed']);
+    });
+
+    test('cancelling a gated publisher fences it before publication', () async {
+      final waiting = Completer<void>();
+      final release = Completer<void>();
+      var published = false;
+      final events = <DownloadEvent>[];
+      final scheduler = _makeScheduler(_FakeTransport(data: bytesOf(16)),
+        publish: ({required expectedLength, required beforePublish, afterPublish}) async {
+          waiting.complete();
+          await release.future;
+          beforePublish();
+          published = true;
+          afterPublish?.call();
+        },
+      );
+      final subscription = scheduler.events.listen(events.add);
+      addTearDown(() async {
+        if (!release.isCompleted) release.complete();
+        await scheduler.dispose();
+        await subscription.cancel();
+      });
+      final id = scheduler.enqueue(url: 'http://example.test/a', fileName: 'a.bin');
+      await waiting.future.timeout(const Duration(seconds: 2));
+      scheduler.cancel(id);
+      release.complete();
+      await scheduler.dispose();
+      expect(published, isFalse);
+      expect(infoOf(scheduler, id).status, DownloadStatus.cancelled);
+      expect(events.whereType<DownloadCompleted>(), isEmpty);
+    });
+
+    test('publisher failure produces a failure and makes room for the next job', () async {
+      var attempts = 0;
+      final scheduler = _makeScheduler(_FakeTransport(data: bytesOf(16)), maxConcurrent: 1,
+        publish: ({required expectedLength, required beforePublish, afterPublish}) async {
+          if (++attempts == 1) throw StateError('publication failed');
+          beforePublish();
+          afterPublish?.call();
+        },
+      );
+      addTearDown(scheduler.dispose);
+      final failure = scheduler.events.firstWhere((event) => event is DownloadFailed);
+      final a = scheduler.enqueue(url: 'http://example.test/a', fileName: 'a.bin');
+      final b = scheduler.enqueue(url: 'http://example.test/b', fileName: 'b.bin');
+      expect(await failure, isA<DownloadFailed>()
+          .having((event) => event.downloadId, 'downloadId', a)
+          .having((event) => event.code, 'code', 'finish-failed'));
+      await waitForStatus(scheduler, a, DownloadStatus.failed);
+      await waitForStatus(scheduler, b, DownloadStatus.completed);
+      expect(attempts, 2);
+    });
+
+    test('a file-backed task carries the job headers',
         () async {
       final transport = _FakeTransport(data: bytesOf(1024));
       final tempDir =
           await Directory.systemTemp.createTemp('pdm-sched-headers-');
       addTearDown(() => tempDir.delete(recursive: true));
-      final scheduler = DownloadScheduler(transport: transport);
+      final scheduler = DownloadScheduler(taskFactory: fileTaskFactory(transport));
       addTearDown(scheduler.dispose);
       final id = scheduler.enqueue(
         url: 'http://example.test/a',
@@ -577,17 +698,16 @@ void main() {
         data: bytesOf(1024),
         chunkDelay: const Duration(milliseconds: 10),
       );
-      final releases = <Completer<void>>[];
+      final releaseReplacement = Completer<void>();
       var restarted = false;
       late DownloadScheduler scheduler;
       scheduler = DownloadScheduler(
         maxConcurrent: 1,
         taskFactory: (job) async {
-          releases.add(Completer<void>());
           if (job.url.endsWith('/slow')) {
             // The replacement's factory is held, so nothing about it can
             // be blamed for the old attempt's report.
-            await releases.last.future;
+            await releaseReplacement.future;
           }
           final sink = _NullSink();
           final task = DownloadTask(
@@ -628,6 +748,7 @@ void main() {
         maxConnections: 1,
         id: 'dl-1',
       );
+      addTearDown(() => releaseReplacement.complete());
       await waitFor(() => restarted);
       await Future<void>.delayed(const Duration(milliseconds: 150));
       expect(
@@ -1016,7 +1137,9 @@ void main() {
         if (!probeEntered.isCompleted) {
           probeEntered.complete();
           await releaseProbe.future;
-          throw DownloadError('network', 'probe failed after pause');
+          // Use a permanent failure: a transient one now waits for resume
+          // before retrying the probe and does not settle the parked task.
+          throw const DownloadError('http-403', 'probe failed after pause');
         }
       };
       var builds = 0;
@@ -1240,7 +1363,7 @@ void main() {
       await waitForStatus(scheduler, b, DownloadStatus.completed);
       await waitForStatus(scheduler, c, DownloadStatus.completed);
       expect(infoOf(scheduler, a).downloadedBytes, 4096);
-      expect(transport.ifRanges, contains('v1'));
+      expect(transport.ifRanges, contains('"v1"'));
     });
 
     test('pausing during the probe stops the download', () async {
@@ -2026,6 +2149,58 @@ void main() {
       await waitForStatus(scheduler, id, DownloadStatus.completed);
     });
 
+    for (final cancel in [false, true]) {
+    test(cancel ? 'cancel stops an attempt before file publication'
+        : 'publishing attempt cannot publish or complete for its replacement', () async {
+      final directory = await Directory.systemTemp.createTemp('pdm-publish-');
+      addTearDown(() => directory.delete(recursive: true));
+      final publishing = Completer<void>();
+      final release = Completer<void>();
+      final transport = _FakeTransport(data: bytesOf(128));
+      final scheduler = DownloadScheduler(taskFactory: (job) async {
+        final sink = job.url.endsWith('/first')
+            ? _GatedPublishSink(
+                await FileChunkSink.create(
+                  directory: directory.path,
+                  fileName: 'first.bin',
+                ),
+                publishing,
+                release.future,
+              )
+            : _NullSink();
+        return ScheduledTask(
+          DownloadTask(transport: transport, sink: sink, url: Uri.parse(job.url),
+              id: job.id, maxConnections: 1),
+          sink,
+          publish: sink is FileChunkSink ? publishFileSink(sink) : null,
+        );
+      });
+      final completions = <String>[];
+      final sub = scheduler.events.listen((event) {
+        event.whenOrNull(completed: (_, filePath) => completions.add(filePath));
+      });
+      addTearDown(sub.cancel);
+      addTearDown(scheduler.dispose);
+      addTearDown(() {
+        if (!release.isCompleted) release.complete();
+      });
+      final id = scheduler.enqueue(url: 'http://example.test/first', fileName: 'first.bin');
+      await publishing.future.timeout(const Duration(seconds: 2));
+      if (cancel) {
+        scheduler.cancel(id);
+      } else {
+        scheduler.enqueue(id: id, url: 'http://example.test/second',
+            fileName: 'second.bin', paused: true);
+      }
+      release.complete();
+      await scheduler.dispose();
+      expect(File('${directory.path}/first.bin').existsSync(), isFalse);
+      expect(infoOf(scheduler, id).status,
+          cancel ? DownloadStatus.cancelled : DownloadStatus.paused);
+      expect(completions, isEmpty);
+    });
+    }
+
     test('pauseAll pauses everything and resumeAll restarts it', () async {
       final transport = _FakeTransport(
         data: bytesOf(4096),
@@ -2234,7 +2409,11 @@ void main() {
         }
         await request.response.close();
       });
-      final scheduler = DownloadScheduler(maxConcurrent: 2);
+      final transport = HttpTransport();
+      addTearDown(transport.close);
+      final scheduler = DownloadScheduler(
+        maxConcurrent: 2, taskFactory: fileTaskFactory(transport),
+      );
       addTearDown(scheduler.dispose);
       final base = 'http://127.0.0.1:${server.port}';
       final a = scheduler.enqueue(
@@ -2295,7 +2474,11 @@ void main() {
         await request.response.close();
       });
       await File(p.join(tempDir.path, 'a.bin')).writeAsBytes(bytesOf(16));
-      final scheduler = DownloadScheduler(maxConcurrent: 2);
+      final transport = HttpTransport();
+      addTearDown(transport.close);
+      final scheduler = DownloadScheduler(
+        maxConcurrent: 2, taskFactory: fileTaskFactory(transport),
+      );
       addTearDown(scheduler.dispose);
       final id = scheduler.enqueue(
         url: 'http://127.0.0.1:${server.port}/a',
@@ -2349,7 +2532,11 @@ void main() {
         await request.response.close();
       });
       await File(p.join(tempDir.path, 'a.bin')).writeAsBytes(bytesOf(16));
-      final scheduler = DownloadScheduler(maxConcurrent: 2);
+      final transport = HttpTransport();
+      addTearDown(transport.close);
+      final scheduler = DownloadScheduler(
+        maxConcurrent: 2, taskFactory: fileTaskFactory(transport),
+      );
       addTearDown(scheduler.dispose);
       final id = scheduler.enqueue(
         url: 'http://127.0.0.1:${server.port}/a',

@@ -6,6 +6,50 @@ import 'package:pdm_engine/pdm_engine.dart';
 import 'package:test/test.dart';
 
 void main() {
+  test('only one engine can own a database until shutdown', () async {
+    final temp = Directory.systemTemp.createTempSync('pdm-owner-');
+    addTearDown(() => temp.deleteSync(recursive: true));
+    final database = '${temp.path}/engine.db';
+    final engine = PdmEngine.open(databasePath: database);
+    addTearDown(engine.dispose);
+    expect(
+      () => PdmEngine.open(databasePath: '${temp.path}/./engine.db'),
+      throwsA(isA<DownloadError>().having(
+        (error) => error.code, 'code', 'database-in-use',
+      )),
+    );
+    final output = StringBuffer();
+    final exitCode = await runDownload(CliResult(
+      command: 'download',
+      url: 'https://example.invalid/file',
+      databasePath: database,
+    ), out: output);
+    expect(exitCode, 1);
+    expect(output.toString(), contains('database-in-use'));
+    expect(output.toString(), contains('--db'));
+
+    final independent = PdmEngine.open(databasePath: '${temp.path}/other.db');
+    await independent.dispose();
+    await engine.dispose();
+    final reopened = PdmEngine.open(databasePath: database);
+    await reopened.dispose();
+  });
+
+  test('database ownership follows symlinks before parent traversal', () async {
+    final temp = Directory.systemTemp.createTempSync('pdm-owner-alias-');
+    addTearDown(() => temp.deleteSync(recursive: true));
+    Directory('${temp.path}/actual/child').createSync(recursive: true);
+    Link('${temp.path}/alias').createSync('${temp.path}/actual/child');
+    final owner = PdmEngine.open(databasePath: '${temp.path}/alias/../engine.db');
+    addTearDown(owner.dispose);
+    expect(File('${temp.path}/actual/engine.db').existsSync(), isTrue);
+    expect(File('${temp.path}/engine.db').existsSync(), isFalse);
+    expect(() => PdmEngine.open(databasePath: '${temp.path}/actual/engine.db'),
+      throwsA(isA<DownloadError>().having(
+        (error) => error.code, 'code', 'database-in-use',
+      )));
+  }, skip: Platform.isWindows ? 'POSIX symlink resolution' : false);
+
   test('live defaults affect new downloads but retain existing records', () async {
     final temp = Directory.systemTemp.createTempSync('pdm-config-');
     final database = '${temp.path}/engine.db';

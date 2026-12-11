@@ -1,12 +1,7 @@
-import 'dart:io';
-
 import 'external_tool_versions.dart';
 
 enum ExternalToolOrigin { downloaded, bundled, system, missing }
 enum ToolArchiveFormat { executable, tarXz, zip }
-
-typedef ToolProcessRunner = Future<ProcessResult> Function(
-  String executable, List<String> arguments);
 
 class ExternalToolRelease {
   const ExternalToolRelease({required this.tool, required this.version,

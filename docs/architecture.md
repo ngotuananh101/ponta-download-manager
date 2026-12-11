@@ -73,33 +73,37 @@ changing its core download model.
 
 ``` mermaid
 flowchart TB
-    UI[Flutter Desktop Application]
-    IPC[Engine Client / IPC]
-    APP[Download Application Layer]
+    UI[Desktop Presentation]
+    DOMAIN[Desktop Feature Domain]
+    DATA[Desktop Data Adapters]
+    COMPOSITION[Desktop App Composition]
+    IPC[Engine IPC Host]
+    ENGINE[Engine Composition]
     SCHED[Global Scheduler]
-    CORE[Download Core]
-    TRANSPORT[HTTP Transport]
-    SEG[Segment Manager]
-    WRITER[File Writer]
-    RECOVERY[Recovery Manager]
-    DB[(SQLite)]
-    FS[(File System)]
-    OS[Windows / Linux Integration]
-    EXT[Browser Extension]
+    CORE[Download Core / ChunkSink Port]
+    API[Download API / Transport Port]
+    TRANSPORT[HTTP Adapter]
+    STORAGE[File Storage Adapter]
+    RECOVERY[Recovery and Checkpoints]
+    EXT[Browser Extension / Native Host]
 
-    UI <--> IPC
-    EXT <--> IPC
-    IPC <--> APP
-    APP --> SCHED
+    UI --> DOMAIN
+    DATA --> DOMAIN
+    COMPOSITION --> DATA
+    COMPOSITION --> UI
+    COMPOSITION --> IPC
+    COMPOSITION --> ENGINE
+    DATA --> API
+    EXT --> IPC
+    IPC --> API
+    ENGINE --> SCHED
+    ENGINE --> TRANSPORT
+    ENGINE --> STORAGE
+    ENGINE --> RECOVERY
     SCHED --> CORE
-    CORE --> TRANSPORT
-    CORE --> SEG
-    SEG --> WRITER
-    APP <--> RECOVERY
-    RECOVERY <--> DB
-    APP <--> DB
-    WRITER --> FS
-    APP <--> OS
+    CORE --> API
+    TRANSPORT --> API
+    STORAGE --> CORE
 ```
 
 ### 3.1 Logical layers
@@ -410,9 +414,17 @@ On completion:
 1.  Verify total size.
 2.  Verify checksum if a trusted checksum is available.
 3.  Flush data as required by the durability policy.
-4.  Atomically rename the partial file to its final name where
-    supported.
-5.  Persist the completed state.
+4.  Atomically publish the partial at its final name. If overwrite
+    was not authorized, use a no-replace operation even when the name
+    was free at the start of the transfer.
+5.  Persist the completed state only after publication succeeds.
+
+Media downloads run yt-dlp in a per-download work directory next to the
+final destination. Pause and restart reuse that directory; cancel and retry
+clean up only recorded work directories. Legacy partials in the shared
+destination directory are left alone. Publish the reported media file under
+its actual extension; an overwrite of the requested path does not authorize
+replacing a different path chosen by the media container.
 
 ------------------------------------------------------------------------
 
@@ -451,16 +463,21 @@ stateDiagram-v2
 
 ### 7.3 Retry policy
 
-Use exponential backoff with jitter for transient errors.
+Scheduled HTTP downloads use exponential backoff capped at 60 seconds per
+wait. For HTTP `429` and `503`, new requests in the same attempt wait for
+the later of the local backoff and the server's `Retry-After` deadline.
+A server hint over 60 seconds ends the attempt with an explicit failure
+rather than retrying early or automatically starting a mirror. This is
+not a cooldown across independent jobs, a manual retry, or a restart.
 
-Potentially retry:
+Retryable errors include connection resets and other network errors,
+timeouts, truncated ranges, HTTP `429`, and HTTP `5xx`.
 
--   Connection reset.
--   Temporary DNS or network errors.
--   Timeout.
--   HTTP `408`.
--   HTTP `429`, respecting `Retry-After`.
--   Selected `5xx` responses.
+Metadata probing and range validation each have a separate retry budget.
+Each segment has its own lifetime budget for ordinary retries: retaining
+validated bytes advances the next offset but does not reset the budget.
+An adaptive retry at a strictly lower connection limit does not consume
+an ordinary retry. A zero budget disables both types of retry.
 
 Do not blindly retry:
 
@@ -478,11 +495,15 @@ with the original download.
 
 Use validators:
 
--   Prefer strong ETag with conditional range requests (`If-Range`).
--   Use Last-Modified only as a weaker fallback.
--   If the validator changes or the server returns a full response
-    instead of the requested range, discard incompatible partial
-    progress or restart safely.
+-   Reuse checkpointed bytes only with a matching strong ETag for the
+    same resource; send that ETag with conditional range requests
+    (`If-Range`).
+-   Restart from byte zero if the resource changes, the validator is
+    missing or weak, or the server answers a conditional range request
+    with a full response.
+-   Leave legacy partials without recorded ownership untouched. A
+    file at the destination with a matching size does not by itself
+    prove that the app published it.
 
 On engine startup:
 
@@ -664,16 +685,54 @@ Show:
 
 ### 11.3 UI architecture
 
-Use a feature-oriented Flutter structure. Riverpod is a reasonable
-state-management choice. The engine runs in-process: the UI subscribes
-to the embedded engine's events and snapshots through a datasource
-(`EngineDownloadDatasource`) instead of talking to a separate process
-over IPC. The UI still must not own download execution.
+Downloads and Settings use feature-local Domain, Data, Presentation and
+provider bindings. Domain owns policy, models and repository ports; it
+imports only pure Dart utilities and contracts such as `download_api`,
+not Flutter, Riverpod, platform I/O or implementation layers. Data owns
+JSON, platform calls, and repository implementations; it must not import
+presentation or DI. Presentation reads state and invokes actions through
+providers, never concrete Data or engine adapters. Bindings may import
+implementations to satisfy ports, but do not re-export those implementations.
 
-Throttle high-frequency progress events before rendering. For example,
-aggregate progress updates and publish at a configurable UI refresh
-interval rather than rebuilding the widget tree for every received
-chunk.
+App composition owns cross-feature wiring, navigation and engine/IPC
+lifecycle. Settings owns the preference file and transactions; Downloads
+uses a narrow preference port. Bootstrap reads persisted logging before
+constructing the engine, and subsequent saves update its defaults without
+replacing the engine or IPC host. The engine runs in-process for the
+desktop; its events and snapshots alone determine download status and
+progress. The IPC host serves external clients such as the browser host.
+
+Desktop Core helpers are feature-independent. Presentation may use native
+UI chrome and drag-and-drop events, model-only external tool exports, and
+shared rendering widgets such as the `Image.file` thumbnail. File discovery,
+workflow reads and writes, and tool operations stay behind injected actions.
+
+The scheduler receives an engine-owned task factory and optional publication
+capability. It owns attempt ordering and the synchronous publication fence;
+the injected adapter owns filesystem work. `DownloadTask` uses the
+`DownloadTransport` port from `download_api` and the `ChunkSink` port from
+`download_core`. HTTP and storage implementations depend on those ports,
+not the reverse. Core and Scheduler use concrete adapters only in test
+fixtures (`dev_dependencies`).
+
+#### Verifying dependency boundaries
+
+The read-only **Architecture boundaries** workflow runs on pull requests.
+Run its checks locally from the repository root:
+
+```sh
+python3 -m unittest discover -s tools -p test_architecture.py
+python3 tools/check_architecture.py
+```
+
+The checker resolves relative and package imports, including conditional
+branches and re-exports, and checks selected runtime manifest edges.
+Generated `part` files belong to their libraries. This is a dependency
+check, not a substitute for Dart analysis, behavioral tests, or API review.
+Use the Dart and Flutter suites, extension `node --test`, and Python tools
+suite for local Linux verification. Validate native window behavior,
+filesystem recovery, and browser handoff separately on approved Windows,
+macOS (where applicable), and real Chromium/Firefox test profiles.
 
 ------------------------------------------------------------------------
 
@@ -700,6 +759,17 @@ Capture only the information needed for a user-requested download:
 -   Referrer when required.
 -   Necessary request headers.
 -   Cookies only with appropriate permissions and user consent.
+
+The extension reuses the same handoff ID for create retries and for
+reconciliation after a lost reply. A versioned `h1` ID carries its issuance
+time in epoch milliseconds. The engine keeps its receipt for 30 days and
+prunes expired receipts at startup and, when handling requests, at most
+once a day. The persisted expiry cutoff never moves backward, so rolling
+back the clock cannot make a pruned ID eligible again. An expired ID is
+rejected on create and is reported as unconfirmed on resolve, not as a
+release that would automatically resume the browser's download. Opaque
+IDs from older extensions keep their existing receipts because those IDs
+have no safe expiry boundary.
 
 Security requirements:
 
@@ -759,14 +829,12 @@ download-manager/
 ├── apps/
 │   ├── desktop/
 │   │   ├── lib/
-│   │   │   ├── app/
+│   │   │   ├── app/          # composition, navigation, runtime lifecycle
+│   │   │   ├── core/         # feature-independent platform helpers and models
 │   │   │   ├── features/
-│   │   │   │   ├── downloads/
-│   │   │   │   ├── queue/
-│   │   │   │   ├── browser/
-│   │   │   │   ├── settings/
-│   │   │   │   └── statistics/
-│   │   │   ├── shared/
+│   │   │   │   ├── downloads/  # domain, data, presentation, providers
+│   │   │   │   └── settings/   # domain, data, presentation, providers
+│   │   │   ├── shared/       # reusable UI
 │   │   │   └── main.dart
 │   │   └── test/
 │   └── engine/
@@ -788,16 +856,13 @@ download-manager/
 │   └── download_external/
 ├── integrations/
 │   └── browser-extension/
-│       ├── chromium/
-│       └── firefox/
-├── test/
-│   ├── integration/
-│   ├── stress/
-│   └── benchmark/
+│       ├── extension/
+│       └── host/
+├── tools/
+│   ├── check_architecture.py
+│   └── test_architecture.py
 ├── docs/
-│   ├── architecture.md
-│   ├── engine-api.md
-│   └── ipc-protocol.md
+│   └── architecture.md
 ├── pubspec.yaml
 └── README.md
 ```

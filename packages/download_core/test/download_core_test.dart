@@ -4,26 +4,42 @@ import 'dart:io';
 import 'package:download_api/download_api.dart';
 import 'package:download_core/download_core.dart';
 import 'package:download_limiter/download_limiter.dart';
-import 'package:download_transport/download_transport.dart';
+import 'package:download_transport/download_transport.dart' show HttpTransport;
 import 'package:test/test.dart';
 
-class MemorySink implements ChunkSink {
-  final bytes = <int>[];
+import 'memory_sink.dart';
+
+class _RepresentationTransport implements DownloadTransport {
+  _RepresentationTransport({this.supportsRange = false, this.eTag,
+      required this.bodyFor});
+
+  final bool supportsRange;
+  final String? eTag;
+  final Stream<List<int>> Function(int? start, int? end, int request) bodyFor;
+  final ranges = <(int?, int?)>[];
 
   @override
-  String? get filePath => null;
+  Future<ResourceInfo> probe(Uri url, {Map<String, String>? headers}) async =>
+      ResourceInfo(finalUrl: url, statusCode: 200, contentLength: 4,
+          supportsRange: supportsRange, eTag: eTag, lastModified: null,
+          contentDisposition: null, contentType: null, fileName: 'file.bin');
 
   @override
-  Future<void> write(int offset, List<int> chunk) async {
-    final needed = offset + chunk.length;
-    if (bytes.length < needed) {
-      bytes.addAll(List<int>.filled(needed - bytes.length, 0));
-    }
-    bytes.setRange(offset, offset + chunk.length, chunk);
+  Future<RangeValidation> validateRange(Uri url, {required int start,
+      required int end, Map<String, String>? headers}) async =>
+      const RangeValidation.valid(totalBytes: 4);
+
+  @override
+  Stream<List<int>> openStream(Uri url, {int? start, int? end, String? ifRange,
+      Uri? expectedFinalUrl, int? expectedTotalBytes,
+      void Function(int? contentLength)? onFullResponse,
+      Map<String, String>? headers}) {
+    ranges.add((start, end));
+    return bodyFor(start, end, ranges.length);
   }
 
   @override
-  Future<void> close() async {}
+  void close() {}
 }
 
 class _ThrowingCloseSink extends MemorySink {
@@ -34,6 +50,46 @@ class _ThrowingCloseSink extends MemorySink {
 }
 
 void main() {
+  test('a stalled body fails instead of waiting indefinitely', () async {
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    final release = Completer<void>();
+    addTearDown(() async {
+      release.complete();
+      await server.close(force: true);
+    });
+    server.listen((request) async {
+      final response = request.response;
+      response.headers.contentLength = 2;
+      if (request.method == 'HEAD') {
+        await response.close();
+        return;
+      }
+      response.bufferOutput = false;
+      response.add([1]);
+      await response.flush();
+      await release.future;
+      response.add([2]);
+      try {
+        await response.close();
+      } on HttpException {
+        // The timeout may already have disconnected the client.
+      }
+    });
+    final transport = HttpTransport();
+    addTearDown(transport.close);
+    final task = DownloadTask(
+      transport: transport,
+      sink: MemorySink(),
+      url: Uri.parse('http://127.0.0.1:${server.port}/file'),
+      id: 'stalled',
+      readTimeout: const Duration(milliseconds: 100),
+      maxRetries: 0,
+    );
+    await expectLater(
+      task.run().timeout(const Duration(milliseconds: 600)),
+      throwsA(isA<DownloadError>().having((e) => e.code, 'code', 'timeout')),
+    );
+  });
   late HttpServer server;
   late Uri base;
 
@@ -344,6 +400,144 @@ void main() {
     });
   });
 
+  group('representation consistency', () {
+    final url = Uri.parse('https://example.test/file');
+
+    for (final tag in [null, 'W/"v1"']) {
+      test('does not split a resource with validator $tag', () async {
+        final sink = MemorySink();
+        final transport = _RepresentationTransport(
+          supportsRange: true,
+          eTag: tag,
+          bodyFor: (start, end, _) async* {
+            if (start == null) {
+              yield [2, 2, 2, 2];
+            } else {
+              yield List.filled(end! - start + 1, start == 0 ? 1 : 2);
+            }
+          },
+        );
+        final result = await DownloadTask(transport: transport, sink: sink,
+            url: url, id: 'unvalidated', maxConnections: 2).run();
+        expect(result.status, DownloadStatus.completed);
+        expect(sink.bytes, [2, 2, 2, 2]);
+        expect(transport.ranges, [(null, null)]);
+      });
+    }
+
+    for (final changedTarget in [true, false]) {
+      test('rejects a ranged response with a changed ${changedTarget ? 'target' : 'total'}',
+          () async {
+        final fixture = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+        addTearDown(() => fixture.close(force: true));
+        final source = Uri.parse('http://127.0.0.1:${fixture.port}/file');
+        fixture.listen((request) async {
+          final response = request.response;
+          final range = request.headers.value('range');
+          if (changedTarget && request.uri.path == '/file') {
+            await response.redirect(Uri.parse(range == 'bytes=2-3' ? '/b' : '/a'));
+            return;
+          }
+          response.headers.set('etag', '"v1"');
+          if (request.method == 'HEAD') {
+            response.headers.set('accept-ranges', 'bytes');
+            response.headers.contentLength = 4;
+          } else if (range == null) {
+            final body = changedTarget ? [3, 3, 3, 3] : [3, 3, 3, 3, 3];
+            response.headers.contentLength = body.length;
+            response.add(body);
+          } else {
+            final (start, end, total, bytes) = switch (range) {
+              'bytes=0-0' => (0, 0, 4, [1]),
+              'bytes=0-1' => (0, 1, 4, [1, 1]),
+              'bytes=2-3' => (2, 3, changedTarget ? 4 : 5, [2, 2]),
+              _ => throw StateError('Unexpected range $range'),
+            };
+            response.statusCode = HttpStatus.partialContent;
+            response.headers.set('content-range', 'bytes $start-$end/$total');
+            response.add(bytes);
+          }
+          await response.close();
+        });
+        final transport = HttpTransport();
+        addTearDown(transport.close);
+        final sink = MemorySink();
+        final task = DownloadTask(transport: transport, sink: sink,
+            url: source, id: 'changed-resource', maxConnections: 2);
+        final result = await task.run();
+        expect(result.status, DownloadStatus.completed);
+        expect(result.totalBytes, changedTarget ? 4 : 5);
+        expect(sink.bytes, changedTarget ? [3, 3, 3, 3] : [3, 3, 3, 3, 3]);
+      });
+    }
+
+    test('restarts an interrupted full GET rather than splicing bytes', () async {
+      final sink = MemorySink();
+      final transport = _RepresentationTransport(
+        bodyFor: (start, _, request) async* {
+          if (request == 1) {
+            yield [1, 1];
+            throw const DownloadError('network', 'Body interrupted');
+          }
+          yield [2, 2, 2, 2].sublist(start ?? 0);
+        },
+      );
+      final result = await DownloadTask(transport: transport, sink: sink,
+          url: url, id: 'interrupted', retryDelay: Duration.zero).run();
+      expect(result.status, DownloadStatus.completed);
+      expect(sink.bytes, [2, 2, 2, 2]);
+      expect(transport.ranges, [(null, null), (null, null)]);
+    });
+
+    test('repeated full GET interruptions exhaust the retry budget', () async {
+      final transport = _RepresentationTransport(
+        bodyFor: (_, _, request) async* {
+          if (request > 2) {
+            throw const DownloadError('fixture-exhausted', 'Unexpected request');
+          }
+          yield [1];
+          throw const DownloadError('network', 'Body interrupted');
+        },
+      );
+      final task = DownloadTask(transport: transport, sink: MemorySink(),
+          url: url, id: 'budget', maxRetries: 1, retryDelay: Duration.zero);
+      await expectLater(task.run(),
+          throwsA(isA<DownloadError>().having((e) => e.code, 'code', 'network')));
+      expect(task.status, DownloadStatus.failed);
+      expect(transport.ranges, [(null, null), (null, null)]);
+    });
+
+    test('pausing a full GET restarts it without spending a retry', () async {
+      final release = Completer<void>();
+      addTearDown(() {
+        if (!release.isCompleted) release.complete();
+      });
+      final sink = MemorySink();
+      final transport = _RepresentationTransport(
+        bodyFor: (start, _, request) async* {
+          if (request == 1) {
+            yield [1, 1];
+            await release.future;
+            yield [1, 1];
+          } else {
+            yield [2, 2, 2, 2].sublist(start ?? 0);
+          }
+        },
+      );
+      final task = DownloadTask(transport: transport, sink: sink,
+          url: url, id: 'paused', maxRetries: 0);
+      final progress = task.events.firstWhere((e) => e is DownloadProgress);
+      final run = task.run();
+      await progress;
+      task.pause();
+      release.complete();
+      task.resume();
+      expect((await run).status, DownloadStatus.completed);
+      expect(sink.bytes, [2, 2, 2, 2]);
+      expect(transport.ranges, [(null, null), (null, null)]);
+    });
+  });
+
   group('DownloadTask', () {
     test('single-stream downloads the exact bytes', () async {
       final sink = MemorySink();
@@ -423,18 +617,14 @@ void main() {
       expect(sink.bytes, lyingBody);
     });
 
-    test('a zero HEAD that hides a body fails instead of completing empty',
+    test('a full GET uses its own length when HEAD claims an empty file',
         () async {
       final sink = MemorySink();
       final task = taskFor('/zero-head', sink: sink);
-      await expectLater(
-        task.run(),
-        throwsA(
-          isA<DownloadError>()
-              .having((e) => e.code, 'code', 'size-mismatch'),
-        ),
-      );
-      expect(task.status, DownloadStatus.failed);
+      final result = await task.run();
+      expect(result.status, DownloadStatus.completed);
+      expect(result.totalBytes, 100);
+      expect(sink.bytes, List<int>.generate(100, (i) => i));
     });
 
     test('pause stops progress and resume finishes', () async {

@@ -163,11 +163,28 @@ function probeState(reply) {
   };
 }
 
+// Marks a Download button with the outcome of its send. The popup may
+// only claim success once PDM answered: 'Sent' when it accepted the
+// download, 'Failed' (with the reason as a tooltip) when it did not,
+// and the button stays live so the user can try again.
+function markDownloadButton(button, reply) {
+  if (!reply || reply.ok === false) {
+    button.disabled = false;
+    button.textContent = 'Failed';
+    button.title =
+      (reply && reply.message) || 'Could not send the download to PDM';
+    return;
+  }
+  button.textContent = 'Sent';
+  button.title = '';
+}
+
 // Renders a probe state into the popup's header status line and its
 // one list. `state` is either {state: 'loading'} or a probeState()
-// result. `onDownload` is called with {format, fileName} when a
-// format's Download button is clicked; it marks the button Sent and
-// is responsible for sending the ytdlp.download message.
+// result. `onDownload` is called with {format, fileName} and the
+// format's button when it is clicked; the button starts disabled with
+// 'Sending…' and the caller settles it with markDownloadButton when
+// the background answers.
 //
 // The rows are appended to `#list`, after any page-media rows already
 // there, so yt-dlp formats and scanned media read as one list. The
@@ -207,8 +224,11 @@ function probeView(doc, state, onDownload) {
       button.textContent = 'Download';
       button.addEventListener('click', () => {
         button.disabled = true;
-        button.textContent = 'Sent';
-        onDownload({format, fileName: fileNameForProbe(probe, format)});
+        button.textContent = 'Sending…';
+        onDownload(
+          {format, fileName: fileNameForProbe(probe, format)},
+          button,
+        );
       });
       row.append(badge, label, button);
       rows.push(row);
@@ -233,5 +253,6 @@ if (typeof module !== 'undefined' && module.exports) {
     probeErrorMessage,
     probeState,
     probeView,
+    markDownloadButton,
   };
 }

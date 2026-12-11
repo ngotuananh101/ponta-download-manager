@@ -38,13 +38,20 @@ function initPopup(doc, chromeApi) {
     button.textContent = 'Download';
     button.addEventListener('click', () => {
       button.disabled = true;
-      button.textContent = 'Sent';
-      chromeApi.runtime.sendMessage({
-        type: 'media.download',
-        url: item.url,
-        fileName: item.fileName,
-        referrer: item.referrer,
-      });
+      button.textContent = 'Sending…';
+      // The background answers with PDM's own result, so the button
+      // reports what happened instead of assuming it worked.
+      chromeApi.runtime.sendMessage(
+        {
+          type: 'media.download',
+          url: item.url,
+          fileName: item.fileName,
+          referrer: item.referrer,
+        },
+        (reply) => {
+          probeHelpers.markDownloadButton(button, reply);
+        },
+      );
     });
     row.append(badge, name, button);
     return row;
@@ -86,14 +93,19 @@ function initPopup(doc, chromeApi) {
   // that is not http(s) (chrome://, about:, file:, ...) is never
   // probed and shows no error: there is no probe result to show.
   let tabUrl = null;
-  const onProbeDownload = (choice) => {
-    chromeApi.runtime.sendMessage({
-      type: 'ytdlp.download',
-      url: tabUrl,
-      formatId: choice.format.formatId,
-      fileName: choice.fileName,
-      referrer: tabUrl,
-    });
+  const onProbeDownload = (choice, button) => {
+    chromeApi.runtime.sendMessage(
+      {
+        type: 'ytdlp.download',
+        url: tabUrl,
+        formatId: choice.format.formatId,
+        fileName: choice.fileName,
+        referrer: tabUrl,
+      },
+      (reply) => {
+        probeHelpers.markDownloadButton(button, reply);
+      },
+    );
   };
   function isHttpUrl(url) {
     return typeof url === 'string' && /^https?:\/\//i.test(url);

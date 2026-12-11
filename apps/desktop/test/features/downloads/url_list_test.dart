@@ -1,5 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:pdm/features/downloads/data/services/url_list.dart';
+import 'package:pdm/features/downloads/domain/services/url_list.dart';
 
 void main() {
   group('parseUrlList', () {
@@ -34,6 +34,18 @@ void main() {
           'HTTPS://example.com/a.bin\r\nhttps://example.com/b.bin\r\n',
         ),
         ['HTTPS://example.com/a.bin', 'https://example.com/b.bin'],
+      );
+    });
+
+    test('drops http(s) lines with no host', () {
+      expect(
+        parseUrlList(
+          'http:///f.bin\n'
+          'http://:9/f.bin\n'
+          'http://\n'
+          'http://example.com/a.bin\n',
+        ),
+        ['http://example.com/a.bin'],
       );
     });
 

@@ -257,12 +257,28 @@ class _ClientConnection {
     }
   }
 
+  String _handoffId(Map<String, Object?> params) {
+    final id = params['handoffId'];
+    if (id is! String || id.isEmpty || id.length > 128) {
+      throw const DownloadError(IpcErrorCode.invalidParams, 'Invalid handoff ID');
+    }
+    return id;
+  }
+
   Future<Map<String, Object?>> _dispatch(
     String method,
     Map<String, Object?> params,
   ) async {
     final engine = _server._engine;
     switch (method) {
+      case 'handoff.resolve':
+        if (engine is! DownloadHandoffEngine) {
+          throw const DownloadError(IpcErrorCode.unknownMethod, 'Handoff reconciliation is unavailable');
+        }
+        final id = _handoffId(params);
+        final downloadId = (engine as DownloadHandoffEngine).resolveDownloadHandoff(id);
+        return {'downloadId': downloadId};
+      case 'handoff.create':
       case 'download.create':
         final url = params['url'];
         final destination = params['destination'];
@@ -325,19 +341,25 @@ class _ClientConnection {
             'ytDlpFormat must be a string',
           );
         }
-        final info = await engine.createDownload(
-          CreateDownloadRequest(
-            url: url,
-            destination: destination,
-            maxConnections: maxConnections as int?,
-            priority: priority as int?,
-            conflictPolicy: policy,
-            cookie: cookie as String?,
-            referrer: referrer as String?,
-            ytDlpFormat: ytDlpFormat as String?,
-          ),
+        final request = CreateDownloadRequest(
+          url: url,
+          destination: destination,
+          maxConnections: maxConnections as int?,
+          priority: priority as int?,
+          conflictPolicy: policy,
+          cookie: cookie as String?,
+          referrer: referrer as String?,
+          ytDlpFormat: ytDlpFormat as String?,
         );
-        return downloadInfoToJson(info);
+        if (method == 'handoff.create') {
+          if (engine is! DownloadHandoffEngine) {
+            throw const DownloadError(IpcErrorCode.unknownMethod, 'Durable handoffs are not supported');
+          }
+          final downloadId = await (engine as DownloadHandoffEngine)
+              .createDownloadOnce(_handoffId(params), request);
+          return {'downloadId': downloadId};
+        }
+        return downloadInfoToJson(await engine.createDownload(request));
       case 'ytdlp.probe':
         final url = params['url'];
         if (url is! String || url.isEmpty) {

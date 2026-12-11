@@ -6,6 +6,7 @@ import 'package:download_recovery/download_recovery.dart';
 import 'package:download_external/download_external.dart';
 import 'package:pdm_engine/pdm_engine.dart';
 import 'package:path/path.dart' as p;
+import 'package:sqlite3/sqlite3.dart';
 import 'package:test/test.dart';
 
 List<int> bytesOf(int length, [int seed = 0]) =>
@@ -29,7 +30,9 @@ class _TestServer {
     required this.data,
     this.chunkDelay = const Duration(milliseconds: 10),
     this.failFirst = 0,
+    this.bodyRetryAfter,
     this.chunkSize = 256,
+    this.eTag,
   });
 
   // Mutable on purpose: a test can swap the hosted file between
@@ -37,6 +40,9 @@ class _TestServer {
   List<int> data;
   final Duration chunkDelay;
   final int failFirst;
+  final String? bodyRetryAfter;
+  var bodyRequests = 0;
+  String? eTag;
 
   /// Bytes written per response flush. Must be large (64 KiB) for the
   /// client to see chunks arrive separately: Dart's HttpClient
@@ -62,6 +68,7 @@ class _TestServer {
 
   /// Path of every request served, in arrival order.
   final requestPaths = <String>[];
+  final ranges = <String>[];
 
   Future<void> start() async {
     _server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
@@ -82,9 +89,19 @@ class _TestServer {
       return;
     }
     response.headers.set('Accept-Ranges', 'bytes');
+    if (eTag case final tag?) {
+      response.headers.set('ETag', tag);
+    }
     response.headers.contentType = ContentType.binary;
     if (request.method == 'HEAD') {
       response.headers.contentLength = data.length;
+      await response.close();
+      return;
+    }
+    bodyRequests++;
+    if (bodyRetryAfter case final hint?) {
+      response.statusCode = HttpStatus.serviceUnavailable;
+      response.headers.set('Retry-After', hint);
       await response.close();
       return;
     }
@@ -92,6 +109,7 @@ class _TestServer {
     var start = 0;
     var end = data.length - 1;
     if (range != null) {
+      ranges.add(range);
       final match = RegExp(r'bytes=(\d+)-(\d*)').firstMatch(range);
       if (match != null) {
         start = int.parse(match.group(1)!);
@@ -212,12 +230,14 @@ class _ScriptedDownloader extends YtDlpDownloader {
   });
 
   final controllers = <String, StreamController<DownloadEvent>>{};
+  final outputTemplates = <String, String>{};
 
   @override
   Stream<DownloadEvent> start({
     required String downloadId,
     required String url,
     required String outputTemplate,
+    bool reportFinishedOnStop = false,
     String? format,
     String? cookie,
     String? referrer,
@@ -239,6 +259,7 @@ class _ScriptedDownloader extends YtDlpDownloader {
       },
     );
     controllers[downloadId] = controller;
+    outputTemplates[downloadId] = outputTemplate;
     return controller.stream;
   }
 }
@@ -259,6 +280,7 @@ class _UrlLoggingDownloader extends YtDlpDownloader {
     required String downloadId,
     required String url,
     required String outputTemplate,
+    bool reportFinishedOnStop = false,
     String? format,
     String? cookie,
     String? referrer,
@@ -268,6 +290,7 @@ class _UrlLoggingDownloader extends YtDlpDownloader {
       downloadId: downloadId,
       url: url,
       outputTemplate: outputTemplate,
+      reportFinishedOnStop: reportFinishedOnStop,
       format: format,
       cookie: cookie,
       referrer: referrer,
@@ -287,37 +310,88 @@ class _LoggingStartDownloader extends YtDlpDownloader {
 
   final String logPath;
 
-  /// How many times the engine asked for this download's output to be
-  /// deleted. A second retry that loses the race still deletes the file
-  /// the first run is writing, so counting the calls sees it even when
-  /// the second start is refused.
-  var deleteOutputCalls = 0;
-
-  @override
-  void deleteOutput(String outputTemplate) {
-    deleteOutputCalls++;
-    super.deleteOutput(outputTemplate);
-  }
+  String? outputTemplateUsed;
 
   @override
   Stream<DownloadEvent> start({
     required String downloadId,
     required String url,
     required String outputTemplate,
+    bool reportFinishedOnStop = false,
     String? format,
     String? cookie,
     String? referrer,
   }) {
+    outputTemplateUsed = outputTemplate;
     File(logPath).writeAsStringSync('run\n', mode: FileMode.append);
     return super.start(
       downloadId: downloadId,
       url: url,
       outputTemplate: outputTemplate,
+      reportFinishedOnStop: reportFinishedOnStop,
       format: format,
       cookie: cookie,
       referrer: referrer,
     );
   }
+}
+
+// The real downloader sees exit only when the test releases this process.
+class _SlowStopProcess implements Process {
+  final exit = Completer<int>();
+
+  @override
+  Future<int> get exitCode => exit.future;
+
+  @override
+  Stream<List<int>> get stdout => const Stream.empty();
+
+  @override
+  Stream<List<int>> get stderr => const Stream.empty();
+
+  @override
+  bool kill([ProcessSignal signal = ProcessSignal.sigterm]) => true;
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+// Places a competing file between the name check and the atomic move,
+// and leaves a real, nonempty witness directory that cannot be removed.
+final class _PublicationRace extends IOOverrides {
+  _PublicationRace(this.directory, this.competingFile);
+
+  final String directory;
+  final File competingFile;
+  File? blocker;
+  var armed = false;
+
+  @override
+  Directory createDirectory(String path) {
+    final dir = super.createDirectory(path);
+    if (!armed || path != directory || blocker != null) return dir;
+    return _OnCreateTemp(dir, (created) {
+      competingFile.writeAsStringSync('competing file');
+      blocker = File(p.join(created.path, 'keep'))..writeAsStringSync('keep');
+    });
+  }
+}
+
+class _OnCreateTemp implements Directory {
+  _OnCreateTemp(this.directory, this.onCreate);
+
+  final Directory directory;
+  final void Function(Directory) onCreate;
+
+  @override
+  Directory createTempSync([String? prefix]) {
+    final created = directory.createTempSync(prefix);
+    if (prefix == '.pdm-publish-') onCreate(created);
+    return created;
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
 void main() {
@@ -411,12 +485,14 @@ void main() {
       Duration chunkDelay = const Duration(milliseconds: 10),
       int failFirst = 0,
       int chunkSize = 256,
+      String? eTag,
     }) async {
       server = _TestServer(
         data: data,
         chunkDelay: chunkDelay,
         failFirst: failFirst,
         chunkSize: chunkSize,
+        eTag: eTag,
       );
       await server.start();
       addTearDown(server.close);
@@ -458,6 +534,338 @@ void main() {
       );
     });
 
+    for (final (tag, sameResource, resumes, overwrite) in [
+      ('"old"', true, true, false),
+      ('"new"', true, false, false),
+      ('W/"old"', true, false, false),
+      ('"old", "other"', true, false, false),
+      (null, true, false, false),
+      ('"old"', false, false, false),
+      ('"old"', true, true, true),
+    ]) {
+      test('recovery ${resumes ? 'resumes' : 'restarts'} with ETag $tag '
+          '(same resource: $sameResource, overwrite: $overwrite)', () async {
+        final fresh = bytesOf(4096, resumes ? 0 : 1);
+        await startServer(data: fresh, eTag: tag);
+        final url = 'http://127.0.0.1:${server.port}/f.bin';
+        final record = DownloadRecord(
+          id: 'dl-1',
+          url: url,
+          finalUrl: sameResource ? url : '$url.old',
+          fileName: 'f.bin',
+          directory: tempDir.path,
+          status: DownloadStatus.downloading,
+          totalBytes: 4096,
+          downloadedBytes: 2048,
+          eTag: tag == '"old", "other"' ? tag : '"old"',
+          partialPath: p.join(tempDir.path, '.pdm-test.partial'),
+          overwrite: overwrite,
+          maxConnections: 1,
+        );
+        if (overwrite) {
+          await File(record.destinationPath).writeAsBytes([9, 8, 7]);
+        }
+        await File(record.partialPath).writeAsBytes(bytesOf(2048));
+        final store = DownloadStore.open(p.join(tempDir.path, 'pdm.db'));
+        store.saveCheckpoint(record, [
+          SegmentRecord(
+            downloadId: record.id,
+            segmentId: 0,
+            start: 0,
+            end: 4095,
+            downloaded: 2048,
+          ),
+        ]);
+        store.close();
+
+        final engine = openEngine(maxConnections: 1);
+        addTearDown(engine.dispose);
+        final settled = await waitForInfo(
+          engine,
+          record.id,
+          (d) => d.status == DownloadStatus.completed ||
+              d.status == DownloadStatus.failed,
+        );
+        expect(settled.status, DownloadStatus.completed, reason: settled.errorMessage);
+        expect(await File(record.destinationPath).readAsBytes(), fresh);
+        final strongTag = tag == '"old"' || tag == '"new"';
+        expect(server.ranges, [
+          if (strongTag) ...[
+            'bytes=0-0',
+            resumes ? 'bytes=2048-4095' : 'bytes=0-4095',
+          ],
+        ]);
+      });
+    }
+
+    test('resolving a handoff survives restart and fences a late create', () async {
+      final request = CreateDownloadRequest(
+        url: 'https://example.invalid/f.bin',
+        destination: p.join(tempDir.path, 'f.bin'),
+        paused: true,
+        conflictPolicy: FileConflictPolicy.rename,
+      );
+      final first = openEngine(maxConcurrent: 0);
+      addTearDown(first.dispose);
+      final id = await first.createDownloadOnce('handoff-1', request);
+      await first.dispose();
+      final second = openEngine(maxConcurrent: 0);
+      addTearDown(second.dispose);
+      expect(await second.createDownloadOnce('handoff-1', request), id);
+      expect(second.resolveDownloadHandoff('handoff-1'), id);
+      expect(second.resolveDownloadHandoff('handoff-2'), isNull);
+      await expectLater(second.createDownloadOnce('handoff-2', request),
+          throwsA(isA<DownloadError>().having((e) => e.code, 'code', 'handoff-released')));
+      expect(await second.listDownloads(), hasLength(1));
+    });
+
+    test('expired handoff receipts are pruned without accepting an old create again', () async {
+      final dbPath = p.join(tempDir.path, 'pdm.db');
+      final oldTime = DateTime.now().subtract(const Duration(days: 45)).millisecondsSinceEpoch;
+      final accepted = 'h1:$oldTime:accepted';
+      final released = 'h1:$oldTime:released';
+      final legacy = 'old-extension-id';
+      final store = DownloadStore.open(dbPath);
+      try {
+        store.resolveHandoff(released);
+        store.saveAcceptedHandoff(accepted, DownloadRecord(
+          id: 'dl-1', url: 'https://example.invalid/f.bin',
+          fileName: 'f.bin', directory: tempDir.path, status: DownloadStatus.paused,
+        ));
+        store.resolveHandoff(legacy);
+      } finally {
+        store.close();
+      }
+      final engine = openEngine(maxConcurrent: 0);
+      addTearDown(engine.dispose);
+      final request = CreateDownloadRequest(url: 'https://example.invalid/f.bin',
+        destination: p.join(tempDir.path, 'f.bin'), paused: true,
+        conflictPolicy: FileConflictPolicy.rename);
+      final expired = isA<DownloadError>().having((e) => e.code, 'code', 'handoff-expired');
+      for (final handoff in [accepted, released]) {
+        expect(() => engine.resolveDownloadHandoff(handoff), throwsA(expired));
+        await expectLater(engine.createDownloadOnce(handoff, request), throwsA(expired));
+      }
+      expect(engine.resolveDownloadHandoff(legacy), isNull);
+      expect(await engine.listDownloads(), hasLength(1));
+
+      final db = sqlite3.open(dbPath);
+      try {
+        expect(db.select('SELECT id FROM browser_handoffs').map((row) => row['id']), [legacy]);
+      } finally {
+        db.close();
+      }
+    });
+
+    test('startup cleans an orphan witness without claiming the final file', () async {
+      final dbPath = p.join(tempDir.path, 'pdm.db');
+      DownloadStore.open(dbPath).close();
+      final proof = Directory(p.join(tempDir.path, '.pdm-publish-orphan'))..createSync();
+      final witness = File(p.join(proof.path, 'file'))..writeAsStringSync('old proof');
+      final target = File(p.join(tempDir.path, 'f.bin'))..writeAsStringSync('keep');
+      final db = sqlite3.open(dbPath);
+      try {
+        db.execute('PRAGMA foreign_keys = OFF');
+        db.execute('INSERT INTO publications VALUES (?, ?, ?, ?, ?)',
+            ['missing', p.join(tempDir.path, '.pdm-lost.partial'), witness.path, target.path, 4]);
+      } finally {
+        db.close();
+      }
+      final engine = openEngine(maxConcurrent: 0);
+      addTearDown(engine.dispose);
+      expect(await engine.listDownloads(), isEmpty);
+      expect(proof.existsSync(), isFalse);
+      expect(target.readAsStringSync(), 'keep');
+    });
+
+    test('delete preserves cleanup of a blocked witness across restart', () async {
+      final engine = openEngine(maxConcurrent: 0);
+      addTearDown(engine.dispose);
+      final target = p.join(tempDir.path, 'f.bin');
+      final info = await engine.createDownload(CreateDownloadRequest(
+        url: 'https://example.invalid/f.bin', destination: target, paused: true,
+      ));
+      final proof = Directory(p.join(tempDir.path, '.pdm-publish-blocked'))..createSync();
+      final witness = File(p.join(proof.path, 'file'))..writeAsStringSync('old proof');
+      final blocker = File(p.join(proof.path, 'keep'))..writeAsStringSync('block cleanup');
+      final store = DownloadStore.open(p.join(tempDir.path, 'pdm.db'));
+      try {
+        store.savePublication(info.id, partialPath: store.getDownload(info.id)!.partialPath,
+            witnessPath: witness.path, destinationPath: target, length: 9);
+      } finally {
+        store.close();
+      }
+      await engine.deleteDownload(info.id);
+      expect(await engine.listDownloads(), isEmpty);
+      expect(blocker.readAsStringSync(), 'block cleanup');
+      await engine.dispose();
+      blocker.deleteSync();
+      final reopened = openEngine(maxConcurrent: 0);
+      addTearDown(reopened.dispose);
+      expect(proof.existsSync(), isFalse);
+    });
+
+    test('startup recovers a published file after the partial was renamed',
+        () async {
+      final dbPath = p.join(tempDir.path, 'pdm.db');
+      final work = Directory(p.join(tempDir.path, '.pdm-publish-test'))..createSync();
+      final witness = File(p.join(work.path, 'file'))..writeAsBytesSync([1, 2, 3]);
+      final target = p.join(tempDir.path, 'f.bin');
+      // Symbolic links are not used for publication; move the file out
+      // and hard-link it back to model the two names for one inode.
+      witness.renameSync(target);
+      final ln = Process.runSync('ln', [target, witness.path]);
+      expect(ln.exitCode, 0, reason: ln.stderr.toString());
+      final store = DownloadStore.open(dbPath);
+      store.upsertDownload(DownloadRecord(
+        id: 'dl-1',
+        url: 'https://example.invalid/f.bin',
+        fileName: 'f.bin',
+        directory: tempDir.path,
+        partialPath: p.join(tempDir.path, '.pdm-lost.partial'),
+        status: DownloadStatus.downloading,
+      ));
+      store.savePublication('dl-1',
+        partialPath: p.join(tempDir.path, '.pdm-lost.partial'),
+        witnessPath: witness.path,
+        destinationPath: target,
+        length: 3,
+      );
+      store.close();
+      final engine = openEngine(maxConcurrent: 0);
+      addTearDown(engine.dispose);
+      final recovered = (await engine.listDownloads()).single;
+      expect(recovered.status, DownloadStatus.completed);
+      expect(recovered.downloadedBytes, 3);
+      expect(File(target).readAsBytesSync(), [1, 2, 3]);
+      expect(witness.existsSync(), isFalse);
+    }, skip: Platform.isWindows ? 'POSIX hard-link fixture' : false);
+
+    test('startup recovers the actual published yt-dlp name from its witness', () async {
+      final work = Directory(p.join(tempDir.path, '.pdm-media-test'))..createSync();
+      final proof = Directory(p.join(tempDir.path, '.pdm-publish-test'))..createSync();
+      final target = File(p.join(tempDir.path, 'live (1).mp4'))..writeAsBytesSync([1, 2, 3]);
+      final witness = p.join(proof.path, 'file');
+      final ln = Process.runSync('ln', [target.path, witness]);
+      expect(ln.exitCode, 0, reason: ln.stderr.toString());
+      final store = DownloadStore.open(p.join(tempDir.path, 'pdm.db'));
+      store.upsertDownload(DownloadRecord(
+        id: 'dl-1', url: 'https://example.invalid/live.m3u8',
+        fileName: 'live.m3u8', directory: tempDir.path,
+        partialPath: work.path, status: DownloadStatus.downloading,
+        renameDestination: true,
+      ));
+      store.savePublication('dl-1', partialPath: p.join(work.path, 'media.mp4'),
+          witnessPath: witness, destinationPath: target.path, length: 3);
+      store.close();
+      final engine = openEngine(maxConcurrent: 0);
+      addTearDown(engine.dispose);
+      final recovered = (await engine.listDownloads()).single;
+      expect(recovered.status, DownloadStatus.completed);
+      expect(recovered.fileName, 'live (1).mp4');
+      expect(target.readAsBytesSync(), [1, 2, 3]);
+      expect(work.existsSync(), isFalse);
+    }, skip: Platform.isWindows ? 'POSIX hard-link fixture' : false);
+
+    test('quit preserves running HTTP downloads for startup recovery', () async {
+      await startServer(data: bytesOf(512 * 1024),
+          chunkDelay: const Duration(milliseconds: 200), chunkSize: 64 * 1024);
+      final engine = openEngine(maxConnections: 1);
+      addTearDown(engine.dispose);
+      final info = await engine.createDownload(CreateDownloadRequest(
+        url: 'http://127.0.0.1:${server.port}/f.bin',
+        destination: p.join(tempDir.path, 'f.bin'),
+      ));
+      await waitForInfo(engine, info.id, (d) => d.downloadedBytes > 0);
+      await engine.dispose();
+
+      final store = DownloadStore.open(p.join(tempDir.path, 'pdm.db'));
+      addTearDown(store.close);
+      expect(store.getDownload(info.id)!.status, DownloadStatus.queued);
+      expect(store.getSegments(info.id).single.downloaded, greaterThan(0));
+    });
+
+    test('quit does not wait for an unanswered HTTP probe', () async {
+      final probe = Completer<HttpRequest>();
+      final http = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      final subscription = http.listen(probe.complete);
+      final engine = openEngine(maxConnections: 1);
+      addTearDown(engine.dispose);
+      addTearDown(() async {
+        await http.close(force: true);
+        await subscription.cancel();
+      });
+      final info = await engine.createDownload(CreateDownloadRequest(
+        url: 'http://127.0.0.1:${http.port}/f.bin',
+        destination: p.join(tempDir.path, 'f.bin'),
+      ));
+      expect((await probe.future.timeout(const Duration(seconds: 2))).method,
+          'HEAD');
+
+      await engine.dispose().timeout(const Duration(seconds: 2));
+
+      final store = DownloadStore.open(p.join(tempDir.path, 'pdm.db'));
+      addTearDown(store.close);
+      expect(store.getDownload(info.id)!.status, DownloadStatus.queued);
+    });
+
+    test('recovery leaves a legacy partial untouched and restarts', () async {
+      final fresh = bytesOf(4096, 1);
+      final old = bytesOf(2048);
+      await startServer(data: fresh, eTag: '"v1"');
+      final record = DownloadRecord(
+        id: 'dl-1',
+        url: 'http://127.0.0.1:${server.port}/f.bin',
+        fileName: 'f.bin',
+        directory: tempDir.path,
+        status: DownloadStatus.downloading,
+        totalBytes: 4096,
+        downloadedBytes: 2048,
+        eTag: '"v1"',
+        maxConnections: 1,
+      );
+      final partial = await File(record.partialPath).writeAsBytes(old);
+      final store = DownloadStore.open(p.join(tempDir.path, 'pdm.db'));
+      store.saveCheckpoint(record, [
+        SegmentRecord(
+          downloadId: record.id,
+          segmentId: 0,
+          start: 0,
+          end: 4095,
+          downloaded: 2048,
+        ),
+      ]);
+      store.close();
+
+      final engine = openEngine(maxConnections: 1);
+      addTearDown(engine.dispose);
+      await waitForInfo(engine, record.id,
+          (d) => d.status == DownloadStatus.completed);
+      expect(await partial.readAsBytes(), old);
+      expect(await File(record.destinationPath).readAsBytes(), fresh);
+      expect(server.ranges, ['bytes=0-0', 'bytes=0-4095']);
+    });
+
+    test('a new download does not consume an unrelated partial', () async {
+      final data = bytesOf(2048);
+      await startServer(data: data);
+      final partial = await File(p.join(tempDir.path, 'f.bin.partial'))
+          .writeAsBytes([9, 8, 7]);
+      final engine = openEngine(maxConnections: 1);
+      addTearDown(engine.dispose);
+      final info = await engine.createDownload(CreateDownloadRequest(
+        url: 'http://127.0.0.1:${server.port}/f.bin',
+        destination: p.join(tempDir.path, 'f.bin'),
+        conflictPolicy: FileConflictPolicy.overwrite,
+      ));
+      final settled = await waitForInfo(engine, info.id,
+          (d) => d.status == DownloadStatus.completed ||
+              d.status == DownloadStatus.failed);
+      expect(settled.status, DownloadStatus.completed);
+      expect(await partial.readAsBytes(), [9, 8, 7]);
+      expect(await File(p.join(tempDir.path, 'f.bin')).readAsBytes(), data);
+    });
+
     test('probeUrl returns the file name and size', () async {
       final data = bytesOf(4096);
       await startServer(data: data);
@@ -468,6 +876,23 @@ void main() {
       );
       expect(probe.fileName, 'f.bin');
       expect(probe.totalBytes, 4096);
+    });
+
+    test('create and probe reject HTTP URLs without a host', () async {
+      final engine = openEngine(maxConcurrent: 0);
+      addTearDown(engine.dispose);
+      final invalidUrl = throwsA(
+        isA<DownloadError>().having((e) => e.code, 'code', 'invalid-url'),
+      );
+      await expectLater(engine.probeUrl('https:///file'), invalidUrl);
+      await expectLater(
+        engine.createDownload(CreateDownloadRequest(
+          url: 'https:///file',
+          destination: p.join(tempDir.path, 'f.bin'),
+        )),
+        invalidUrl,
+      );
+      expect(await engine.listDownloads(), isEmpty);
     });
 
     test('probeUrl rejects a non-http URL', () async {
@@ -950,7 +1375,9 @@ void main() {
         info.id,
         (d) => d.status == DownloadStatus.paused,
       );
-      final partial = File(p.join(tempDir.path, 'f.bin.partial'));
+      final store = DownloadStore.open(p.join(tempDir.path, 'pdm.db'));
+      final partial = File(store.getDownload(info.id)!.partialPath);
+      store.close();
       expect(await partial.exists(), isTrue);
       await engine.deleteDownload(info.id);
       expect(await engine.listDownloads(), isEmpty);
@@ -1029,6 +1456,34 @@ void main() {
       expect(await File(p.join(tempDir.path, 'f.bin')).exists(), isFalse);
     });
 
+    for (final deleteRecord in [false, true]) {
+      test('deleting ${deleteRecord ? 'a record and its files' : 'files'} '
+          'preserves an unrelated destination', () async {
+        await startServer(data: bytesOf(2048));
+        final engine = openEngine(maxConnections: 1);
+        addTearDown(engine.dispose);
+        final destination = File(p.join(tempDir.path, 'f.bin'));
+        // A paused download reserves the name but does not own a file there.
+        final info = await engine.createDownload(
+          CreateDownloadRequest(
+            url: 'http://127.0.0.1:${server.port}/f.bin',
+            destination: destination.path,
+            paused: true,
+          ),
+        );
+        await destination.writeAsBytes([99]);
+
+        if (deleteRecord) {
+          await engine.deleteDownload(info.id, deleteFile: true);
+        } else {
+          await engine.deleteFile(info.id);
+        }
+
+        expect(await destination.readAsBytes(), [99]);
+        expect(await engine.listDownloads(), hasLength(deleteRecord ? 0 : 1));
+      });
+    }
+
     test('deleteFile with no file on disk is not an error', () async {
       final data = bytesOf(2048);
       await startServer(data: data);
@@ -1102,6 +1557,36 @@ void main() {
       );
       expect(await File(p.join(tempDir.path, 'f.bin')).exists(), isTrue);
     });
+
+    for (final rename in [true, false]) {
+      test('${rename ? 'renameFile' : 'moveFile'} preserves a dangling link',
+          () async {
+        final source = File(p.join(tempDir.path, 'f.bin'))
+          ..writeAsStringSync('original');
+        final other = Directory(p.join(tempDir.path, 'other'))..createSync();
+        final target = rename
+            ? p.join(tempDir.path, 'g.bin')
+            : p.join(other.path, 'f.bin');
+        final missing = p.join(tempDir.path, 'missing');
+        final link = Link(target)..createSync(missing);
+        final engine = openEngine(maxConcurrent: 0);
+        addTearDown(engine.dispose);
+        final info = await engine.createDownload(CreateDownloadRequest(
+          url: 'https://example.invalid/f.bin',
+          destination: source.path,
+          conflictPolicy: FileConflictPolicy.overwrite,
+          paused: true,
+        ));
+        await expectLater(
+          rename ? engine.renameFile(info.id, 'g.bin')
+              : engine.moveFile(info.id, other.path),
+          throwsA(isA<DownloadError>().having((e) => e.code, 'code', 'file-exists')),
+        );
+        expect(link.targetSync(), missing);
+        expect(source.readAsStringSync(), 'original');
+        expect((await engine.listDownloads()).single.filePath, source.path);
+      }, skip: Platform.isWindows ? 'Creating symlinks may require privileges' : false);
+    }
 
     test('renameFile to a name claimed by another download throws file-exists', () async {
       final data = bytesOf(2048);
@@ -1346,7 +1831,7 @@ void main() {
       await engine.changeUrl('nope', 'http://127.0.0.1:9/g.bin');
     });
 
-    test('checkForUpdate reports up to date when the size matches',
+    test('checkForUpdate is inconclusive when only the size matches',
         () async {
       final data = bytesOf(2048);
       await startServer(data: data);
@@ -1363,10 +1848,32 @@ void main() {
         info.id,
         (d) => d.status == DownloadStatus.completed,
       );
+      server.data = bytesOf(2048, 1);
       final result = await engine.checkForUpdate(info.id);
       expect(result.hasUpdate, isFalse);
-      expect(result.inconclusive, isFalse);
+      expect(result.inconclusive, isTrue);
       expect(result.newTotalBytes, 2048);
+    });
+
+    test('checkForUpdate compares strong validators even at the same size', () async {
+      await startServer(data: bytesOf(2048), eTag: '"v1"');
+      final engine = openEngine(maxConnections: 1);
+      addTearDown(engine.dispose);
+      final info = await engine.createDownload(CreateDownloadRequest(
+        url: 'http://127.0.0.1:${server.port}/f.bin',
+        destination: p.join(tempDir.path, 'f.bin'),
+      ));
+      await waitForInfo(engine, info.id, (d) => d.status == DownloadStatus.completed);
+      final unchanged = await engine.checkForUpdate(info.id);
+      expect(unchanged.hasUpdate, isFalse);
+      expect(unchanged.inconclusive, isFalse);
+      server.data = bytesOf(2048, 1);
+      server.eTag = '"v2"';
+      final changed = await engine.checkForUpdate(info.id);
+      expect(changed.hasUpdate, isTrue);
+      expect(changed.inconclusive, isFalse);
+      server.eTag = 'W/"v1"';
+      expect((await engine.checkForUpdate(info.id)).inconclusive, isTrue);
     });
 
     test('checkForUpdate reports an update when the size changed',
@@ -1727,6 +2234,39 @@ void main() {
         isEmpty,
         reason: 'the UI was told the row failed before the mirror ran',
       );
+    });
+
+    test('overlong retry-after is terminal even with a mirror', () async {
+      final primary = _TestServer(data: bytesOf(2048), bodyRetryAfter: '86400');
+      final mirror = _TestServer(data: bytesOf(2048));
+      await primary.start();
+      addTearDown(primary.close);
+      await mirror.start();
+      addTearDown(mirror.close);
+      final engine = openEngine(maxConnections: 1);
+      addTearDown(engine.dispose);
+      final info = await engine.createDownload(CreateDownloadRequest(
+        url: 'http://127.0.0.1:${primary.port}/f.bin',
+        destination: p.join(tempDir.path, 'f.bin'),
+        paused: true,
+      ));
+      await engine.addMirror(info.id, 'http://127.0.0.1:${mirror.port}/f.bin');
+      final seen = <DownloadFailed>[];
+      final sub = engine.events.listen((event) {
+        if (event is DownloadFailed && event.downloadId == info.id) {
+          seen.add(event);
+        }
+      });
+      addTearDown(sub.cancel);
+      await engine.resumeDownload(info.id);
+      final failed = await waitForInfo(engine, info.id,
+          (d) => d.status == DownloadStatus.failed,
+          timeout: const Duration(seconds: 3));
+      expect(primary.bodyRequests, 1);
+      expect(mirror.requests, 0);
+      expect(seen.single.code, 'retry-after-too-long');
+      expect(failed.errorMessage, seen.single.message);
+      expect(failed.errorMessage, contains('86400'));
     });
 
     test('a failed download falls over to its mirror', () async {
@@ -2136,7 +2676,7 @@ void main() {
     group('getSegments', () {
       test('reports live segments for a running download', () async {
         final data = bytesOf(256 * 1024);
-        await startServer(data: data, chunkSize: 1024);
+        await startServer(data: data, chunkSize: 1024, eTag: '"v1"');
         final engine = openEngine(maxConnections: 2);
         addTearDown(engine.dispose);
         final info = await engine.createDownload(
@@ -2165,7 +2705,7 @@ void main() {
       test('reports checkpointed segments for a paused download after '
           'a restart', () async {
         final data = bytesOf(256 * 1024);
-        await startServer(data: data, chunkSize: 1024);
+        await startServer(data: data, chunkSize: 1024, eTag: '"v1"');
         final first = openEngine(maxConnections: 1);
         final created = await first.createDownload(
           CreateDownloadRequest(
@@ -2823,11 +3363,7 @@ exit 1
         1,
         reason: 'the second retry started a second yt-dlp for one id',
       );
-      expect(
-        downloader.deleteOutputCalls,
-        1,
-        reason: 'the losing retry deleted the output the first run writes',
-      );
+      expect(Directory(p.dirname(downloader.outputTemplateUsed!)).existsSync(), isTrue);
       await engine.cancelDownload(info.id);
     });
 
@@ -2904,12 +3440,9 @@ exit 1
         info.id,
         (d) => d.status == DownloadStatus.downloading,
       );
-      expect(
-        downloader.deleteOutputCalls,
-        0,
-        reason: 'the retry deleted the output the resume had just started on',
-      );
-      expect(partial.existsSync(), isTrue);
+      final work = Directory(p.dirname(downloader.outputTemplateUsed!));
+      expect(work.existsSync(), isTrue);
+      expect(partial.readAsStringSync(), 'half');
       expect(File(runsLog).readAsLinesSync().length, 1);
       await engine.cancelDownload(info.id);
     });
@@ -2946,11 +3479,7 @@ exit 1
         info.id,
         (d) => d.status == DownloadStatus.downloading,
       );
-      expect(
-        downloader.deleteOutputCalls,
-        0,
-        reason: 'the retry deleted the output of the run the resume started',
-      );
+      expect(Directory(p.dirname(downloader.outputTemplateUsed!)).existsSync(), isTrue);
       expect(engine.ytDlpSubscriptionCount, 1);
       expect(File(runsLog).readAsLinesSync().length, 1);
       final listed = (await engine.listDownloads())
@@ -3523,12 +4052,8 @@ exit 1
       await resume;
     });
 
-    test('a delete still resolving when the engine is disposed does not throw',
+    test('deleting a stopped media record does not resolve external tools',
         () async {
-      // The same window as the pause and resume cases, but the row is
-      // already gone from the store before the await: the delete
-      // finishes by writing the store again, which throws once
-      // dispose() has closed it.
       final store = DownloadStore.open(p.join(tempDir.path, 'pdm.db'));
       store.upsertDownload(
         DownloadRecord(
@@ -3540,26 +4065,17 @@ exit 1
         ),
       );
       store.close();
-      final fake = await makeFakeYtDlp(slowScript);
-      final resolveEntered = Completer<void>();
-      final releaseResolve = Completer<void>();
+      var resolutions = 0;
       final engine = openEngine(
         resolveExternalTools: () async {
-          if (!resolveEntered.isCompleted) {
-            resolveEntered.complete();
-          }
-          await releaseResolve.future;
-          return ExternalTools(
-            ffmpegPath: p.join(tempDir.path, 'ffmpeg'),
-            ytDlpPath: fake,
-          );
+          resolutions++;
+          throw StateError('No tools should be needed to delete a stopped row');
         },
       );
-      final delete = engine.deleteDownload('yt-1');
-      await resolveEntered.future;
-      await engine.dispose();
-      releaseResolve.complete();
-      await delete;
+      addTearDown(engine.dispose);
+      await engine.deleteDownload('yt-1');
+      expect(resolutions, 0);
+      expect(await engine.listDownloads(), isEmpty);
     });
 
     test('dispose survives a terminal event landing while it drains',
@@ -3622,8 +4138,8 @@ exit 1
         ),
       );
       await waitFor(() => downloader.controllers.containsKey(created.id));
-      final finished = File(p.join(tempDir.path, 'live.mp4'))
-        ..writeAsBytesSync([1, 2, 3]);
+      final finished = File(downloader.outputTemplates[created.id]!
+          .replaceFirst('%(ext)s', 'mp4'))..writeAsBytesSync([1, 2, 3]);
       downloader.controllers[created.id]!.add(
         DownloadEvent.completed(
           downloadId: created.id,
@@ -3932,6 +4448,180 @@ exit 1
       expect(engine.ytDlpSubscriptionCount, 0);
     });
 
+    test('media publication preserves an existing file at the real output path',
+        () async {
+      final fake = await makeFakeYtDlp(successScript);
+      final engine = openEngine(
+        ytDlpDownloader: YtDlpDownloader(
+          ytDlpPath: fake,
+          ffmpegDir: tempDir.path,
+        ),
+      );
+      addTearDown(engine.dispose);
+      final existing = await File(p.join(tempDir.path, 'live.mp4'))
+          .writeAsString('original video');
+      final info = await engine.createDownload(
+        CreateDownloadRequest(
+          url: 'https://example.com/live.m3u8',
+          destination: p.join(tempDir.path, 'live.m3u8'),
+        ),
+      );
+      final settled = await waitForInfo(
+        engine,
+        info.id,
+        (d) => d.status == DownloadStatus.completed ||
+            d.status == DownloadStatus.failed,
+      );
+      expect(settled.status, DownloadStatus.failed);
+      expect(settled.errorCode, 'file-exists');
+      await engine.deleteDownload(info.id, deleteFile: true);
+      expect(await existing.readAsString(), 'original video');
+    });
+
+    test('media rename retries when cleanup of the prior witness is blocked', () async {
+      final downloader = _ScriptedDownloader(ytDlpPath: 'unused', ffmpegDir: tempDir.path);
+      final engine = openEngine(ytDlpDownloader: downloader);
+      addTearDown(engine.dispose);
+      final competingFile = File(p.join(tempDir.path, 'live.mp4'));
+      final race = _PublicationRace(tempDir.path, competingFile);
+      // Stream callbacks run in the subscription zone. Arm the override
+      // only once the staging directory has been created.
+      final info = await IOOverrides.runWithIOOverrides(() =>
+          engine.createDownload(CreateDownloadRequest(
+            url: 'https://example.invalid/live.m3u8',
+            destination: p.join(tempDir.path, 'live.m3u8'),
+            conflictPolicy: FileConflictPolicy.rename,
+          )), race);
+      final controller = downloader.controllers[info.id]!;
+      addTearDown(controller.close);
+      final source = File(downloader.outputTemplates[info.id]!.replaceFirst('%(ext)s', 'mp4'))
+        ..writeAsStringSync('downloaded video');
+      race.armed = true;
+      controller.add(DownloadEvent.completed(downloadId: info.id, filePath: source.path));
+      final settled = await waitForInfo(engine, info.id, (d) =>
+          d.status == DownloadStatus.completed || d.status == DownloadStatus.failed,
+          timeout: const Duration(seconds: 2));
+      expect(settled.status, DownloadStatus.completed, reason: settled.errorMessage);
+      expect(settled.fileName, 'live (1).mp4');
+      expect(competingFile.readAsStringSync(), 'competing file');
+      expect(File(p.join(tempDir.path, settled.fileName)).readAsStringSync(), 'downloaded video');
+      final blocker = race.blocker!;
+      expect(blocker.readAsStringSync(), 'keep');
+      await engine.dispose();
+      blocker.deleteSync();
+      final reopened = openEngine(maxConcurrent: 0);
+      addTearDown(reopened.dispose);
+      expect(blocker.parent.existsSync(), isFalse);
+    });
+
+    for (final deleteFile in [false, true]) {
+      test('media delete after a stop timeout settles only on exit (deleteFile: $deleteFile)', () async {
+        final process = _SlowStopProcess();
+        final output = Completer<File>();
+        final downloader = YtDlpDownloader(ytDlpPath: 'unused', ffmpegDir: tempDir.path,
+          processStarter: (_, args) async {
+            final template = args[args.indexOf('-o') + 1];
+            output.complete(File(template.replaceFirst('%(ext)s', 'mp4')));
+            return process;
+          });
+        final engine = openEngine(ytDlpDownloader: downloader);
+        addTearDown(engine.dispose);
+        addTearDown(() { if (!process.exit.isCompleted) process.exit.complete(1); });
+        final info = await engine.createDownload(CreateDownloadRequest(
+          url: 'https://example.invalid/live.m3u8',
+          destination: p.join(tempDir.path, 'live.m3u8'),
+        ));
+        final source = (await output.future)..writeAsStringSync('finished just before exit');
+        final work = source.parent;
+        // The row was removed; report that success to the UI even if
+        // cleaning up the still-live process has to be deferred.
+        await engine.deleteDownload(info.id, deleteFile: deleteFile);
+        expect(source.existsSync(), isTrue, reason: 'the process has not exited');
+        expect(await engine.listDownloads(), isEmpty);
+        process.exit.complete(0);
+        await waitFor(() => engine.ytDlpSubscriptionCount == 0);
+        expect(work.existsSync(), isFalse);
+        final target = File(p.join(tempDir.path, 'live.mp4'));
+        expect(target.existsSync(), !deleteFile);
+        if (!deleteFile) expect(target.readAsStringSync(), 'finished just before exit');
+      });
+    }
+
+    test('shutdown leaves a pending media delete staged until its run closes', () async {
+      final process = _SlowStopProcess();
+      final output = Completer<File>();
+      final downloader = YtDlpDownloader(ytDlpPath: 'unused', ffmpegDir: tempDir.path,
+        processStarter: (_, args) async {
+          output.complete(File(args[args.indexOf('-o') + 1].replaceFirst('%(ext)s', 'mp4')));
+          return process;
+        });
+      final engine = openEngine(ytDlpDownloader: downloader);
+      addTearDown(engine.dispose);
+      addTearDown(() { if (!process.exit.isCompleted) process.exit.complete(1); });
+      final info = await engine.createDownload(CreateDownloadRequest(
+        url: 'https://example.invalid/live.m3u8',
+        destination: p.join(tempDir.path, 'live.m3u8'),
+      ));
+      final source = (await output.future)..writeAsStringSync('in progress');
+      final deletion = engine.deleteDownload(info.id, deleteFile: true);
+      await engine.dispose();
+      await deletion;
+      expect(source.existsSync(), isTrue);
+      process.exit.complete(1);
+      await waitFor(() => !source.parent.existsSync(), timeout: const Duration(seconds: 2));
+    });
+
+    test('media cancel removes owned work but leaves shared partials', () async {
+      final fake = await makeFakeYtDlp(slowScript);
+      final downloader = _LoggingStartDownloader(
+        ytDlpPath: fake,
+        ffmpegDir: tempDir.path,
+        logPath: p.join(tempDir.path, 'runs.log'),
+      );
+      final engine = openEngine(ytDlpDownloader: downloader);
+      addTearDown(engine.dispose);
+      final existing = await File(p.join(tempDir.path, 'live.mp4.part'))
+          .writeAsString('unowned partial');
+      final info = await engine.createDownload(
+        CreateDownloadRequest(
+          url: 'https://example.com/live.m3u8',
+          destination: p.join(tempDir.path, 'live.m3u8'),
+        ),
+      );
+      final work = Directory(p.dirname(downloader.outputTemplateUsed!));
+      final path = downloader.outputTemplateUsed!.replaceFirst('%(ext)s', 'mp4');
+      await waitFor(() => File('$path.part').existsSync());
+      await engine.cancelDownload(info.id);
+      expect(work.existsSync(), isFalse);
+      expect(await existing.readAsString(), 'unowned partial');
+    });
+
+    test('media retry preserves same-stem files and legacy partials', () async {
+      final fake = await makeFakeYtDlp(successScript);
+      final engine = openEngine(
+        ytDlpDownloader: YtDlpDownloader(
+          ytDlpPath: fake,
+          ffmpegDir: tempDir.path,
+        ),
+      );
+      addTearDown(engine.dispose);
+      final sibling = await File(p.join(tempDir.path, 'live.mkv'))
+          .writeAsString('original video');
+      final legacy = await File(p.join(tempDir.path, 'live.m3u8.partial'))
+          .writeAsString('unowned partial');
+      final info = await engine.createDownload(
+        CreateDownloadRequest(
+          url: 'https://example.com/live.m3u8',
+          destination: p.join(tempDir.path, 'live.m3u8'),
+          paused: true,
+        ),
+      );
+      await engine.retryDownload(info.id);
+      await waitForInfo(engine, info.id, (d) => d.status == DownloadStatus.completed);
+      expect(await sibling.readAsString(), 'original video');
+      expect(await legacy.readAsString(), 'unowned partial');
+    });
+
     test('deleteDownload with deleteFile removes the produced file',
         () async {
       final fake = await makeFakeYtDlp(successScript);
@@ -3954,9 +4644,12 @@ exit 1
         (d) => d.status == DownloadStatus.completed,
       );
       expect(File(p.join(tempDir.path, 'live.mp4')).existsSync(), isTrue);
+      final unrelated = await File(p.join(tempDir.path, 'live.mkv'))
+          .writeAsString('keep this video');
       await engine.deleteDownload(info.id, deleteFile: true);
       expect(await engine.listDownloads(), isEmpty);
       expect(File(p.join(tempDir.path, 'live.mp4')).existsSync(), isFalse);
+      expect(await unrelated.readAsString(), 'keep this video');
     });
 
     test('deleteFile removes the produced file and keeps the record',
@@ -3981,10 +4674,50 @@ exit 1
         (d) => d.status == DownloadStatus.completed,
       );
       expect(File(p.join(tempDir.path, 'live.mp4')).existsSync(), isTrue);
+      final unrelated = await File(p.join(tempDir.path, 'live.mkv'))
+          .writeAsString('keep this video');
       await engine.deleteFile(info.id);
       expect(await engine.listDownloads(), hasLength(1));
       expect(File(p.join(tempDir.path, 'live.mp4')).existsSync(), isFalse);
+      expect(await unrelated.readAsString(), 'keep this video');
     });
+
+    for (final retry in [false, true]) {
+    test('media rename policy survives ${retry ? 'retry' : 'restart'} and uses the actual extension',
+        () async {
+      final occupied = File(p.join(tempDir.path, 'live.mp4'))
+        ..writeAsStringSync('existing video');
+      final fake = await makeFakeYtDlp(successScript);
+      PdmEngine openMediaEngine() => openEngine(
+        ytDlpDownloader: YtDlpDownloader(
+          ytDlpPath: fake,
+          ffmpegDir: tempDir.path,
+        ),
+      );
+      final first = openMediaEngine();
+      addTearDown(first.dispose);
+      final info = await first.createDownload(CreateDownloadRequest(
+        url: 'https://example.com/live.m3u8',
+        destination: p.join(tempDir.path, 'live.m3u8'),
+        conflictPolicy: FileConflictPolicy.rename,
+        paused: true,
+      ));
+      await first.dispose();
+      final engine = openMediaEngine();
+      addTearDown(engine.dispose);
+      if (retry) {
+        await engine.retryDownload(info.id);
+      } else {
+        await engine.resumeDownload(info.id);
+      }
+      final settled = await waitForInfo(engine, info.id, (d) =>
+          d.status == DownloadStatus.completed || d.status == DownloadStatus.failed);
+      expect(settled.status, DownloadStatus.completed);
+      expect(settled.filePath, p.join(tempDir.path, 'live (1).mp4'));
+      expect(File(settled.filePath!).existsSync(), isTrue);
+      expect(occupied.readAsStringSync(), 'existing video');
+    });
+    }
 
     test('renameFile renames the produced file', () async {
       final fake = await makeFakeYtDlp(successScript);

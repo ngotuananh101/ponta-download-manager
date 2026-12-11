@@ -9,3 +9,6 @@ export 'src/models/probe_result.dart';
 export 'src/models/update_check_result.dart';
 export 'src/models/integrity_result.dart';
 export 'src/models/yt_dlp_probe_result.dart';
+export 'src/transport/download_transport.dart';
+export 'src/transport/range_validation.dart';
+export 'src/transport/resource_info.dart';

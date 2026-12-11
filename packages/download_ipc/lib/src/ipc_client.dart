@@ -128,8 +128,27 @@ class IpcClient {
     return completer.future;
   }
 
+  Future<String?> resolveDownloadHandoff(String id) async {
+    final result = await request('handoff.resolve', {'handoffId': id});
+    final downloadId = result['downloadId'];
+    if (downloadId is String && downloadId.isNotEmpty) return downloadId;
+    if (downloadId == null && result.containsKey('downloadId')) return null;
+    throw const DownloadError('handoff-unknown', 'Invalid handoff receipt');
+  }
+
+  Future<String> createDownloadOnce(String id, CreateDownloadRequest request) async {
+    final result = await this.request('handoff.create', {
+      ..._createParams(request), 'handoffId': id,
+    });
+    return result['downloadId'] as String;
+  }
+
   Future<DownloadInfo> createDownload(CreateDownloadRequest request) async {
-    final result = await this.request('download.create', {
+    final result = await this.request('download.create', _createParams(request));
+    return downloadInfoFromJson(result);
+  }
+
+  Map<String, Object?> _createParams(CreateDownloadRequest request) => {
       'url': request.url,
       'destination': request.destination,
       if (request.maxConnections != null)
@@ -140,9 +159,7 @@ class IpcClient {
       if (request.cookie != null) 'cookie': request.cookie,
       if (request.referrer != null) 'referrer': request.referrer,
       if (request.ytDlpFormat != null) 'ytDlpFormat': request.ytDlpFormat,
-    });
-    return downloadInfoFromJson(result);
-  }
+    };
 
   /// Probes a URL with yt-dlp through the engine. A probe runs yt-dlp
   /// and waits for its JSON, so it uses [probeTimeout] instead of the

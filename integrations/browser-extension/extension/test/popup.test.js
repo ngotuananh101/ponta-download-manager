@@ -79,14 +79,20 @@ const SONG = {
 };
 
 /// A fake chrome API. [media] is what media.list answers; the yt-dlp
-/// probe stays pending until [replyProbe] is called.
+/// probe stays pending until [replyProbe] is called. The download
+/// messages stay pending until [replyDownload] is called, like the
+/// background's native round-trip.
 function fakeChrome({media = [], tabUrl = TAB_URL} = {}) {
   const sent = [];
   const probeCallbacks = [];
+  const downloadCallbacks = [];
   return {
     sent,
     replyProbe: (reply) => {
       probeCallbacks.forEach((cb) => cb(reply));
+    },
+    replyDownload: (reply) => {
+      downloadCallbacks.forEach((cb) => cb(reply));
     },
     tabs: {
       query: (query, cb) => {
@@ -98,6 +104,11 @@ function fakeChrome({media = [], tabUrl = TAB_URL} = {}) {
         sent.push(message);
         if (message.type === 'ytdlp.probe') {
           probeCallbacks.push(cb);
+        } else if (
+          message.type === 'media.download' ||
+          message.type === 'ytdlp.download'
+        ) {
+          downloadCallbacks.push(cb);
         } else if (message.type === 'media.list') {
           cb({items: media});
         } else if (message.type === 'intercept.get') {
@@ -389,7 +400,9 @@ test("clicking a format's Download posts ytdlp.download with that formatId", () 
   assert.equal(button.textContent, 'Download');
   button.click();
   assert.equal(button.disabled, true);
-  assert.equal(button.textContent, 'Sent');
+  // PDM has not answered yet: the button says it is working, not that
+  // the download was sent.
+  assert.equal(button.textContent, 'Sending…');
   const download = chromeApi.sent.find((m) => m.type === 'ytdlp.download');
   assert.deepEqual(download, {
     type: 'ytdlp.download',
@@ -398,6 +411,43 @@ test("clicking a format's Download posts ytdlp.download with that formatId", () 
     fileName: 'My Video Part 12.mp4',
     referrer: TAB_URL,
   });
+  chromeApi.replyDownload({ok: true});
+  assert.equal(button.textContent, 'Sent');
+});
+
+test("a rejected format download reports the failure on its button", () => {
+  const {doc, chromeApi} = openPopup();
+  chromeApi.replyProbe({ok: true, probe: supportedProbe});
+  const button = doc.byId.list.children[0].children[2];
+  button.click();
+  chromeApi.replyDownload({ok: false, message: 'Engine is not running'});
+  assert.equal(button.textContent, 'Failed');
+  assert.equal(button.title, 'Engine is not running');
+  // The failure leaves the button live so the user can retry.
+  assert.equal(button.disabled, false);
+});
+
+test('a media Download button marks Sent only after PDM accepts', () => {
+  const {doc, chromeApi} = openPopup({media: [CLIP]});
+  const button = doc.byId.list.children[0].children[2];
+  assert.equal(button.textContent, 'Download');
+  button.click();
+  assert.equal(button.disabled, true);
+  assert.equal(button.textContent, 'Sending…');
+  const download = chromeApi.sent.find((m) => m.type === 'media.download');
+  assert.equal(download.url, CLIP.url);
+  chromeApi.replyDownload({ok: true});
+  assert.equal(button.textContent, 'Sent');
+});
+
+test('a rejected media download reports the failure on its button', () => {
+  const {doc, chromeApi} = openPopup({media: [CLIP]});
+  const button = doc.byId.list.children[0].children[2];
+  button.click();
+  chromeApi.replyDownload({ok: false, message: 'Connection to PDM closed'});
+  assert.equal(button.textContent, 'Failed');
+  assert.equal(button.title, 'Connection to PDM closed');
+  assert.equal(button.disabled, false);
 });
 
 test('media rows carry the media type badge', () => {

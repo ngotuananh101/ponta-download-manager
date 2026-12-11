@@ -1,8 +1,6 @@
 import 'package:download_api/download_api.dart';
-import 'package:file_picker/file_picker.dart';
 import 'package:material_ui/material_ui.dart';
 
-import '../data/services/disk_space_service.dart';
 import '../../../shared/theme/app_tokens.dart';
 import '../../../shared/widgets/pdm_dialog.dart';
 import 'download_table.dart';
@@ -27,15 +25,14 @@ class NewDownloadDecision {
 /// Shows the New download dialog for a probed URL: the save location
 /// and file name, the Scheduler box, and the probed size next to the
 /// free disk space. Returns null when the user cancels or closes it.
-/// [pickDirectory] and [freeSpace] are seams for tests; they default
-/// to the system folder picker and the real disk-space lookup.
+/// [pickDirectory] and [freeSpace] are supplied by the caller.
 Future<NewDownloadDecision?> showNewDownloadDialog({
   required BuildContext context,
   required ProbeResult probe,
   required String defaultDirectory,
   List<String> recentDirectories = const [],
-  Future<String?> Function()? pickDirectory,
-  Future<int?> Function(String path)? freeSpace,
+  required Future<String?> Function() pickDirectory,
+  required Future<int?> Function(String path) freeSpace,
 }) {
   return showDialog<NewDownloadDecision>(
     context: context,
@@ -43,8 +40,8 @@ Future<NewDownloadDecision?> showNewDownloadDialog({
       probe: probe,
       defaultDirectory: defaultDirectory,
       recentDirectories: recentDirectories,
-      pickDirectory: pickDirectory ?? () => FilePicker.getDirectoryPath(),
-      freeSpace: freeSpace ?? const DiskSpaceService().freeBytes,
+      pickDirectory: pickDirectory,
+      freeSpace: freeSpace,
     ),
   );
 }

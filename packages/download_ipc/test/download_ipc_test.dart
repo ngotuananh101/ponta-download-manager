@@ -176,6 +176,26 @@ void main() {
     });
   });
 
+  test('handoff resolution requires an explicit receipt result', () async {
+    final (server, channel) = createChannelPair();
+    addTearDown(server.close);
+    addTearDown(channel.close);
+    final sub = server.messages.listen((message) async {
+      if (message['type'] == 'hello') {
+        await server.send({'type': 'hello-ok', 'v': ipcProtocolVersion});
+      } else {
+        await server.send({'type': 'response', 'v': ipcProtocolVersion,
+          'id': message['id'], 'result': <String, Object?>{}});
+      }
+    });
+    addTearDown(sub.cancel);
+    final client = await IpcClient.connect(channelFactory: () async => channel,
+        token: 'test-token');
+    addTearDown(client.close);
+    await expectLater(client.resolveDownloadHandoff('r1'),
+        throwsA(isA<DownloadError>()));
+  });
+
   group('IpcServer + IpcClient over an in-memory channel', () {
     late FakeEngine engine;
     late StreamController<IpcChannel> connections;

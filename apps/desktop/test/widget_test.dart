@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:ui' as ui;
@@ -10,21 +11,26 @@ import 'package:fpdart/fpdart.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:mocktail/mocktail.dart';
 import 'package:path/path.dart' as p;
+import 'package:pdm/features/settings/providers/settings_dependencies.dart';
 import 'package:pdm/app/app.dart';
+import 'package:pdm/app/providers/feature_bindings.dart';
 import 'package:pdm/app/snail_icon.dart';
 import 'package:pdm/core/error/failures.dart';
-import 'package:pdm/core/services/window_service.dart';
-import 'package:pdm/features/downloads/data/services/file_conflict_settings.dart';
+import 'package:pdm/features/settings/data/json_settings_repository.dart';
 import 'package:pdm/features/downloads/data/services/file_opener.dart';
 import 'package:pdm/features/downloads/domain/entities/download.dart';
+import 'package:pdm/features/downloads/domain/repositories/download_repository.dart';
 import 'package:pdm/features/downloads/presentation/download_details_panel.dart';
 import 'package:pdm/features/downloads/presentation/downloads_filtering.dart';
+import 'package:pdm/features/downloads/presentation/providers/download_state.dart';
+import 'package:pdm/core/providers/file_dialog_providers.dart';
 import 'package:pdm/features/downloads/providers/download_providers.dart';
-import 'package:pdm/features/settings/external_tools_providers.dart';
-import 'package:pdm/features/settings/browser_integration.dart';
+import 'package:pdm/features/settings/presentation/providers/external_tools_controller.dart';
+import 'package:pdm/features/settings/domain/browser_integration_snapshot.dart';
+import 'package:pdm/features/settings/presentation/providers/browser_integration_status.dart';
 import 'package:pdm/shared/widgets/pdm_dialog.dart';
 
-class MockDownloadsActions extends Mock implements DownloadsActions {}
+class MockDownloadRepository extends Mock implements DownloadRepository {}
 
 const _download = Download(
   id: 'dl-1',
@@ -47,30 +53,29 @@ const _queuedDownload = Download(
 
 Widget app({
   List<Download> downloads = const [_download],
-  MockDownloadsActions? actions,
+  MockDownloadRepository? actions,
   String? settingsPath,
   FileOpener? fileOpener,
   Future<String?> Function()? directoryPicker,
   SaveTextFile? saveFile,
   Future<String?> Function()? pickFile,
+  Future<String> Function(String)? readText,
   Future<void> Function()? quitApp,
   BrowserIntegrationSnapshot? browserIntegration,
 }) {
   return ProviderScope(
     overrides: [
+      ...featureBindings(downloadRepository: actions, quitApp: quitApp),
       externalToolsStartupCheckProvider.overrideWith((ref) async {}),
       downloadsProvider.overrideWith((ref) => Stream.value(downloads)),
-      if (actions != null) downloadsActionsProvider.overrideWithValue(actions),
       if (settingsPath != null)
-        fileConflictSettingsProvider.overrideWithValue(
-          FileConflictSettings(filePath: settingsPath),
-        ),
-      if (fileOpener != null) fileOpenerProvider.overrideWithValue(fileOpener),
+        settingsFilePathProvider.overrideWithValue(settingsPath),
+      if (fileOpener != null) fileOpenerProvider.overrideWithValue((openFile: fileOpener.openFile, showInFolder: fileOpener.showInFolder)),
       if (directoryPicker != null)
         directoryPickerProvider.overrideWithValue(directoryPicker),
       if (saveFile != null) saveFileProvider.overrideWithValue(saveFile),
       if (pickFile != null) pickFileProvider.overrideWithValue(pickFile),
-      if (quitApp != null) quitAppProvider.overrideWithValue(quitApp),
+      if (readText != null) readDownloadTextProvider.overrideWithValue(readText),
       if (browserIntegration != null)
         browserIntegrationStatusProvider.overrideWith(
           (ref) async => browserIntegration,
@@ -89,12 +94,13 @@ Widget app({
 Future<void> pumpApp(
   WidgetTester tester, {
   List<Download> downloads = const [_download],
-  MockDownloadsActions? actions,
+  MockDownloadRepository? actions,
   String? settingsPath,
   FileOpener? fileOpener,
   Future<String?> Function()? directoryPicker,
   SaveTextFile? saveFile,
   Future<String?> Function()? pickFile,
+  Future<String> Function(String)? readText,
   Future<void> Function()? quitApp,
   BrowserIntegrationSnapshot? browserIntegration,
   Size size = const Size(950, 650),
@@ -112,6 +118,7 @@ Future<void> pumpApp(
       directoryPicker: directoryPicker,
       saveFile: saveFile,
       pickFile: pickFile,
+      readText: readText,
       quitApp: quitApp,
       browserIntegration: browserIntegration,
     ),
@@ -200,7 +207,7 @@ List<String> captureClipboardSet(WidgetTester tester) {
 }
 
 /// Stubs a successful probe for the 100MB test URL.
-void stubProbe(MockDownloadsActions actions) {
+void stubProbe(MockDownloadRepository actions) {
   when(() => actions.probeUrl(any())).thenAnswer(
     (_) async => const Right(
       ProbeResult(
@@ -347,7 +354,7 @@ void main() {
   });
 
   testWidgets('the row menu pauses a download', (tester) async {
-    final actions = MockDownloadsActions();
+    final actions = MockDownloadRepository();
     when(
       () => actions.pauseDownload(any()),
     ).thenAnswer((_) async => const Right(unit));
@@ -357,6 +364,21 @@ void main() {
     await tester.tap(find.text('Pause'));
     await tester.pumpAndSettle();
     verify(() => actions.pauseDownload('dl-1')).called(1);
+  });
+
+  testWidgets('a pending pause does not change the row without an engine event', (tester) async {
+    final pause = Completer<Either<Failure, Unit>>();
+    final actions = MockDownloadRepository();
+    when(() => actions.pauseDownload('dl-1')).thenAnswer((_) => pause.future);
+    await pumpApp(tester, actions: actions);
+    await tester.tap(find.byIcon(Icons.more_vert));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Pause'));
+    await tester.pumpAndSettle();
+    expect(find.text('250 B/s'), findsNWidgets(2));
+    pause.complete(const Right(unit));
+    await tester.pumpAndSettle();
+    expect(find.text('250 B/s'), findsNWidgets(2));
   });
 
   testWidgets('toolbar and status bar show the FDM layout', (tester) async {
@@ -378,7 +400,7 @@ void main() {
 
   testWidgets('the status bar toggle switches snail mode on and off',
       (tester) async {
-    final actions = MockDownloadsActions();
+    final actions = MockDownloadRepository();
     when(
       () => actions.setGlobalBandwidthLimit(any()),
     ).thenAnswer((_) async => const Right(unit));
@@ -479,7 +501,7 @@ void main() {
   testWidgets('a failed probe shows the error in xs text',
       (tester) async {
     mockClipboard(tester, null);
-    final actions = MockDownloadsActions();
+    final actions = MockDownloadRepository();
     when(() => actions.probeUrl(any())).thenAnswer(
       (_) async => const Left(
         ValidationFailure('URL must start with http:// or https://'),
@@ -557,7 +579,7 @@ void main() {
   testWidgets('the add flow probes the URL then confirms the new download',
       (tester) async {
     mockClipboard(tester, null);
-    final actions = MockDownloadsActions();
+    final actions = MockDownloadRepository();
     stubProbe(actions);
     when(
       () => actions.addDownload(
@@ -593,7 +615,7 @@ void main() {
 
   testWidgets('Download later adds the download paused', (tester) async {
     mockClipboard(tester, null);
-    final actions = MockDownloadsActions();
+    final actions = MockDownloadRepository();
     stubProbe(actions);
     when(
       () => actions.addDownload(
@@ -654,7 +676,7 @@ void main() {
 
   testWidgets('the add dialog closes with the X button', (tester) async {
     mockClipboard(tester, null);
-    final actions = MockDownloadsActions();
+    final actions = MockDownloadRepository();
     await pumpApp(tester, actions: actions);
     await tester.tap(find.text('Add download'));
     await tester.pumpAndSettle();
@@ -826,7 +848,7 @@ void main() {
 
   testWidgets('Set priority submenu sets the chosen priority',
       (tester) async {
-    final actions = MockDownloadsActions();
+    final actions = MockDownloadRepository();
     when(
       () => actions.setPriority(any(), any()),
     ).thenAnswer((_) async => const Right(unit));
@@ -851,7 +873,7 @@ void main() {
 
   testWidgets('Set priority submenu marks the current priority',
       (tester) async {
-    final actions = MockDownloadsActions();
+    final actions = MockDownloadRepository();
     when(
       () => actions.setPriority(any(), any()),
     ).thenAnswer((_) async => const Right(unit));
@@ -947,7 +969,7 @@ void main() {
 
   testWidgets('Add tag submenu lists known tags with checks',
       (tester) async {
-    final actions = MockDownloadsActions();
+    final actions = MockDownloadRepository();
     when(
       () => actions.addTag(any(), any()),
     ).thenAnswer((_) async => const Right(unit));
@@ -1020,7 +1042,7 @@ void main() {
   });
 
   testWidgets('Add tag submenu toggles a tag off', (tester) async {
-    final actions = MockDownloadsActions();
+    final actions = MockDownloadRepository();
     when(
       () => actions.addTag(any(), any()),
     ).thenAnswer((_) async => const Right(unit));
@@ -1053,7 +1075,7 @@ void main() {
 
   testWidgets('New tag... opens a dialog and adds the tag',
       (tester) async {
-    final actions = MockDownloadsActions();
+    final actions = MockDownloadRepository();
     when(
       () => actions.addTag(any(), any()),
     ).thenAnswer((_) async => const Right(unit));
@@ -1074,7 +1096,7 @@ void main() {
 
   testWidgets('Delete file deletes only the file and keeps the row',
       (tester) async {
-    final actions = MockDownloadsActions();
+    final actions = MockDownloadRepository();
     when(
       () => actions.deleteFile(any()),
     ).thenAnswer((_) async => const Right(unit));
@@ -1104,7 +1126,7 @@ void main() {
 
   testWidgets('Rename file renames the completed download',
       (tester) async {
-    final actions = MockDownloadsActions();
+    final actions = MockDownloadRepository();
     when(
       () => actions.renameFile(any(), any()),
     ).thenAnswer((_) async => const Right(unit));
@@ -1139,7 +1161,7 @@ void main() {
   });
 
   testWidgets('Move to moves the completed download', (tester) async {
-    final actions = MockDownloadsActions();
+    final actions = MockDownloadRepository();
     when(
       () => actions.moveFile(any(), any()),
     ).thenAnswer((_) async => const Right(unit));
@@ -1163,7 +1185,7 @@ void main() {
 
   testWidgets('Move to does nothing when the picker is cancelled',
       (tester) async {
-    final actions = MockDownloadsActions();
+    final actions = MockDownloadRepository();
     when(
       () => actions.moveFile(any(), any()),
     ).thenAnswer((_) async => const Right(unit));
@@ -1193,7 +1215,7 @@ void main() {
 
   testWidgets('Change URL changes the failed download link',
       (tester) async {
-    final actions = MockDownloadsActions();
+    final actions = MockDownloadRepository();
     when(
       () => actions.changeUrl(any(), any()),
     ).thenAnswer((_) async => const Right(unit));
@@ -1234,8 +1256,8 @@ void main() {
     expect(find.text('Change URL'), findsNothing);
   });
 
-  testWidgets('Check for update reports up to date', (tester) async {
-    final actions = MockDownloadsActions();
+  testWidgets('Check for update reports an unchanged remote file', (tester) async {
+    final actions = MockDownloadRepository();
     when(
       () => actions.checkForUpdate(any()),
     ).thenAnswer(
@@ -1260,13 +1282,13 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('Check for update'));
     await tester.pumpAndSettle();
-    expect(find.text('You have the latest version'), findsOneWidget);
+    expect(find.text('The remote file has not changed'), findsOneWidget);
     verify(() => actions.checkForUpdate('dl-1')).called(1);
   });
 
   testWidgets('Check for update offers to download the newer version',
       (tester) async {
-    final actions = MockDownloadsActions();
+    final actions = MockDownloadRepository();
     when(
       () => actions.checkForUpdate(any()),
     ).thenAnswer(
@@ -1312,7 +1334,7 @@ void main() {
 
   testWidgets('Check for update reports when it cannot tell',
       (tester) async {
-    final actions = MockDownloadsActions();
+    final actions = MockDownloadRepository();
     when(
       () => actions.checkForUpdate(any()),
     ).thenAnswer(
@@ -1343,8 +1365,8 @@ void main() {
     );
   });
 
-  testWidgets('File integrity reports an intact file', (tester) async {
-    final actions = MockDownloadsActions();
+  testWidgets('File integrity reports only that the file size matches', (tester) async {
+    final actions = MockDownloadRepository();
     when(
       () => actions.verifyFile(any()),
     ).thenAnswer(
@@ -1363,7 +1385,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('File integrity'));
     await tester.pumpAndSettle();
-    expect(find.text('File is intact (2.0 KiB)'), findsOneWidget);
+    expect(find.text('File size matches (2.0 KiB); contents not verified'), findsOneWidget);
     verify(() => actions.verifyFile('dl-1')).called(1);
   });
 
@@ -1376,7 +1398,7 @@ void main() {
   });
 
   testWidgets('Add mirror asks for a URL and adds it', (tester) async {
-    final actions = MockDownloadsActions();
+    final actions = MockDownloadRepository();
     when(
       () => actions.addMirror(any(), any()),
     ).thenAnswer((_) async => const Right(unit));
@@ -1399,7 +1421,7 @@ void main() {
 
   testWidgets('Add mirror does nothing when the dialog is cancelled',
       (tester) async {
-    final actions = MockDownloadsActions();
+    final actions = MockDownloadRepository();
     await pumpApp(tester, actions: actions);
     await tester.tap(find.byTooltip('Actions'));
     await tester.pumpAndSettle();
@@ -1528,7 +1550,7 @@ void main() {
   });
 
   testWidgets('deleting a row calls deleteDownload', (tester) async {
-    final actions = MockDownloadsActions();
+    final actions = MockDownloadRepository();
     when(
       () => actions.deleteDownload(
         'dl-1',
@@ -1545,7 +1567,7 @@ void main() {
 
   testWidgets('deleting a completed row asks whether to delete the file',
       (tester) async {
-    final actions = MockDownloadsActions();
+    final actions = MockDownloadRepository();
     when(
       () => actions.deleteDownload(
         any(),
@@ -1586,7 +1608,7 @@ void main() {
 
   testWidgets('checking the delete-file box deletes the file too',
       (tester) async {
-    final actions = MockDownloadsActions();
+    final actions = MockDownloadRepository();
     when(
       () => actions.deleteDownload(
         any(),
@@ -1626,7 +1648,7 @@ void main() {
 
   testWidgets('cancelling the delete dialog deletes nothing',
       (tester) async {
-    final actions = MockDownloadsActions();
+    final actions = MockDownloadRepository();
     when(
       () => actions.deleteDownload(
         any(),
@@ -1673,7 +1695,7 @@ void main() {
 
   testWidgets('the delete action can remove the row without asking',
       (tester) async {
-    final actions = MockDownloadsActions();
+    final actions = MockDownloadRepository();
     when(
       () => actions.deleteDownload(
         any(),
@@ -1700,7 +1722,7 @@ void main() {
 
   testWidgets('the delete action can delete the file without asking',
       (tester) async {
-    final actions = MockDownloadsActions();
+    final actions = MockDownloadRepository();
     when(
       () => actions.deleteDownload(
         any(),
@@ -1727,7 +1749,7 @@ void main() {
 
   testWidgets('bulk delete asks once for the whole selection',
       (tester) async {
-    final actions = MockDownloadsActions();
+    final actions = MockDownloadRepository();
     when(
       () => actions.deleteDownload(
         any(),
@@ -1962,6 +1984,98 @@ void main() {
     expect(items.every((item) => item.height == 32), isTrue);
   });
 
+  testWidgets('a probe that throws resets the add dialog', (tester) async {
+    mockClipboard(tester, null);
+    final actions = MockDownloadRepository();
+    when(() => actions.probeUrl(any()))
+        .thenThrow(StateError('PdmEngine disposed'));
+    await pumpApp(tester, actions: actions);
+    await tester.tap(find.text('Add download'));
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.byType(TextField).last,
+      'http://127.0.0.1:9/f.bin',
+    );
+    await tester.pump();
+    await tester.tap(find.text('OK'));
+    await tester.pumpAndSettle();
+    // The spinner must stop even when the probe threw: otherwise the
+    // dialog is stuck in "Checking link…" with OK disabled.
+    expect(find.text('Checking link…'), findsNothing);
+    expect(find.textContaining('PdmEngine disposed'), findsOneWidget);
+    // OK is enabled again: a second tap probes again instead of the
+    // dialog sitting there with a dead button.
+    await tester.tap(find.text('OK'));
+    await tester.pumpAndSettle();
+    verify(() => actions.probeUrl(any())).called(2);
+    expect(find.textContaining('PdmEngine disposed'), findsOneWidget);
+    expect(find.text('New download'), findsNothing);
+    verifyNever(() => actions.addDownload(any()));
+  });
+
+  testWidgets('Pause all reports failed pauses', (tester) async {
+    final actions = MockDownloadRepository();
+    when(() => actions.pauseDownload(any()))
+        .thenAnswer((_) async => const Left(UnexpectedFailure('Pause failed')));
+    await pumpApp(tester, actions: actions);
+    await tester.tap(find.byTooltip('Menu'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Pause all'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Pause failed'), findsOneWidget);
+  });
+
+  testWidgets('Resume all reports failed resumes', (tester) async {
+    const paused = Download(
+      id: 'dl-1',
+      url: 'http://127.0.0.1:9/f.bin',
+      fileName: 'f.bin',
+      state: DownloadState.paused,
+      downloadedBytes: 500,
+      totalBytes: 1000,
+    );
+    final actions = MockDownloadRepository();
+    when(() => actions.resumeDownload(any())).thenAnswer(
+      (_) async => const Left(UnexpectedFailure('Resume failed')),
+    );
+    await pumpApp(tester, downloads: const [paused], actions: actions);
+    await tester.tap(find.byTooltip('Menu'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Resume all'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Resume failed'), findsOneWidget);
+  });
+
+  testWidgets('bulk Pause reports failures for the selection',
+      (tester) async {
+    final actions = MockDownloadRepository();
+    when(() => actions.pauseDownload(any()))
+        .thenAnswer((_) async => const Left(UnexpectedFailure('Pause failed')));
+    await pumpApp(tester, actions: actions);
+    await tester.tap(find.text('f.bin'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Pause'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Pause failed'), findsOneWidget);
+    // The failed rows stay selected so the user can retry.
+    expect(find.text('1 selected'), findsOneWidget);
+  });
+
+  testWidgets('bulk Cancel reports failures for the selection',
+      (tester) async {
+    final actions = MockDownloadRepository();
+    when(() => actions.cancelDownload(any())).thenAnswer(
+      (_) async => const Left(UnexpectedFailure('Cancel failed')),
+    );
+    await pumpApp(tester, actions: actions);
+    await tester.tap(find.text('f.bin'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Cancel failed'), findsOneWidget);
+    expect(find.text('1 selected'), findsOneWidget);
+  });
+
   testWidgets('the right-side menu uses xs text in compact rows', (
     tester,
   ) async {
@@ -2013,7 +2127,7 @@ void main() {
       'not a url\n'
       'https://example.com/b.bin\n',
     );
-    final actions = MockDownloadsActions();
+    final actions = MockDownloadRepository();
     when(
       () => actions.addDownload(
         any(),
@@ -2049,7 +2163,7 @@ void main() {
   testWidgets('Paste urls from clipboard with no URLs adds nothing',
       (tester) async {
     mockClipboard(tester, 'just some text\nno urls here');
-    final actions = MockDownloadsActions();
+    final actions = MockDownloadRepository();
     final tempDir = Directory.systemTemp.createTempSync();
     addTearDown(() => tempDir.deleteSync(recursive: true));
     await pumpApp(
@@ -2074,7 +2188,7 @@ void main() {
         'https://example.com/a.bin\n'
         'https://example.com/b.bin\n',
       );
-    final actions = MockDownloadsActions();
+    final actions = MockDownloadRepository();
     when(
       () => actions.addDownload(
         any(),
@@ -2086,6 +2200,7 @@ void main() {
       actions: actions,
       settingsPath: p.join(tempDir.path, 'settings.json'),
       pickFile: () async => urlsFile.path,
+      readText: (path) async => File(path).readAsStringSync(),
     );
     await tester.tap(find.byTooltip('Menu'));
     await tester.pumpAndSettle();
@@ -2108,7 +2223,7 @@ void main() {
 
   testWidgets('Paste urls from file with a cancelled picker does nothing',
       (tester) async {
-    final actions = MockDownloadsActions();
+    final actions = MockDownloadRepository();
     await pumpApp(
       tester,
       actions: actions,
@@ -2192,6 +2307,45 @@ void main() {
     expect(find.text('Export all downloads'), findsNothing);
   });
 
+  Future<void> selectImportDownloads(WidgetTester tester) async {
+    await tester.tap(find.byTooltip('Menu'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Export/Import'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Import downloads'));
+    await tester.pumpAndSettle();
+  }
+
+  testWidgets('cancelling the import picker does not read a file', (tester) async {
+    var reads = 0;
+    await pumpApp(tester, pickFile: () async => null, readText: (_) async {
+      reads++;
+      return '';
+    });
+    await selectImportDownloads(tester);
+    expect(reads, 0);
+  });
+
+  testWidgets('an unreadable import reports the existing file error', (tester) async {
+    await pumpApp(tester, pickFile: () async => '/unreadable',
+      readText: (_) async => throw const FileSystemException('permission denied'));
+    await selectImportDownloads(tester);
+    expect(find.textContaining('Could not read the file:'), findsOneWidget);
+  });
+
+  testWidgets('an import that finishes after unmount does not add downloads', (tester) async {
+    final read = Completer<String>();
+    final actions = MockDownloadRepository();
+    await pumpApp(tester, actions: actions, pickFile: () async => '/pending',
+      readText: (_) => read.future);
+    await selectImportDownloads(tester);
+    await tester.pumpWidget(const SizedBox.shrink());
+    read.complete('https://example.test/file');
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    verifyZeroInteractions(actions);
+  });
+
   testWidgets('Import downloads adds the URLs from the picked file',
       (tester) async {
     final tempDir = Directory.systemTemp.createTempSync();
@@ -2200,7 +2354,7 @@ void main() {
       ..writeAsStringSync(
         'https://example.com/a.bin\nhttps://example.com/b.bin\n',
       );
-    final actions = MockDownloadsActions();
+    final actions = MockDownloadRepository();
     when(
       () => actions.addDownload(
         any(),
@@ -2212,6 +2366,7 @@ void main() {
       actions: actions,
       settingsPath: p.join(tempDir.path, 'settings.json'),
       pickFile: () async => inFile.path,
+      readText: (path) async => File(path).readAsStringSync(),
     );
     await tester.tap(find.byTooltip('Menu'));
     await tester.pumpAndSettle();
@@ -2283,6 +2438,7 @@ void main() {
       tester,
       settingsPath: settingsPath,
       pickFile: () async => inFile.path,
+      readText: (path) async => File(path).readAsStringSync(),
     );
     await tester.tap(find.byTooltip('Menu'));
     await tester.pumpAndSettle();
@@ -2308,6 +2464,7 @@ void main() {
       tester,
       settingsPath: settingsPath,
       pickFile: () async => inFile.path,
+      readText: (path) async => File(path).readAsStringSync(),
     );
     await tester.tap(find.byTooltip('Menu'));
     await tester.pumpAndSettle();
@@ -2823,7 +2980,7 @@ void main() {
 
   testWidgets('the details panel PROGRESS tab shows the segment bitmap',
       (tester) async {
-    final actions = MockDownloadsActions();
+    final actions = MockDownloadRepository();
     when(() => actions.getSegments(any())).thenAnswer(
       (_) async => const Right([
         DownloadSegment(segmentId: 0, start: 0, end: 499, downloaded: 500),
@@ -2863,7 +3020,7 @@ void main() {
 
   testWidgets('the details panel CONNECTIONS tab shows a connections table',
       (tester) async {
-    final actions = MockDownloadsActions();
+    final actions = MockDownloadRepository();
     when(() => actions.getSegments(any())).thenAnswer(
       (_) async => const Right([
         DownloadSegment(segmentId: 0, start: 0, end: 499, downloaded: 500),
@@ -2921,7 +3078,7 @@ void main() {
   testWidgets(
       'the details panel CONNECTIONS tab shows no connections when empty',
       (tester) async {
-    final actions = MockDownloadsActions();
+    final actions = MockDownloadRepository();
     when(() => actions.getSegments(any())).thenAnswer(
       (_) async => const Right(<DownloadSegment>[]),
     );
@@ -2942,7 +3099,7 @@ void main() {
       'adding a download that already exists shows the conflict dialog',
       (tester) async {
     final fixture = conflictFixture();
-    final actions = MockDownloadsActions();
+    final actions = MockDownloadRepository();
     final queued = <Either<Failure, Download>>[
       Left(FileExistsFailure(p.join(fixture.dir.path, 'f.bin'))),
       Right(_download),
@@ -3010,7 +3167,7 @@ void main() {
   testWidgets('choosing Rename retries with rename and remembers it',
       (tester) async {
     final fixture = conflictFixture();
-    final actions = MockDownloadsActions();
+    final actions = MockDownloadRepository();
     final queued = <Either<Failure, Download>>[
       Left(FileExistsFailure(p.join(fixture.dir.path, 'f.bin'))),
       Right(_download),
@@ -3063,7 +3220,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(policies, [null, FileConflictPolicy.rename]);
     expect(
-      FileConflictSettings(filePath: fixture.settingsPath).load(),
+      JsonSettingsRepository(filePath: fixture.settingsPath).loadSettings().fileConflictPolicy,
       FileConflictPolicy.rename,
     );
     expect(find.text('File already exists'), findsNothing);
@@ -3071,7 +3228,7 @@ void main() {
 
   testWidgets('choosing Overwrite retries with overwrite', (tester) async {
     final fixture = conflictFixture();
-    final actions = MockDownloadsActions();
+    final actions = MockDownloadRepository();
     final queued = <Either<Failure, Download>>[
       Left(FileExistsFailure(p.join(fixture.dir.path, 'f.bin'))),
       Right(_download),
@@ -3121,7 +3278,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(policies, [null, FileConflictPolicy.overwrite]);
     expect(
-      FileConflictSettings(filePath: fixture.settingsPath).load(),
+      JsonSettingsRepository(filePath: fixture.settingsPath).loadSettings().fileConflictPolicy,
       isNull,
     );
   });
@@ -3131,7 +3288,7 @@ void main() {
     File(
       fixture.settingsPath,
     ).writeAsStringSync('{"fileConflictPolicy": "overwrite"}');
-    final actions = MockDownloadsActions();
+    final actions = MockDownloadRepository();
     final policies = <FileConflictPolicy?>[];
     when(
       () => actions.addDownload(
@@ -3173,7 +3330,7 @@ void main() {
 
   testWidgets('cancelling the dialog adds nothing', (tester) async {
     final fixture = conflictFixture();
-    final actions = MockDownloadsActions();
+    final actions = MockDownloadRepository();
     final queued = <Either<Failure, Download>>[
       Left(FileExistsFailure(p.join(fixture.dir.path, 'f.bin'))),
       Right(_download),

@@ -1,4 +1,4 @@
-import 'package:pdm/features/settings/app_settings.dart';
+import 'package:pdm/features/settings/domain/app_settings.dart';
 
 bool shouldStartHidden(AppSettings settings, List<String> args, bool trayAvailable) =>
     trayAvailable && (args.contains('--minimized') || settings.startupState == StartupState.tray);

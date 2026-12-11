@@ -1,5 +1,4 @@
 import 'package:material_ui/material_ui.dart';
-import 'package:pdm/features/settings/app_settings.dart';
 import 'package:pdm/shared/theme/app_tokens.dart';
 import 'package:pdm/shared/widgets/pdm_dialog.dart';
 
@@ -17,15 +16,11 @@ class DeleteDownloadDecision {
 /// file on disk never asks: "delete the file too" has nothing to delete, and
 /// the safe answer (keep) is the same in every mode.
 bool? deleteFileWithoutAsking(
-  DeleteAction action, {
+  bool? deleteFilePreference, {
   required bool hasFinishedFile,
 }) {
   if (!hasFinishedFile) return false;
-  return switch (action) {
-    DeleteAction.removeOnly => false,
-    DeleteAction.deleteFile => true,
-    DeleteAction.ask => null,
-  };
+  return deleteFilePreference;
 }
 
 /// Asks whether the file on disk should be deleted along with the

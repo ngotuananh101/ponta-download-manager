@@ -115,6 +115,23 @@ void main() {
       expect(await File(first.partialPath).readAsBytes(), data);
     });
 
+    test('openExisting refuses an occupied destination without overwrite',
+        () async {
+      final finalFile = await File(p.join(tempDir.path, 'taken.bin'))
+          .writeAsBytes([1]);
+      final partial = await File(p.join(tempDir.path, 'work.partial'))
+          .writeAsBytes([2]);
+      await expectLater(
+        FileChunkSink.openExisting(
+          partialPath: partial.path,
+          filePath: finalFile.path,
+        ),
+        throwsA(isA<DownloadError>().having((e) => e.code, 'code', 'file-exists')),
+      );
+      expect(await finalFile.readAsBytes(), [1]);
+      expect(await partial.readAsBytes(), [2]);
+    });
+
     test('openExisting throws partial-missing when the partial file is gone',
         () async {
       await expectLater(
@@ -140,6 +157,37 @@ void main() {
       expect(finalFile.path, sink.filePath);
       expect(await finalFile.readAsBytes(), data);
       expect(await File(sink.partialPath).exists(), isFalse);
+    });
+
+    test('finish removes the stale tail after a shorter restart', () async {
+      final first = await FileChunkSink.create(
+        directory: tempDir.path,
+        fileName: 'shorter.bin',
+      );
+      await first.write(0, [1, 2, 3, 4]);
+      await first.close();
+      final restarted = await FileChunkSink.openExisting(
+        partialPath: first.partialPath,
+        filePath: first.filePath,
+      );
+      await restarted.write(0, [5, 6]);
+      final finalFile = await restarted.finish(expectedLength: 2);
+      expect(await finalFile.readAsBytes(), [5, 6]);
+    });
+
+    test('finish preserves a destination created after opening the sink', () async {
+      final sink = await FileChunkSink.create(
+        directory: tempDir.path,
+        fileName: 'late.bin',
+      );
+      await sink.write(0, [1]);
+      final destination = await File(sink.filePath).writeAsBytes([2]);
+      await expectLater(
+        sink.finish(),
+        throwsA(isA<DownloadError>().having((e) => e.code, 'code', 'file-exists')),
+      );
+      expect(await destination.readAsBytes(), [2]);
+      expect(await File(sink.partialPath).readAsBytes(), [1]);
     });
 
     test('finish logs a warning when it overwrites an existing destination',

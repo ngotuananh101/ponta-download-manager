@@ -6,7 +6,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:pdm/core/services/external_tools_service.dart';
 import 'package:pdm/features/downloads/data/services/thumbnail_service.dart';
 import 'package:pdm/features/downloads/domain/entities/download.dart';
-import 'package:pdm/features/downloads/providers/download_providers.dart';
+import 'package:pdm/app/providers/engine_runtime_providers.dart';
 
 void main() {
   test('desktop engine factory and uncached thumbnails use the same live resolver', () async {

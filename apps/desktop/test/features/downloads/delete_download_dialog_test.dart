@@ -1,7 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:pdm/features/downloads/presentation/delete_download_dialog.dart';
-import 'package:pdm/features/settings/app_settings.dart';
 import 'package:pdm/shared/theme/app_theme.dart';
 
 Future<void> openDialog(
@@ -92,15 +91,15 @@ void main() {
 
   test('a saved action answers for the batch unless it asks', () {
     // Nothing on disk to delete: every mode keeps the file quietly.
-    for (final action in DeleteAction.values) {
+    for (final action in [false, true, null]) {
       expect(deleteFileWithoutAsking(action, hasFinishedFile: false), isFalse);
     }
-    expect(deleteFileWithoutAsking(DeleteAction.removeOnly,
+    expect(deleteFileWithoutAsking(false,
       hasFinishedFile: true), isFalse);
-    expect(deleteFileWithoutAsking(DeleteAction.deleteFile,
+    expect(deleteFileWithoutAsking(true,
       hasFinishedFile: true), isTrue);
     // Only "ask" leaves the decision to the dialog.
-    expect(deleteFileWithoutAsking(DeleteAction.ask,
+    expect(deleteFileWithoutAsking(null,
       hasFinishedFile: true), isNull);
   });
 }

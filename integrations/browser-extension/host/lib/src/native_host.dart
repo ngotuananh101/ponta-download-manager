@@ -29,11 +29,38 @@ class NativeHost {
   Future<void> run(Stream<List<int>> input, StreamSink<List<int>> output) async {
     var queue = Future<void>.value();
     final done = Completer<void>();
+    var stopped = false;
+
+    // The browser port can close while a request is in flight. A failed
+    // write means no later reply can be delivered either, so stop the
+    // loop instead of leaving the queue on a failed future (which would
+    // swallow every message after it and never complete [done]).
+    void stop(Object error) {
+      if (stopped) {
+        return;
+      }
+      stopped = true;
+      _log.warning('Stopping native host after a failed output write: $error');
+      if (!done.isCompleted) {
+        done.complete();
+      }
+    }
+
     final subscription = NativeMessageCodec.decode(input).listen(
       (message) {
         queue = queue.then((_) async {
+          if (stopped) {
+            return;
+          }
           final reply = await _handle(message);
-          output.add(NativeMessageCodec.encode(reply));
+          if (stopped) {
+            return;
+          }
+          try {
+            output.add(NativeMessageCodec.encode(reply));
+          } catch (e) {
+            stop(e);
+          }
         });
       },
       onError: (Object e) {
@@ -41,7 +68,9 @@ class NativeHost {
       },
       onDone: () async {
         await queue;
-        done.complete();
+        if (!done.isCompleted) {
+          done.complete();
+        }
       },
       cancelOnError: false,
     );
@@ -56,8 +85,19 @@ class NativeHost {
       return _error(id, IpcErrorCode.invalidMessage, 'Unknown message');
     }
     final type = message['type'];
-    if (type == 'download.create') {
-      return _handleCreate(id, message);
+    if (type == 'handoff.hello') {
+      return {'id': id, 'ok': true};
+    }
+    if (type == 'download.create' || type == 'handoff.create') {
+      return _handleCreate(id, message, durable: type == 'handoff.create');
+    }
+    if (type == 'handoff.resolve') {
+      try {
+        final client = await _ensureClient();
+        return {'id': id, 'ok': true, 'downloadId': await client.resolveDownloadHandoff(id)};
+      } catch (_) {
+        return _error(id, 'handoff-unknown', 'Could not confirm the handoff');
+      }
     }
     if (type == 'ytdlp.probe') {
       return _handleProbe(id, message);
@@ -67,8 +107,9 @@ class NativeHost {
 
   Future<Map<String, Object?>> _handleCreate(
     String id,
-    Map<String, Object?> message,
-  ) async {
+    Map<String, Object?> message, {
+    required bool durable,
+  }) async {
     final url = message['url'];
     if (url is! String) {
       return _error(id, IpcErrorCode.invalidParams, 'Missing url');
@@ -112,22 +153,21 @@ class NativeHost {
       );
     }
     try {
-      final info = await _create(
+      final downloadId = await _create(
         url,
         fileName,
         cookie as String?,
         referrer as String?,
         ytDlpFormat as String?,
+        handoffId: durable ? id : null,
       );
-      _log.info('Created ${info.id} for ${uri.host} ($fileName)');
-      return {'id': id, 'ok': true, 'downloadId': info.id};
+      _log.info('Accepted $downloadId for ${uri.host} ($fileName)');
+      return {'id': id, 'ok': true, 'downloadId': downloadId};
     } on DownloadError catch (e) {
       return _error(id, e.code, e.message);
-    } catch (e) {
-      // A factory failure (e.g. the token file missing because the
-      // app is not running) is not a DownloadError; it still needs an
-      // error reply instead of hanging the host.
-      return _error(id, IpcErrorCode.internal, 'Failed to create download: $e');
+    } catch (_) {
+      return _error(id, durable ? 'handoff-unknown' : IpcErrorCode.internal,
+          'Could not confirm whether PDM received the download');
     }
   }
 
@@ -202,13 +242,14 @@ class NativeHost {
     return last.isNotEmpty ? last : 'download';
   }
 
-  Future<DownloadInfo> _create(
+  Future<String> _create(
     String url,
     String fileName,
     String? cookie,
     String? referrer,
-    String? ytDlpFormat,
-  ) async {
+    String? ytDlpFormat, {
+    required String? handoffId,
+  }) async {
     // The extension cannot show the app's file-exists dialog, so a
     // browser download never overwrites and never fails on an
     // existing file: it renames to the first free name instead.
@@ -220,18 +261,27 @@ class NativeHost {
       referrer: referrer,
       ytDlpFormat: ytDlpFormat,
     );
+    final client = await _ensureClient();
+    if (handoffId == null) {
+      // A legacy create has no receipt: never replay it after a lost ACK.
+      return (await client.createDownload(request)).id;
+    }
     try {
-      final client = await _ensureClient();
-      return await client.createDownload(request);
+      return await client.createDownloadOnce(handoffId, request);
     } on DownloadError catch (e) {
-      if (e.code != IpcErrorCode.connectionClosed) {
+      if (e.code != IpcErrorCode.connectionClosed && e.code != IpcErrorCode.timeout) {
         rethrow;
       }
-      // The engine went away mid-port: drop the client and retry
-      // once with a fresh connection.
       _client = null;
-      final fresh = await _ensureClient();
-      return fresh.createDownload(request);
+      try {
+        await client.close();
+        final fresh = await _ensureClient();
+        return await fresh.createDownloadOnce(handoffId, request);
+      } catch (_) {
+        // Failure on the second connection says nothing about whether
+        // the original request committed. Let the browser reconcile it.
+        throw const DownloadError('handoff-unknown', 'Could not confirm the handoff');
+      }
     }
   }
 

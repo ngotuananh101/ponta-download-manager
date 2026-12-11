@@ -46,6 +46,10 @@ class CheckpointWriter {
 
   final _tracked = <String, _TrackedTask>{};
   Timer? _timer;
+  var _shuttingDown = false;
+
+  /// A scheduler cancellation during Quit is not a user cancellation.
+  void beginShutdown() => _shuttingDown = true;
 
   void track(
     DownloadTask task, {
@@ -85,7 +89,7 @@ class CheckpointWriter {
     }
     final subscription = task.events.listen((event) {
       final tracked = _tracked[task.id];
-      if (tracked == null) {
+      if (tracked == null || !identical(tracked.task, task)) {
         return;
       }
       event.when(
@@ -254,21 +258,42 @@ class CheckpointWriter {
     // makes the download resumable (resumeDownload only acts on a
     // paused record), leaving the row stuck with no way back.
     final current = base.status;
-    final effective =
-        status == DownloadStatus.queued && current == DownloadStatus.paused
-        ? DownloadStatus.paused
-        : status;
+    final effective = switch ((status, current)) {
+      (_, DownloadStatus.cancelled) => DownloadStatus.cancelled,
+      (_, DownloadStatus.paused)
+          when _shuttingDown && status != DownloadStatus.completed =>
+        DownloadStatus.paused,
+      (_, DownloadStatus.queued || DownloadStatus.downloading)
+          when _shuttingDown && status != DownloadStatus.completed =>
+        DownloadStatus.queued,
+      (DownloadStatus.queued, DownloadStatus.paused) => DownloadStatus.paused,
+      _ => status,
+    };
+    final snapshot = task.segments;
+    if (snapshot.isEmpty) {
+      // Until planning finishes, task counters describe no file at all.
+      // Persist lifecycle changes without replacing the old byte snapshot.
+      final record = base.copyWith(
+        status: effective,
+        errorCode: tracked.record.errorCode,
+        errorMessage: tracked.record.errorMessage,
+      );
+      tracked.record = record;
+      store.upsertDownload(record);
+      return;
+    }
     final record = base.copyWith(
       status: effective,
       downloadedBytes: task.downloadedBytes,
       totalBytes: task.totalBytes,
       eTag: task.eTag,
+      clearETag: task.eTag == null,
       finalUrl: task.finalUrl?.toString(),
       errorCode: tracked.record.errorCode,
       errorMessage: tracked.record.errorMessage,
     );
     tracked.record = record;
-    final segments = task.segments
+    final segments = snapshot
         .map(
           (s) => SegmentRecord(
             downloadId: task.id,

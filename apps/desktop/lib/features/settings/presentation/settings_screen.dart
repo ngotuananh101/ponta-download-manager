@@ -5,17 +5,19 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 import 'package:pdm/app/app_header.dart';
-import 'package:pdm/core/services/autostart_service.dart';
-import 'package:pdm/core/services/window_service.dart';
-import 'package:pdm/features/downloads/providers/download_providers.dart';
+import 'package:flutter/services.dart' show Clipboard, ClipboardData;
+import 'package:pdm/core/providers/window_action_providers.dart';
+import 'package:pdm/core/providers/file_dialog_providers.dart';
 import 'package:pdm/shared/theme/app_tokens.dart';
 import 'package:pdm/shared/widgets/pdm_dialog.dart';
-import 'app_settings.dart';
-import 'browser_integration.dart';
+import '../domain/app_settings.dart';
+import '../providers/settings_dependencies.dart';
+import 'browser_integration_section.dart';
 import 'package:pdm/shared/widgets/update_dot.dart';
-import 'external_tools_providers.dart';
+import 'providers/external_tools_controller.dart';
 import 'external_tools_section.dart';
-import 'settings_providers.dart';
+import 'providers/settings_controller.dart';
+import '../providers/settings_runtime_dependencies.dart';
 
 /// The Settings window: a section list on the left, the selected section on
 /// the right. Edits stay in a draft; Save persists them, Cancel or Back
@@ -47,6 +49,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   late final TextEditingController _connections;
   late FileConflictPolicy? _conflict;
   late bool _launchAtStartup;
+  late bool _systemLoggingEnabled;
   late WindowAction _windowAction;
   late StartupState _startupState;
   late DeleteAction _deleteAction;
@@ -59,7 +62,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   void initState() {
     super.initState();
     // The conflict dialog can update storage outside the settings notifier.
-    final settings = ref.read(fileConflictSettingsProvider).loadSettings();
+    final settings = ref.read(settingsRepositoryProvider).loadSettings();
     _systemFolder = settings.downloadDirectory == null;
     _folder = TextEditingController(text: settings.downloadDirectory ??
       ref.read(downloadDirectoryResolverProvider)());
@@ -67,6 +70,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     _connections = TextEditingController(text: '${settings.maxConnectionsPerDownload}');
     _conflict = settings.fileConflictPolicy;
     _launchAtStartup = settings.launchAtStartup;
+    _systemLoggingEnabled = settings.systemLoggingEnabled;
     _windowAction = settings.windowAction;
     _startupState = settings.startupState;
     _deleteAction = settings.deleteAction;
@@ -116,6 +120,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
         maxConnectionsPerDownload: int.parse(_connections.text),
         fileConflictPolicy: _conflict,
         launchAtStartup: _launchAtStartup,
+        systemLoggingEnabled: _systemLoggingEnabled,
         windowAction: _windowAction,
         startupState: _startupState,
         deleteAction: _deleteAction,
@@ -297,7 +302,9 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   }
 
   Widget _buildSystem() {
-    final canEnableAutostart = ref.watch(autostartServiceProvider).canEnable;
+    final canEnableAutostart = ref.watch(autostartAvailableProvider);
+    final logStatus = ref.watch(settingsLogStatusProvider);
+    final logPath = ref.watch(settingsLogPathProvider);
     return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
       SwitchListTile(contentPadding: EdgeInsets.zero,
         title: const Text('Launch at system startup'),
@@ -306,6 +313,43 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
         value: _launchAtStartup,
         onChanged: _saving || (!canEnableAutostart && !_launchAtStartup) ? null
           : (value) => setState(() => _launchAtStartup = value)),
+      const SizedBox(height: AppSpacing.s4),
+      SwitchListTile(key: const Key('system-logging'), contentPadding: EdgeInsets.zero,
+        title: const Text('Enable system logging'),
+        subtitle: const Text('Save local diagnostics for download problems. Applies after Save. '
+          'URLs are redacted; up to four 2 MB log files are retained.'),
+        value: _systemLoggingEnabled,
+        onChanged: _saving ? null : (value) => setState(() => _systemLoggingEnabled = value)),
+      // The switch shows the saved preference; the runtime state can differ
+      // after a write failure (logging stops for this session) or before a
+      // draft change is saved. Both facts must be visible.
+      ListenableBuilder(listenable: logStatus.changes,
+        builder: (context, _) {
+          final runtime = logStatus.read();
+          return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            if (_systemLoggingEnabled != runtime.active)
+              Text(
+                _systemLoggingEnabled
+                  ? runtime.error == null
+                    ? 'Saving will start system logging.'
+                    : 'System logging is off for this session because it could not '
+                      'write the log file. Select Save to try again.'
+                  : 'System logging is still active from the last save. '
+                    'Select Save to turn it off.',
+                key: const Key('system-logging-session-state'),
+                style: AppTextSize.xs.textStyle(
+                  color: Theme.of(context).colorScheme.error)),
+            if (_systemLoggingEnabled && runtime.error != null)
+              Text(runtime.error!, key: const Key('system-logging-error'),
+                style: AppTextSize.xs.textStyle(
+                  color: Theme.of(context).colorScheme.error)),
+            SelectableText(logPath, key: const Key('log-path'),
+              style: AppTextSize.xs.textStyle()),
+            Align(alignment: Alignment.centerLeft,
+              child: TextButton(onPressed: _saving ? null : _copyLogPath,
+                child: const Text('Copy log path'))),
+          ]);
+        }),
       const SizedBox(height: AppSpacing.s4),
       _fieldLabel('When minimizing or closing'),
       DropdownButtonFormField<WindowAction>(initialValue: _windowAction,
@@ -325,6 +369,18 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
           DropdownMenuItem(value: StartupState.tray, child: Text('Minimized to tray')),
         ], onChanged: _saving ? null : (value) => setState(() => _startupState = value!)),
     ]);
+  }
+
+  Future<void> _copyLogPath() async {
+    try {
+      await Clipboard.setData(ClipboardData(text: ref.read(settingsLogPathProvider)));
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Log path copied')));
+      }
+    } catch (error) {
+      if (mounted) setState(() => _error = 'Could not copy log path: $error');
+    }
   }
 
   // A label above the field instead of the field's floating label: at the

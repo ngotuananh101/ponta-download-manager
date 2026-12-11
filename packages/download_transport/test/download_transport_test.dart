@@ -2,10 +2,21 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:download_api/download_api.dart';
+import 'package:download_api/download_api.dart' as api;
 import 'package:download_transport/download_transport.dart';
+import 'package:download_transport/download_transport.dart' as adapter;
 import 'package:test/test.dart';
 
 void main() {
+  test('adapter barrel re-exports the API port and response types', () {
+    expect(adapter.DownloadTransport, api.DownloadTransport);
+    expect(adapter.ResourceInfo, api.ResourceInfo);
+    expect(adapter.RangeValidation, api.RangeValidation);
+    final transport = HttpTransport();
+    addTearDown(transport.close);
+    expect(transport, isA<api.DownloadTransport>());
+  });
+
   late HttpServer server;
   late HttpTransport transport;
   late Uri base;
@@ -74,7 +85,13 @@ void main() {
         if (request.method == 'HEAD') {
           response.statusCode = HttpStatus.ok;
           response.headers.contentLength = total;
-          if (path != '/no-range') {
+          if (path == '/repeated-accept-ranges') {
+            response.headers.noFolding('accept-ranges');
+            response.headers.add('accept-ranges', 'custom');
+            response.headers.add('accept-ranges', 'bytes');
+          } else if (path == '/combined-accept-ranges') {
+            response.headers.set('accept-ranges', 'custom, Bytes');
+          } else if (path != '/no-range') {
             response.headers.set('accept-ranges', 'bytes');
           }
           response.headers.set('etag', '"v1"');
@@ -157,6 +174,11 @@ void main() {
             response.statusCode = HttpStatus.partialContent;
             response.headers.set('accept-ranges', 'bytes');
             response.headers.set('content-range', 'bytes $start-$end/$total');
+            if (path == '/repeated-etag') {
+              response.headers.noFolding('etag');
+              response.headers.add('etag', '"v1"');
+              response.headers.add('etag', '"v2"');
+            }
             response.headers.contentLength = end - start + 1;
             response.add(data.sublist(start, end + 1));
             await response.close();
@@ -194,6 +216,16 @@ void main() {
     test('a bare percent in Content-Disposition falls back to the path segment', () async {
       final info = await transport.probe(base.resolve('/bad-disposition'));
       expect(info.fileName, 'bad-disposition');
+    });
+
+    test('detects byte range support in repeated Accept-Ranges fields', () async {
+      final info = await transport.probe(base.resolve('/repeated-accept-ranges'));
+      expect(info.supportsRange, isTrue);
+    });
+
+    test('detects byte range support in a combined Accept-Ranges field', () async {
+      final info = await transport.probe(base.resolve('/combined-accept-ranges'));
+      expect(info.supportsRange, isTrue);
     });
 
     test('follows redirects and reports the final URL', () async {
@@ -279,6 +311,39 @@ void main() {
   });
 
   group('openStream', () {
+    test('aborts the connection when response headers do not arrive', () async {
+      final listener = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(listener.close);
+      final socket = Completer<Socket>();
+      final disconnected = Completer<void>();
+      listener.listen((connection) {
+        socket.complete(connection);
+        connection.listen((_) {}, onDone: disconnected.complete);
+      });
+      addTearDown(() async {
+        if (socket.isCompleted) (await socket.future).destroy();
+      });
+      final bounded = HttpTransport(
+        requestTimeout: const Duration(milliseconds: 250),
+      );
+      addTearDown(bounded.close);
+      final url = Uri.parse('http://127.0.0.1:${listener.port}/file');
+      await expectLater(
+        bounded.openStream(url).drain<void>().timeout(const Duration(seconds: 2)),
+        throwsA(isA<DownloadError>().having((e) => e.code, 'code', 'timeout')),
+      );
+      expect(socket.isCompleted, isTrue);
+      await disconnected.future.timeout(const Duration(seconds: 2));
+    });
+
+    test('rejects a 206 with ambiguous ETag fields during resume', () async {
+      await expectLater(
+        transport.openStream(base.resolve('/repeated-etag'),
+            start: 0, end: 99, ifRange: '"v1"').drain<void>(),
+        throwsA(isA<DownloadError>().having((e) => e.code, 'code', 'range-ignored')),
+      );
+    });
+
     test('downloads the exact bytes', () async {
       final bytes = await transport
           .openStream(base.resolve('/file'))
