@@ -75,9 +75,50 @@ function clearMediaForTab(chromeApi, tabId) {
 // holds the browser's deferred suggest callback (two-stage browsers)
 // and the handoff state. The browser download is paused in onCreated
 // and is only cancelled and erased once PDM accepts the handoff; on a
-// rejection, a disconnect, or a timeout it is resumed and its Save As
-// dialog is released, so the user never loses the original download.
+// confirmed rejection it is resumed and its Save As dialog is released.
 const pendingIntercept = new Map();
+const HANDOFF_KEY_PREFIX = 'pdmHandoff:';
+
+function saveHandoff(chromeApi, entry, callback = () => {}) {
+  const store = mediaStore(chromeApi);
+  if (!store) return callback(true);
+  const key = HANDOFF_KEY_PREFIX + entry.id;
+  try {
+    store.set({[key]: {handoffId: entry.handoffId, pauseOwned: entry.pauseOwned}},
+      () => callback(!consumeLastError(chromeApi)));
+  } catch {
+    callback(false);
+  }
+}
+
+function forgetHandoff(chromeApi, entry) {
+  const store = mediaStore(chromeApi);
+  if (!store || !entry.recording) return;
+  const key = HANDOFF_KEY_PREFIX + entry.id;
+  try {
+    if (store.remove) store.remove(key, () => consumeLastError(chromeApi));
+    else store.set({[key]: null}, () => consumeLastError(chromeApi));
+  } catch {
+    // A stale receipt can be reconciled on the next worker start.
+  }
+}
+
+function recoverHandoffs(chromeApi) {
+  const store = mediaStore(chromeApi);
+  if (!store || !chromeApi.downloads) return;
+  store.get(null, (values) => {
+    if (consumeLastError(chromeApi)) return;
+    for (const [key, saved] of Object.entries(values || {})) {
+      if (!key.startsWith(HANDOFF_KEY_PREFIX) || !saved?.handoffId) continue;
+      const id = Number(key.slice(HANDOFF_KEY_PREFIX.length));
+      if (!Number.isSafeInteger(id) || pendingIntercept.has(id)) continue;
+      const entry = {id, handoffId: saved.handoffId, pauseOwned: saved.pauseOwned === true,
+        recording: true};
+      pendingIntercept.set(id, entry);
+      reconcileHandoff(chromeApi, entry);
+    }
+  });
+}
 
 // How long a send may go unanswered. It covers both windows: the
 // hold between onCreated and Chrome's filename stage (a Chromium
@@ -180,9 +221,13 @@ function sendDownload(
   const timeoutMessage =
     (options && options.timeoutMessage) ||
     'PDM did not respond in time — the download was not added';
-  const id = randomId();
+  const id = options?.id || randomId();
+  const resolving = options?.type === 'handoff.resolve';
+  const helloId = options?.type === 'handoff.create' ? randomId() : null;
+  let ready = helloId === null;
   let port;
   let settled = false;
+  let posted = false;
   // Every send is bounded, not only the intercepted handoff: a caller
   // waiting on popup/context actions must not wait forever for a host
   // that never answers.
@@ -215,6 +260,10 @@ function sendDownload(
     clock.clearTimeout(timer);
     timer = null;
     closePort();
+    if (options?.quiet) {
+      onResult({...result, posted});
+      return;
+    }
     if (result.ok) {
       chromeApi.notifications.create({
         type: 'basic',
@@ -230,9 +279,18 @@ function sendDownload(
     }
   }
   function onMessage(reply) {
-    if (!reply || reply.id !== id || settled) {
+    if (!reply || settled) return;
+    if (!ready) {
+      if (reply.id !== helloId) return;
+      if (!reply.ok) {
+        finish({ok: false, code: reply.code, message: reply.message || 'Update the PDM native host'});
+        return;
+      }
+      ready = true;
+      sendWithCookies();
       return;
     }
+    if (reply.id !== id) return;
     if (reply.ok) {
       finish({ok: true, downloadId: reply.downloadId});
     } else {
@@ -272,7 +330,8 @@ function sendDownload(
     if (settled) {
       return;
     }
-    const message = {type: 'download.create', id, url, fileName};
+    const type = options?.type || 'download.create';
+    const message = resolving ? {type, id} : {type, id, url, fileName};
     if (cookie) {
       message.cookie = cookie;
     }
@@ -284,6 +343,7 @@ function sendDownload(
     }
     try {
       port.postMessage(message);
+      posted = true;
     } catch {
       // postMessage can throw synchronously (host gone between
       // connect and send); treat it as a closed connection.
@@ -294,25 +354,39 @@ function sendDownload(
       });
     }
   }
-  const cookiesApi = chromeApi.cookies && chromeApi.cookies.getAll;
-  if (typeof cookiesApi !== 'function') {
-    post();
+  function sendWithCookies() {
+    const cookiesApi = chromeApi.cookies && chromeApi.cookies.getAll;
+    if (resolving || typeof cookiesApi !== 'function') {
+      post();
+    } else {
+      try {
+        cookiesApi.call(chromeApi.cookies, {url}, (cookies) => {
+          let cookie;
+          if (Array.isArray(cookies) && cookies.length > 0) {
+            cookie = cookies.map((c) => `${c.name}=${c.value}`).join('; ');
+          }
+          post(cookie);
+        });
+      } catch {
+        // A cookies API that throws (no permission, bad url) must not
+        // strand the send: fall back to posting without cookies.
+        post();
+      }
+    }
+  }
+  if (ready) {
+    sendWithCookies();
   } else {
     try {
-      cookiesApi.call(chromeApi.cookies, {url}, (cookies) => {
-        let cookie;
-        if (Array.isArray(cookies) && cookies.length > 0) {
-          cookie = cookies.map((c) => `${c.name}=${c.value}`).join('; ');
-        }
-        post(cookie);
-      });
+      // connectNative can return a port before the host starts. Only
+      // send a create once a compatible host actually answers.
+      port.postMessage({type: 'handoff.hello', id: helloId});
     } catch {
-      // A cookies API that throws (no permission, bad url) must not
-      // strand the send: fall back to posting without cookies.
-      post();
+      finish({ok: false, code: 'connection-closed', message: 'Connection to PDM closed'});
     }
   }
   return {
+    get posted() { return posted; },
     close: () => {
       if (settled) {
         return;
@@ -340,14 +414,33 @@ function probeYtDlp(chromeApi, url, sendResponse) {
     pending.push(sendResponse);
     return;
   }
-  pendingProbes.set(url, [sendResponse]);
+  const waiters = [sendResponse];
+  pendingProbes.set(url, waiters);
+  const clock = handoffTimers;
+  let settled = false;
+  let port;
+  const timer = clock.setTimeout(() => finish({
+    ok: false, code: 'timeout', message: 'PDM did not finish probing in time',
+  }), HANDOFF_TIMEOUT_MS);
   const finish = (response) => {
-    const waiters = pendingProbes.get(url) || [];
+    if (settled) return;
+    settled = true;
+    clock.clearTimeout(timer);
     pendingProbes.delete(url);
-    waiters.forEach((respond) => respond(response));
+    if (port) {
+      try {
+        port.onMessage.removeListener(onMessage);
+        port.onDisconnect.removeListener(onDisconnect);
+        port.disconnect();
+      } catch {
+        // The native port may already be closed.
+      }
+    }
+    for (const respond of waiters) {
+      try { respond(response); } catch { /* The popup may be closed. */ }
+    }
   };
   const id = randomId();
-  let port;
   try {
     port = chromeApi.runtime.connectNative(HOST_NAME);
   } catch {
@@ -362,8 +455,6 @@ function probeYtDlp(chromeApi, url, sendResponse) {
     if (!reply || reply.id !== id) {
       return;
     }
-    port.onMessage.removeListener(onMessage);
-    port.disconnect();
     if (reply.ok) {
       finish({ok: true, probe: reply.probe});
     } else {
@@ -375,12 +466,8 @@ function probeYtDlp(chromeApi, url, sendResponse) {
     }
   };
   const onDisconnect = () => {
-    port.onMessage.removeListener(onMessage);
-    if (!pendingProbes.has(url)) {
-      // Already answered: the reply handler disconnected the port.
-      return;
-    }
-    const error = chromeApi.runtime.lastError;
+    if (settled) return;
+    const error = consumeLastError(chromeApi);
     finish({
       ok: false,
       code: 'connection-closed',
@@ -392,24 +479,30 @@ function probeYtDlp(chromeApi, url, sendResponse) {
   port.onMessage.addListener(onMessage);
   port.onDisconnect.addListener(onDisconnect);
   const post = (cookie) => {
+    if (settled) return;
     const message = {type: 'ytdlp.probe', id, url, referrer: url};
-    if (cookie) {
-      message.cookie = cookie;
+    if (cookie) message.cookie = cookie;
+    try {
+      port.postMessage(message);
+    } catch {
+      finish({ok: false, code: 'connection-closed', message: 'Connection to PDM closed'});
     }
-    port.postMessage(message);
   };
   const cookiesApi = chromeApi.cookies && chromeApi.cookies.getAll;
   if (typeof cookiesApi !== 'function') {
     post();
     return;
   }
-  cookiesApi.call(chromeApi.cookies, {url}, (cookies) => {
-    let cookie;
-    if (Array.isArray(cookies) && cookies.length > 0) {
-      cookie = cookies.map((c) => `${c.name}=${c.value}`).join('; ');
-    }
-    post(cookie);
-  });
+  try {
+    cookiesApi.call(chromeApi.cookies, {url}, (cookies) => {
+      const error = consumeLastError(chromeApi);
+      post(!error && Array.isArray(cookies)
+        ? cookies.map((c) => `${c.name}=${c.value}`).join('; ')
+        : undefined);
+    });
+  } catch {
+    post();
+  }
 }
 
 // Cancels a download PDM accepted, and erases only once the cancel
@@ -426,6 +519,7 @@ function cancelAndErase(chromeApi, entry) {
       if (consumeLastError(chromeApi)) {
         return;
       }
+      forgetHandoff(chromeApi, entry);
       const erase = chromeApi.downloads.erase;
       if (!erase) {
         return;
@@ -449,15 +543,17 @@ function cancelAndErase(chromeApi, entry) {
 // would start a download they deliberately stopped.
 function resumeOwnedDownload(chromeApi, entry) {
   if (!entry.pauseOwned) {
+    forgetHandoff(chromeApi, entry);
     return;
   }
   const resume = chromeApi.downloads.resume;
   if (!resume) {
+    forgetHandoff(chromeApi, entry);
     return;
   }
   try {
     resume(entry.id, () => {
-      consumeLastError(chromeApi);
+      if (!consumeLastError(chromeApi)) forgetHandoff(chromeApi, entry);
     });
   } catch {
     // The browser download no longer exists; nothing to resume.
@@ -475,17 +571,16 @@ function releaseSuggest(entry) {
   entry.suggest();
 }
 
-// Finishes one held handoff with `result` from PDM. Acceptance is the
-// only outcome that cancels the browser download; a rejection, a
-// disconnect or a timeout gives it back to the browser. `entry.settled`
-// makes every later reply a no-op, so a late answer cannot cancel a
-// download the browser already owns again.
+// Acceptance cancels the browser download. Only a confirmed rejection
+// releases it; an unknown outcome keeps it paused rather than starting
+// a second copy. Release the deferred filename callback either way.
 function settleHandoff(chromeApi, entry, result) {
   if (entry.settled) {
     return;
   }
   entry.settled = true;
-  entry.accepted = Boolean(result.ok);
+  entry.unknown = Boolean(result.unknown);
+  entry.accepted = Boolean(result.ok || result.unknown);
   pendingIntercept.delete(entry.id);
   handoffTimers.clearTimeout(entry.timer);
   entry.timer = null;
@@ -498,7 +593,7 @@ function settleHandoff(chromeApi, entry, result) {
     cancelAndErase(chromeApi, entry);
     return;
   }
-  resumeOwnedDownload(chromeApi, entry);
+  if (!result.unknown) resumeOwnedDownload(chromeApi, entry);
   releaseSuggest(entry);
 }
 
@@ -533,18 +628,82 @@ function startHandoff(chromeApi, entry, item) {
   // bound the same download twice.
   handoffTimers.clearTimeout(entry.timer);
   entry.timer = null;
-  entry.port = sendDownload(
-    chromeApi,
-    item.url,
-    entry.fileName,
-    item.referrer,
-    undefined,
+  // The timestamp lets the desktop expire receipts without treating a
+  // delayed create with a pruned receipt as a brand-new handoff.
+  entry.handoffId = `h1:${Date.now()}:${randomId()}`;
+  entry.recording = true;
+  armHoldBoundary(chromeApi, entry);
+  saveHandoff(chromeApi, entry, (saved) => {
+    if (entry.settled) {
+      forgetHandoff(chromeApi, entry);
+      return;
+    }
+    handoffTimers.clearTimeout(entry.timer);
+    entry.timer = null;
+    if (!saved) {
+      reportHandoff(chromeApi, entry, {ok: false, message: 'Could not record the PDM handoff'});
+      return;
+    }
+    sendHandoff(chromeApi, entry, item);
+  });
+}
+
+function sendHandoff(chromeApi, entry, item) {
+  const port = sendDownload(
+    chromeApi, item.url, entry.fileName, item.referrer, undefined,
     (result) => {
       entry.port = null;
-      settleHandoff(chromeApi, entry, result);
+      if (result.posted && [
+        'timeout', 'connection-closed', 'handoff-unknown', 'handoff-expired',
+        'invalid-handoff-id', 'internal',
+      ].includes(result.code)) {
+        reconcileHandoff(chromeApi, entry);
+        return;
+      }
+      reportHandoff(chromeApi, entry, result);
     },
-    {timeoutMessage: 'PDM did not respond in time — the browser kept the download'},
+    {type: 'handoff.create', id: entry.handoffId, quiet: true},
   );
+  if (!entry.settled && !entry.reconciling) entry.port = port;
+}
+
+function reportHandoff(chromeApi, entry, result) {
+  if (entry.settled) return;
+  if (result.ok) {
+    chromeApi.notifications.create({
+      type: 'basic', iconUrl: 'icons/icon48.png', title: 'Download added',
+      message: entry.fileName ? `${entry.fileName} — download started` : 'Download started',
+    });
+  } else {
+    showError(chromeApi, result.message || 'Download failed');
+  }
+  settleHandoff(chromeApi, entry, result);
+}
+
+function reconcileHandoff(chromeApi, entry) {
+  if (entry.settled || entry.reconciling) return;
+  entry.reconciling = true;
+  entry.port?.close();
+  entry.port = null;
+  const port = sendDownload(
+    chromeApi, undefined, undefined, undefined, undefined,
+    (result) => {
+      if (result.ok && typeof result.downloadId === 'string') {
+        reportHandoff(chromeApi, entry, result);
+      } else if (result.ok && result.downloadId === null) {
+        reportHandoff(chromeApi, entry, {
+          ok: false, message: 'PDM did not accept the download — the browser kept it',
+        });
+      } else {
+        reportHandoff(chromeApi, entry, {
+          ok: false, unknown: true,
+          message: 'Could not confirm PDM’s response. Check PDM before resuming the browser download.',
+        });
+      }
+    },
+    {type: 'handoff.resolve', id: entry.handoffId, quiet: true},
+  );
+  if (!entry.settled) entry.port = port;
 }
 
 // Holds one download and hands it to PDM without a Save As to defer:
@@ -598,6 +757,9 @@ function holdForIntercept(chromeApi, item) {
           return;
         }
         entry.pauseOwned = true;
+        if (entry.recording && (!entry.settled || entry.unknown)) {
+          saveHandoff(chromeApi, entry);
+        }
         if (entry.settled && !entry.accepted) {
           // The handoff failed or was turned off before our pause
           // landed. Settling it already skipped the resume because the
@@ -624,9 +786,10 @@ function handleDeterminingFilename(chromeApi, item, suggest) {
     return false;
   }
   if (!interceptEnabled) {
-    // Interception was turned off after the download was held. Nothing
-    // has been deferred yet, so returning false lets the browser
-    // determine the name itself; settleHandoff only resumes it.
+    if (entry.reconciling || entry.port?.posted) {
+      reconcileHandoff(chromeApi, entry);
+      return false;
+    }
     settleHandoff(chromeApi, entry, {
       ok: false,
       code: 'interception-off',
@@ -669,9 +832,13 @@ function loadInterceptSetting(chromeApi) {
 function setInterceptEnabled(chromeApi, enabled) {
   interceptEnabled = enabled;
   if (!enabled) {
-    // A handoff already in flight belongs to a setting the user just
-    // turned off: give every held download back to the browser.
+    // Turning off interception releases unsent holds. A sent request
+    // still needs reconciliation before returning it to the browser.
     for (const entry of [...pendingIntercept.values()]) {
+      if (entry.reconciling || entry.port?.posted) {
+        reconcileHandoff(chromeApi, entry);
+        continue;
+      }
       settleHandoff(chromeApi, entry, {
         ok: false,
         code: 'interception-off',
@@ -814,6 +981,7 @@ function setupExtension(chromeApi, options) {
   pendingIntercept.clear();
   handoffTimers = (options && options.timers) || defaultTimers;
   loadInterceptSetting(chromeApi);
+  recoverHandoffs(chromeApi);
   chromeApi.runtime.onInstalled.addListener(() => {
     chromeApi.contextMenus.create({
       id: 'pdm-download-link',

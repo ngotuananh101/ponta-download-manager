@@ -15,7 +15,13 @@ class DownloadStore {
   }
 
   factory DownloadStore.open(String path) {
-    return DownloadStore._(sqlite3.open(path));
+    final db = sqlite3.open(path);
+    try {
+      return DownloadStore._(db);
+    } catch (_) {
+      db.close();
+      rethrow;
+    }
   }
 
   factory DownloadStore.inMemory() {
@@ -74,20 +80,53 @@ class DownloadStore {
     if (version == 1) {
       _migrateV1ToV2();
     }
-    if (version < 3) {
-      _db.execute('BEGIN;');
+    if (version < 4) {
+      _db.execute('BEGIN IMMEDIATE;');
       try {
-        _db.execute('ALTER TABLE downloads '
-            'ADD COLUMN owns_partial INTEGER NOT NULL DEFAULT 0;');
-        _db.execute('ALTER TABLE downloads '
-            'ADD COLUMN overwrite_destination INTEGER NOT NULL DEFAULT 0;');
-        _db.userVersion = 3;
+        // An older binary can reset user_version without removing columns.
+        final columns = _db.select('PRAGMA table_info(downloads);')
+            .map((row) => row['name'] as String)
+            .toSet();
+        if (!columns.contains('owns_partial')) {
+          _db.execute('ALTER TABLE downloads '
+              'ADD COLUMN owns_partial INTEGER NOT NULL DEFAULT 0;');
+        }
+        if (!columns.contains('overwrite_destination')) {
+          _db.execute('ALTER TABLE downloads '
+              'ADD COLUMN overwrite_destination INTEGER NOT NULL DEFAULT 0;');
+        }
+        if (!columns.contains('rename_destination')) {
+          _db.execute('ALTER TABLE downloads '
+              'ADD COLUMN rename_destination INTEGER NOT NULL DEFAULT 0;');
+        }
+        _db.userVersion = 4;
         _db.execute('COMMIT;');
       } catch (_) {
         _db.execute('ROLLBACK;');
         rethrow;
       }
     }
+    _db.execute('''
+      CREATE TABLE IF NOT EXISTS browser_handoffs (
+        id TEXT PRIMARY KEY,
+        download_id TEXT
+      );
+      CREATE TABLE IF NOT EXISTS browser_handoff_clock (
+        singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+        oldest_id_time INTEGER NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS publications (
+        download_id TEXT PRIMARY KEY REFERENCES downloads(id) ON DELETE CASCADE,
+        partial_path TEXT NOT NULL,
+        witness_path TEXT NOT NULL,
+        destination_path TEXT NOT NULL,
+        length INTEGER NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS publication_cleanup (
+        witness_path TEXT PRIMARY KEY,
+        destination_path TEXT NOT NULL
+      );
+    ''');
   }
 
   /// Adds the v2 columns (mirrors and tags, stored as JSON text).
@@ -124,8 +163,8 @@ class DownloadStore {
         directory, total_bytes, downloaded_bytes, etag, last_modified,
         supports_range, status, priority, max_connections, error_code,
         error_message, mirrors, tags, created_at, updated_at,
-        owns_partial, overwrite_destination
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        owns_partial, overwrite_destination, rename_destination
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(id) DO UPDATE SET
         url = excluded.url,
         final_url = excluded.final_url,
@@ -147,7 +186,8 @@ class DownloadStore {
         tags = excluded.tags,
         updated_at = excluded.updated_at,
         owns_partial = excluded.owns_partial,
-        overwrite_destination = excluded.overwrite_destination;
+        overwrite_destination = excluded.overwrite_destination,
+        rename_destination = excluded.rename_destination;
       ''',
       [
         record.id,
@@ -175,6 +215,7 @@ class DownloadStore {
         now,
         record.hasOwnedPartialPath ? 1 : 0,
         record.overwrite ? 1 : 0,
+        record.renameDestination ? 1 : 0,
       ],
     );
   }
@@ -209,8 +250,131 @@ class DownloadStore {
         .toList();
   }
 
+  /// Returns the persisted acceptance floor for timestamped handoffs.
+  /// Advance it atomically with pruning so a clock rollback cannot make
+  /// an ID whose receipt was pruned eligible to create a download again.
+  int pruneExpiredHandoffs(int oldestIdTime) {
+    _db.execute('BEGIN IMMEDIATE;');
+    try {
+      _db.execute('''
+        INSERT INTO browser_handoff_clock VALUES (1, ?)
+        ON CONFLICT (singleton) DO UPDATE SET
+          oldest_id_time = MAX(oldest_id_time, excluded.oldest_id_time)
+      ''', [oldestIdTime]);
+      final floor = _db.select('SELECT oldest_id_time FROM browser_handoff_clock')
+          .single['oldest_id_time'] as int;
+      // h1 IDs have a fixed-width 13-digit epoch and a nonempty token.
+      // The primary-key range leaves old opaque extension IDs untouched.
+      _db.execute('''
+        DELETE FROM browser_handoffs
+        WHERE id >= 'h1:' AND id < ?
+          AND id GLOB 'h1:[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]:?*'
+      ''', ['h1:${floor.toString().padLeft(13, '0')}:']);
+      _db.execute('COMMIT;');
+      return floor;
+    } catch (_) {
+      _db.execute('ROLLBACK;');
+      rethrow;
+    }
+  }
+
+  ({String? downloadId})? getHandoff(String id) {
+    final rows = _db.select('SELECT download_id FROM browser_handoffs WHERE id = ?', [id]);
+    return rows.isEmpty ? null : (downloadId: rows.single['download_id'] as String?,);
+  }
+
+  String? resolveHandoff(String id) {
+    _db.execute('INSERT INTO browser_handoffs (id) VALUES (?) ON CONFLICT DO NOTHING', [id]);
+    return getHandoff(id)!.downloadId;
+  }
+
+  /// Commits the receipt with the row, before starting the transfer.
+  void saveAcceptedHandoff(String id, DownloadRecord record) {
+    _db.execute('BEGIN IMMEDIATE;');
+    try {
+      _db.execute('INSERT INTO browser_handoffs (id, download_id) VALUES (?, ?)', [id, record.id]);
+      upsertDownload(record);
+      _db.execute('COMMIT;');
+    } catch (_) {
+      _db.execute('ROLLBACK;');
+      rethrow;
+    }
+  }
+
+  void savePublication(String id, {
+    required String partialPath,
+    required String witnessPath,
+    required String destinationPath,
+    required int length,
+  }) {
+    _db.execute(
+      'INSERT INTO publications VALUES (?, ?, ?, ?, ?)',
+      [id, partialPath, witnessPath, destinationPath, length],
+    );
+  }
+
+  ({String partialPath, String witnessPath, String destinationPath, int length})?
+      getPublication(String id) {
+    final rows = _db.select('SELECT * FROM publications WHERE download_id = ?', [id]);
+    if (rows.isEmpty) return null;
+    final row = rows.single;
+    return (
+      partialPath: row['partial_path'] as String,
+      witnessPath: row['witness_path'] as String,
+      destinationPath: row['destination_path'] as String,
+      length: row['length'] as int,
+    );
+  }
+
+  List<String> listPublicationIds() => _db.select('SELECT download_id FROM publications')
+      .map((row) => row['download_id'] as String).toList();
+
+  void deletePublication(String id) {
+    _db.execute('DELETE FROM publications WHERE download_id = ?', [id]);
+  }
+
+  /// Retires an active witness without losing its cleanup information.
+  /// A retired witness can never be used to settle a download.
+  void retirePublication(String id) {
+    _db.execute('BEGIN IMMEDIATE;');
+    try {
+      _queuePublicationCleanup(id);
+      deletePublication(id);
+      _db.execute('COMMIT;');
+    } catch (_) {
+      _db.execute('ROLLBACK;');
+      rethrow;
+    }
+  }
+
+  void _queuePublicationCleanup(String id) {
+    _db.execute('''
+      INSERT OR IGNORE INTO publication_cleanup (witness_path, destination_path)
+      SELECT witness_path, destination_path FROM publications WHERE download_id = ?
+    ''', [id]);
+  }
+
+  List<({String witnessPath, String destinationPath})> listPublicationCleanup() =>
+      _db.select('SELECT * FROM publication_cleanup').map((row) => (
+        witnessPath: row['witness_path'] as String,
+        destinationPath: row['destination_path'] as String,
+      )).toList();
+
+  void deletePublicationCleanup(String witnessPath) {
+    _db.execute('DELETE FROM publication_cleanup WHERE witness_path = ?', [witnessPath]);
+  }
+
   void deleteDownload(String id) {
-    _db.execute('DELETE FROM downloads WHERE id = ?', [id]);
+    _db.execute('BEGIN IMMEDIATE;');
+    try {
+      // The foreign key will delete the active journal with the row.
+      _queuePublicationCleanup(id);
+      _db.execute('DELETE FROM downloads WHERE id = ?', [id]);
+      _db.execute('COMMIT;');
+    } catch (_) {
+      _db.execute('ROLLBACK;');
+      rethrow;
+    }
   }
 
   void saveCheckpoint(DownloadRecord record, List<SegmentRecord> segments) {
@@ -294,6 +458,7 @@ class DownloadStore {
       tags: _stringList(row['tags'] as String?),
       partialPath: row['owns_partial'] == 1 ? row['partial_path'] as String : null,
       overwrite: row['overwrite_destination'] == 1,
+      renameDestination: row['rename_destination'] == 1,
       createdAt: DateTime.fromMillisecondsSinceEpoch(
         row['created_at'] as int,
       ),

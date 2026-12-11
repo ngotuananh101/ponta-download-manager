@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:io';
 
 import 'package:download_api/download_api.dart';
 import 'package:flutter/services.dart';
@@ -12,9 +11,10 @@ import 'package:pdm/app/app_header.dart';
 import 'package:pdm/app/snail_icon.dart';
 import 'package:pdm/core/error/failures.dart';
 import 'package:pdm/core/services/drop_target_channel.dart';
-import 'package:pdm/core/services/window_service.dart';
-import 'package:pdm/features/downloads/data/services/download_export.dart';
-import 'package:pdm/features/downloads/data/services/url_list.dart';
+import 'package:pdm/core/providers/file_dialog_providers.dart';
+import 'package:pdm/core/providers/window_action_providers.dart';
+import 'package:pdm/features/downloads/domain/services/download_export.dart';
+import 'package:pdm/features/downloads/domain/services/url_list.dart';
 import 'package:pdm/features/downloads/domain/entities/download.dart';
 import 'package:pdm/features/downloads/presentation/delete_download_dialog.dart';
 import 'package:pdm/features/downloads/presentation/download_details_panel.dart';
@@ -24,16 +24,14 @@ import 'package:pdm/features/downloads/presentation/drop_parsing.dart';
 import 'package:pdm/features/downloads/presentation/file_conflict_dialog.dart';
 import 'package:pdm/features/downloads/presentation/new_download_dialog.dart';
 import 'package:pdm/features/downloads/presentation/text_input_dialog.dart';
+import 'package:pdm/features/downloads/presentation/providers/download_state.dart';
+import 'package:pdm/features/downloads/presentation/providers/download_workflows.dart';
 import 'package:pdm/features/downloads/providers/download_providers.dart';
 import 'package:pdm/shared/widgets/update_dot.dart';
-import 'package:pdm/features/settings/external_tools_providers.dart';
-import 'package:pdm/features/settings/settings_screen.dart';
-import 'package:pdm/features/settings/settings_providers.dart';
 import 'package:pdm/shared/theme/app_theme.dart';
 import 'package:pdm/shared/theme/app_tokens.dart';
 import 'package:pdm/shared/widgets/dashed_border.dart';
 import 'package:pdm/shared/widgets/pdm_dialog.dart';
-import 'package:pdm_engine/pdm_engine.dart';
 
 /// The home screen, laid out like Free Download Manager: a custom
 /// title bar on top, a toolbar (select / sort / filter / Add / search /
@@ -100,7 +98,6 @@ class _DownloadsScreenState extends ConsumerState<DownloadsScreen> {
 
   @override
   Widget build(BuildContext context) {
-    ref.watch(externalToolsStartupCheckProvider);
     final downloads = ref.watch(downloadsProvider);
     return Scaffold(
       body: Column(
@@ -375,7 +372,7 @@ class _DownloadsScreenState extends ConsumerState<DownloadsScreen> {
       child: value == 'settings' ? Consumer(builder: (context, ref, _) => Row(
         mainAxisSize: MainAxisSize.min, children: [
           Text(label, style: AppTextSize.xs.textStyle()),
-          if (ref.watch(externalToolsControllerProvider).hasUpdates) ...[
+          if (ref.watch(settingsHasUpdatesProvider)) ...[
             const SizedBox(width: AppSpacing.s2), const UpdateDot(),
           ],
         ])) : Text(label, style: AppTextSize.xs.textStyle()),
@@ -484,9 +481,7 @@ class _DownloadsScreenState extends ConsumerState<DownloadsScreen> {
       case 'paste-file':
         await _pasteUrlsFromFile();
       case 'settings':
-        await Navigator.of(context).push(MaterialPageRoute<void>(
-          builder: (_) => const SettingsScreen(),
-        ));
+        await ref.read(openSettingsProvider)(context);
       case 'about':
         await showPdmAboutDialog(context: context);
       case 'quit':
@@ -608,7 +603,7 @@ class _DownloadsScreenState extends ConsumerState<DownloadsScreen> {
   /// `.partial`, whose path is not the filePath.
   bool _hasFinishedFile(Download d) {
     final path = d.filePath;
-    return path != null && File(path).existsSync();
+    return path != null && ref.read(downloadFileExistsProvider)(path);
   }
 
   /// Deletes [items]. The saved delete action decides whether the finished
@@ -619,7 +614,7 @@ class _DownloadsScreenState extends ConsumerState<DownloadsScreen> {
     if (items.isEmpty) return;
     var deleteFile = false;
     if (items.any(_hasFinishedFile)) {
-      final action = ref.read(appSettingsProvider).deleteAction;
+      final action = ref.read(downloadDeleteChoiceProvider);
       final decided =
           deleteFileWithoutAsking(action, hasFinishedFile: true);
       if (decided == null) {
@@ -1280,7 +1275,7 @@ class _DownloadsScreenState extends ConsumerState<DownloadsScreen> {
           );
         } else {
           ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(content: Text('You have the latest version')),
+            const SnackBar(content: Text('The remote file has not changed')),
           );
         }
       });
@@ -1319,7 +1314,8 @@ class _DownloadsScreenState extends ConsumerState<DownloadsScreen> {
         },
         (check) {
           final message = check.when(
-            ok: (bytes) => 'File is intact (${formatBytes(bytes)})',
+            ok: (bytes) =>
+                'File size matches (${formatBytes(bytes)}); contents not verified',
             unknownSize: (bytes) =>
                 'File exists (${formatBytes(bytes)}) but the expected '
                 'size is unknown, so the size was not checked',
@@ -1745,24 +1741,19 @@ class _DownloadsScreenState extends ConsumerState<DownloadsScreen> {
   /// and immediate vs scheduled choice. A picked directory is
   /// remembered for the next Save to dropdown, most recent first.
   Future<void> _showNewDownload(ProbeResult probe) async {
-    final settings = ref.read(fileConflictSettingsProvider);
+    final preferences = ref.read(downloadPreferencesProvider);
     final defaultDirectory = ref.read(downloadDirectoryProvider);
     final decision = await showNewDownloadDialog(
       context: context,
       probe: probe,
       defaultDirectory: defaultDirectory,
-      recentDirectories: settings.loadRecentDirectories(),
+      recentDirectories: preferences.loadRecentDirectories(),
+      pickDirectory: ref.read(directoryPickerProvider),
+      freeSpace: ref.read(downloadFreeSpaceProvider),
     );
     if (decision == null || !mounted) return;
-    if (decision.directory != defaultDirectory) {
-      final recent = [
-        decision.directory,
-        ...settings
-            .loadRecentDirectories()
-            .where((d) => d != decision.directory),
-      ].take(5).toList();
-      settings.saveRecentDirectories(recent);
-    }
+    ref.read(rememberDownloadDirectoryProvider)(decision.directory,
+        defaultDirectory: defaultDirectory);
     await _addDownload(
       probe.url,
       directory: decision.directory,
@@ -1780,45 +1771,29 @@ class _DownloadsScreenState extends ConsumerState<DownloadsScreen> {
     String? fileName,
     bool paused = false,
   }) async {
-    final actions = ref.read(downloadsActionsProvider);
-    final settings = ref.read(fileConflictSettingsProvider);
-    final remembered = settings.load();
-    if (remembered != null) {
-      final result = await actions.addDownload(
-        url,
-        directory: directory,
-        fileName: fileName,
-        conflictPolicy: remembered,
-        paused: paused,
-      );
-      result.fold(_showFailure, (_) {});
-      return;
-    }
-    final result = await actions.addDownload(
-      url,
-      directory: directory,
-      fileName: fileName,
-      paused: paused,
-    );
+    final create = ref.read(createDownloadProvider);
+    final remembered = ref.read(downloadPreferencesProvider).loadConflictPolicy();
+    final result = await create(url, directory: directory, fileName: fileName,
+        conflictPolicy: remembered, paused: paused);
     if (!mounted) return;
     final failure = result.fold<Failure?>((f) => f, (_) => null);
     if (failure == null) return;
-    if (failure is! FileExistsFailure) {
+    if (failure is! FileExistsFailure || remembered != null) {
       _showFailure(failure);
       return;
     }
     final decision = await showFileConflictDialog(
       context: context,
       fileName: p.basename(failure.destination),
-      renamedName: p.basename(resolveUniquePath(failure.destination)),
+      renamedName: p.basename(ref.read(suggestUniqueDownloadPathProvider)(failure.destination)),
     );
     if (decision == null || !mounted) return;
-    if (decision.remember) settings.save(decision.policy);
-    final retry = await actions.addDownload(
+    final retry = await create(
       url,
       directory: directory,
       fileName: fileName,
       conflictPolicy: decision.policy,
+      rememberPolicy: decision.remember,
       paused: paused,
     );
     retry.fold(_showFailure, (_) {});
@@ -1832,15 +1807,7 @@ class _DownloadsScreenState extends ConsumerState<DownloadsScreen> {
       _showMessage('No valid URLs found');
       return;
     }
-    final actions = ref.read(downloadsActionsProvider);
-    final policy = ref.read(fileConflictSettingsProvider).load() ??
-        FileConflictPolicy.rename;
-    var added = 0;
-    var failed = 0;
-    for (final url in urls) {
-      final result = await actions.addDownload(url, conflictPolicy: policy);
-      result.fold((_) => failed++, (_) => added++);
-    }
+    final (:added, :failed) = await ref.read(addDownloadBatchProvider)(urls);
     if (!mounted) return;
     _showMessage(
       failed > 0
@@ -1857,6 +1824,7 @@ class _DownloadsScreenState extends ConsumerState<DownloadsScreen> {
     } catch (_) {
       text = null;
     }
+    if (!mounted) return;
     await _addDownloads(parseUrlList(text ?? ''));
   }
 
@@ -1866,11 +1834,12 @@ class _DownloadsScreenState extends ConsumerState<DownloadsScreen> {
     if (path == null || !mounted) return;
     String text;
     try {
-      text = File(path).readAsStringSync();
+      text = await ref.read(readDownloadTextProvider)(path);
     } catch (e) {
       _showMessage('Could not read the file: $e');
       return;
     }
+    if (!mounted) return;
     await _addDownloads(parseUrlList(text));
   }
 
@@ -1889,19 +1858,20 @@ class _DownloadsScreenState extends ConsumerState<DownloadsScreen> {
     if (path == null || !mounted) return;
     String text;
     try {
-      text = File(path).readAsStringSync();
+      text = await ref.read(readDownloadTextProvider)(path);
     } catch (e) {
       _showMessage('Could not read the file: $e');
       return;
     }
+    if (!mounted) return;
     await _addDownloads(parseUrlList(text));
   }
 
   /// Exports the current settings as JSON to a picked file.
   Future<void> _exportSettings() async {
-    final settings = ref.read(fileConflictSettingsProvider);
+    final text = ref.read(exportSettingsTextProvider)();
     final saved = await ref
-        .read(saveFileProvider)('settings.json', settings.exportJson());
+        .read(saveFileProvider)('settings.json', text);
     if (!saved || !mounted) return;
     _showMessage('Settings exported');
   }
@@ -1912,13 +1882,14 @@ class _DownloadsScreenState extends ConsumerState<DownloadsScreen> {
     if (path == null || !mounted) return;
     String text;
     try {
-      text = File(path).readAsStringSync();
+      text = await ref.read(readDownloadTextProvider)(path);
     } catch (_) {
       _showMessage('Could not import settings');
       return;
     }
+    if (!mounted) return;
     try {
-      final imported = await ref.read(appSettingsProvider.notifier).importJson(text);
+      final imported = await ref.read(importSettingsTextProvider)(text);
       _showMessage(imported ? 'Settings imported' : 'Could not import settings');
     } catch (error) {
       _showMessage('Could not import settings: $error');

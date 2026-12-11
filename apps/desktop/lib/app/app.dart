@@ -1,6 +1,8 @@
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:pdm/core/services/window_api.dart';
 import 'package:pdm/features/downloads/presentation/screens/downloads_screen.dart';
+import 'package:pdm/features/settings/presentation/providers/external_tools_controller.dart';
 import 'package:pdm/shared/theme/app_theme.dart';
 import 'package:window_manager/window_manager.dart';
 
@@ -80,7 +82,10 @@ class _PdmAppState extends State<PdmApp> {
         borderRadius: _isMaximized
             ? BorderRadius.zero
             : BorderRadius.circular(10),
-        child: const DownloadsScreen(),
+        child: Consumer(builder: (context, ref, _) {
+          ref.watch(externalToolsStartupCheckProvider);
+          return const DownloadsScreen();
+        }),
       ),
     );
   }

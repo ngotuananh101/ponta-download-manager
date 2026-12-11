@@ -3,17 +3,20 @@ import 'dart:io';
 
 import 'package:download_api/download_api.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:pdm/features/downloads/data/services/file_conflict_settings.dart';
-import 'package:pdm/features/settings/app_settings.dart';
+import 'package:pdm/features/settings/data/json_settings_repository.dart';
+import 'package:pdm/features/settings/data/settings_json_codec.dart';
+import 'package:pdm/features/settings/domain/app_settings.dart';
+
+import 'settings_test_utils.dart';
 
 void main() {
   late Directory temp;
   late File file;
-  late FileConflictSettings store;
+  late JsonSettingsRepository store;
   setUp(() {
     temp = Directory.systemTemp.createTempSync('pdm-settings-');
     file = File('${temp.path}/settings.json');
-    store = FileConflictSettings(filePath: file.path);
+    store = JsonSettingsRepository(filePath: file.path);
   });
   tearDown(() => temp.deleteSync(recursive: true));
 
@@ -37,7 +40,7 @@ void main() {
       'maxConcurrentDownloads': 5,
       'futureKey': 'keep',
     }));
-    store.save(FileConflictPolicy.rename);
+    store.saveConflictPolicy(FileConflictPolicy.rename);
     store.saveRecentDirectories(['/one', '/two']);
     expect(store.loadSettings().maxConcurrentDownloads, 5);
     expect(store.loadSettings().downloadDirectory, temp.path);
@@ -59,15 +62,15 @@ void main() {
     store.saveSettings(settings);
     final exported = store.exportJson();
     file.deleteSync();
-    expect(store.importJson(exported), isTrue);
-    expect(store.loadSettings().toJson(), settings.toJson());
+    expect(importSettings(store, exported), isTrue);
+    expect(SettingsJsonCodec.encode(store.loadSettings()), SettingsJsonCodec.encode(settings));
     expect(store.loadRecentDirectories(), ['/recent']);
-    expect(store.importJson('[]'), isFalse);
-    expect(store.loadSettings().toJson(), settings.toJson());
+    expect(importSettings(store, '[]'), isFalse);
+    expect(SettingsJsonCodec.encode(store.loadSettings()), SettingsJsonCodec.encode(settings));
   });
 
   test('invalid imported values are normalized without throwing', () {
-    expect(store.importJson(jsonEncode({
+    expect(importSettings(store, jsonEncode({
       'downloadDirectory': 'relative',
       'maxConcurrentDownloads': 33,
       'maxConnectionsPerDownload': 1.5,
@@ -86,15 +89,15 @@ void main() {
   });
 
   test('system logging is opt-in and survives persistence and export', () {
-    expect(store.loadSettings().toJson()['systemLoggingEnabled'], isFalse);
-    expect(store.importJson('{"systemLoggingEnabled":true}'), isTrue);
-    expect(store.loadSettings().toJson()['systemLoggingEnabled'], isTrue);
+    expect(SettingsJsonCodec.encode(store.loadSettings())['systemLoggingEnabled'], isFalse);
+    expect(importSettings(store, '{"systemLoggingEnabled":true}'), isTrue);
+    expect(SettingsJsonCodec.encode(store.loadSettings())['systemLoggingEnabled'], isTrue);
     final exported = store.exportJson();
     file.deleteSync();
-    expect(store.importJson(exported), isTrue);
-    expect(store.loadSettings().toJson()['systemLoggingEnabled'], isTrue);
-    store.importJson('{"systemLoggingEnabled":"true"}');
-    expect(store.loadSettings().toJson()['systemLoggingEnabled'], isFalse);
+    expect(importSettings(store, exported), isTrue);
+    expect(SettingsJsonCodec.encode(store.loadSettings())['systemLoggingEnabled'], isTrue);
+    importSettings(store, '{"systemLoggingEnabled":"true"}');
+    expect(SettingsJsonCodec.encode(store.loadSettings())['systemLoggingEnabled'], isFalse);
   });
 
   test('invalid saves are rejected before modifying the file', () {

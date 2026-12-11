@@ -3,7 +3,6 @@ import 'dart:io';
 
 import 'package:flutter/scheduler.dart';
 import 'package:logging/logging.dart';
-import 'package:flutter_riverpod/flutter_riverpod.dart';
 // window_manager 0.6 re-exports nativeapi's windowing API; the tray and window
 // types here all come from nativeapi, so this file names its source directly
 // instead of going through the re-export.
@@ -13,14 +12,16 @@ import 'package:nativeapi/nativeapi.dart';
 import 'package:nativeapi_flutter/nativeapi_flutter.dart' show ImageAsset;
 import 'package:riverpod_annotation/riverpod_annotation.dart';
 
-import '../../features/downloads/domain/entities/download.dart';
-import '../../features/downloads/providers/download_providers.dart';
-import '../../features/settings/settings_providers.dart';
-import 'system_log_providers.dart';
+import '../features/downloads/domain/entities/download.dart';
+import '../features/downloads/providers/download_providers.dart';
+import '../features/settings/presentation/providers/settings_controller.dart';
+import '../features/settings/providers/system_log_providers.dart';
+import '../features/downloads/presentation/providers/download_state.dart';
+import 'providers/engine_runtime_providers.dart';
 import 'window_preferences.dart';
-import 'window_restore.dart';
-import 'linux_desktop_service.dart';
-import 'window_api.dart';
+import '../core/services/window_restore.dart';
+import '../core/services/linux_desktop_service.dart';
+import '../core/services/window_api.dart';
 
 part 'window_service.g.dart';
 
@@ -201,22 +202,9 @@ class WindowService extends _$WindowService {
   }
 
   Future<void> _finishQuit() async {
-    await _stopEngine();
+    await ref.read(stopEngineRuntimeProvider)();
     await ref.read(systemLogServiceProvider).dispose();
     _closeWindow();
-  }
-
-  Future<void> _stopEngine() async {
-    try {
-      await ref.read(downloadDatasourceProvider).dispose();
-    } catch (e) {
-      _log.warning('Failed to dispose the engine on quit: $e');
-    }
-    try {
-      await (await ref.read(engineIpcHostProvider.future)).close();
-    } catch (e) {
-      _log.warning('Failed to close the IPC host on quit: $e');
-    }
   }
 
   /// Brings the window back from the tray.
@@ -317,13 +305,6 @@ class _WindowRestoreHost implements TrayRestoreHost {
 /// A plain provider (not generated) so widget tests can override it
 /// with a recording stub: building the real service starts the tray,
 /// which cannot run in a widget test.
-final minimizeAppProvider = Provider<Future<void> Function()>(
-  (ref) => () => ref.read(windowServiceProvider.notifier).minimizeWindow(),
-);
-
-final quitAppProvider = Provider<Future<void> Function()>(
-  (ref) => () => ref.read(windowServiceProvider.notifier).quit(),
-);
 
 /// Owns every native wrapper created for one context menu.
 ///

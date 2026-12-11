@@ -1,28 +1,35 @@
+import 'package:pdm/app/providers/feature_bindings.dart';
 import 'dart:io';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_riverpod/misc.dart' show Override;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:pdm/features/settings/providers/settings_dependencies.dart';
 import 'package:pdm/core/services/browser_extension_installer.dart';
-import 'package:pdm/core/services/system_log_providers.dart';
+import 'package:pdm/features/settings/providers/system_log_providers.dart';
 import 'package:pdm/core/services/system_log_service.dart';
 import 'package:pdm/core/services/system_log_state.dart';
-import 'package:pdm/features/downloads/data/services/file_conflict_settings.dart';
+import 'package:pdm/features/settings/data/json_settings_repository.dart';
 import 'package:pdm/features/downloads/presentation/screens/downloads_screen.dart';
+import 'package:pdm/features/downloads/presentation/providers/download_state.dart';
+import 'package:pdm/core/providers/file_dialog_providers.dart';
 import 'package:pdm/features/downloads/providers/download_providers.dart';
-import 'package:pdm/features/settings/app_settings.dart';
-import 'package:pdm/features/settings/browser_integration.dart';
-import 'package:pdm/features/settings/settings_screen.dart';
+import 'package:pdm/features/settings/domain/app_settings.dart';
+import 'package:pdm/features/settings/domain/browser_integration_snapshot.dart';
+import 'package:pdm/features/settings/presentation/browser_integration_section.dart';
+import 'package:pdm/features/settings/presentation/providers/browser_integration_status.dart';
+import 'package:pdm/features/settings/presentation/settings_screen.dart';
 import 'package:pdm/shared/theme/app_theme.dart';
 
 void main() {
   late Directory temp;
-  late FileConflictSettings store;
+  late String settingsPath;
+  JsonSettingsRepository store() => JsonSettingsRepository(filePath: settingsPath);
   late BrowserIntegrationSnapshot snapshot;
   setUp(() {
     temp = Directory.systemTemp.createTempSync('pdm-settings-ui-');
-    store = FileConflictSettings(filePath: '${temp.path}/settings.json');
+    settingsPath = '${temp.path}/settings.json';
     snapshot = const BrowserIntegrationSnapshot(
       statuses: [
         BrowserExtensionStatus(
@@ -46,7 +53,8 @@ void main() {
       addTearDown(tester.view.resetDevicePixelRatio);
     }
     await tester.pumpWidget(ProviderScope(overrides: [
-      fileConflictSettingsProvider.overrideWithValue(store),
+      ...featureBindings(),
+      settingsFilePathProvider.overrideWithValue(settingsPath),
       downloadDirectoryResolverProvider.overrideWithValue(() => '${temp.path}/os'),
       directoryPickerProvider.overrideWithValue(picker ?? () async => null),
       dropTargetEnabledProvider.overrideWithValue(false),
@@ -82,13 +90,13 @@ void main() {
     await tester.enterText(find.byKey(const Key('connections-per-download')), '16');
     await tester.tap(find.text('Save'));
     await tester.pumpAndSettle();
-    expect(store.loadSettings().maxConcurrentDownloads, 5);
-    expect(store.loadSettings().maxConnectionsPerDownload, 16);
+    expect(store().loadSettings().maxConcurrentDownloads, 5);
+    expect(store().loadSettings().maxConnectionsPerDownload, 16);
     expect(find.byType(SettingsScreen), findsNothing);
   });
 
   testWidgets('prefill, cancelled picker, and Cancel leave settings unchanged', (tester) async {
-    store.saveSettings(AppSettings(downloadDirectory: temp.path,
+    store().saveSettings(AppSettings(downloadDirectory: temp.path,
       maxConcurrentDownloads: 7, windowAction: WindowAction.quit));
     await open(tester);
     expect(tester.widget<TextFormField>(find.byKey(const Key('concurrent-downloads')))
@@ -100,7 +108,7 @@ void main() {
     await tester.enterText(find.byKey(const Key('concurrent-downloads')), '10');
     await tester.tap(find.text('Cancel'));
     await tester.pumpAndSettle();
-    expect(store.loadSettings().maxConcurrentDownloads, 7);
+    expect(store().loadSettings().maxConcurrentDownloads, 7);
   });
 
   testWidgets('invalid limits cannot persist and errors stay visible', (tester) async {
@@ -128,7 +136,7 @@ void main() {
   testWidgets('failed save retains draft and reports the write error', (tester) async {
     final blocked = '${temp.path}/blocked';
     Directory(blocked).createSync();
-    store = FileConflictSettings(filePath: blocked);
+    settingsPath = blocked;
     await open(tester);
     await tester.enterText(find.byKey(const Key('concurrent-downloads')), '9');
     await tester.tap(find.text('Save'));
@@ -177,7 +185,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('Save'));
     await tester.pumpAndSettle();
-    expect(store.loadSettings().deleteAction, DeleteAction.deleteFile);
+    expect(store().loadSettings().deleteAction, DeleteAction.deleteFile);
   });
 
   testWidgets('System logging stays a draft until Save and persists the toggle', (tester) async {
@@ -187,7 +195,7 @@ void main() {
     await tester.ensureVisible(toggle);
     await tester.tap(toggle);
     await tester.pumpAndSettle();
-    expect(store.loadSettings().toJson()['systemLoggingEnabled'], isFalse);
+    expect(store().loadSettings().systemLoggingEnabled, isFalse);
     expect(find.byKey(const Key('system-logging-session-state')), findsOneWidget);
     await tester.tap(find.text('Cancel'));
     await tester.pumpAndSettle();
@@ -200,12 +208,12 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('Save'));
     await tester.pumpAndSettle();
-    expect(store.loadSettings().toJson()['systemLoggingEnabled'], isTrue);
+    expect(store().loadSettings().systemLoggingEnabled, isTrue);
   });
 
   testWidgets('a runtime logging failure shows the session-only state and retries on Save',
       (tester) async {
-    store.saveSettings(const AppSettings(systemLoggingEnabled: true));
+    store().saveSettings(const AppSettings(systemLoggingEnabled: true));
     // The real file-failure path is covered in system_log_state_test.dart.
     // Here a scriptable service stands in for it so the widget test stays in
     // fake async: it starts inactive with the error the service publishes,
@@ -229,7 +237,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(service.state.active, isTrue);
     expect(service.state.error, isNull);
-    expect(store.loadSettings().systemLoggingEnabled, isTrue);
+    expect(store().loadSettings().systemLoggingEnabled, isTrue);
   });
 
   testWidgets('saving from System persists download fields edited earlier',
@@ -240,7 +248,7 @@ void main() {
     await chooseSection(tester, 'System');
     await tester.tap(find.text('Save'));
     await tester.pumpAndSettle();
-    expect(store.loadSettings().maxConcurrentDownloads, 6);
+    expect(store().loadSettings().maxConcurrentDownloads, 6);
   });
 
   testWidgets('Browser integration is a settings section with a retry',

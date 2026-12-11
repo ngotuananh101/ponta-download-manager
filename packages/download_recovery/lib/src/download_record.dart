@@ -23,6 +23,7 @@ class DownloadRecord {
     this.tags = const [],
     String? partialPath,
     this.overwrite = false,
+    this.renameDestination = false,
     DateTime? createdAt,
     DateTime? updatedAt,
   })  : _ownedPartialPath = partialPath,
@@ -61,6 +62,7 @@ class DownloadRecord {
   bool get hasOwnedPartialPath => _ownedPartialPath != null;
   String get partialPath => _ownedPartialPath ?? '$destinationPath.partial';
   final bool overwrite;
+  final bool renameDestination;
 
   DownloadRecord copyWith({
     String? id,
@@ -83,6 +85,7 @@ class DownloadRecord {
     List<String>? tags,
     String? partialPath,
     bool? overwrite,
+    bool? renameDestination,
     DateTime? createdAt,
     DateTime? updatedAt,
   }) {
@@ -106,6 +109,7 @@ class DownloadRecord {
       tags: tags ?? this.tags,
       partialPath: partialPath ?? _ownedPartialPath,
       overwrite: overwrite ?? this.overwrite,
+      renameDestination: renameDestination ?? this.renameDestination,
       createdAt: createdAt ?? this.createdAt,
       updatedAt: updatedAt ?? this.updatedAt,
     );
@@ -131,6 +135,7 @@ class DownloadRecord {
         other.errorMessage == errorMessage &&
         other._ownedPartialPath == _ownedPartialPath &&
         other.overwrite == overwrite &&
+        other.renameDestination == renameDestination &&
         _sameList(other.mirrors, mirrors) &&
         _sameList(other.tags, tags);
   }
@@ -162,6 +167,7 @@ class DownloadRecord {
         errorMessage,
         _ownedPartialPath,
         overwrite,
+        renameDestination,
         Object.hashAll(mirrors),
         Object.hashAll(tags),
       );

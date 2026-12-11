@@ -5,19 +5,19 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 import 'package:pdm/app/app_header.dart';
-import 'package:pdm/core/services/autostart_service.dart';
-import 'package:pdm/core/services/system_log_providers.dart';
 import 'package:flutter/services.dart' show Clipboard, ClipboardData;
-import 'package:pdm/core/services/window_service.dart';
-import 'package:pdm/features/downloads/providers/download_providers.dart';
+import 'package:pdm/core/providers/window_action_providers.dart';
+import 'package:pdm/core/providers/file_dialog_providers.dart';
 import 'package:pdm/shared/theme/app_tokens.dart';
 import 'package:pdm/shared/widgets/pdm_dialog.dart';
-import 'app_settings.dart';
-import 'browser_integration.dart';
+import '../domain/app_settings.dart';
+import '../providers/settings_dependencies.dart';
+import 'browser_integration_section.dart';
 import 'package:pdm/shared/widgets/update_dot.dart';
-import 'external_tools_providers.dart';
+import 'providers/external_tools_controller.dart';
 import 'external_tools_section.dart';
-import 'settings_providers.dart';
+import 'providers/settings_controller.dart';
+import '../providers/settings_runtime_dependencies.dart';
 
 /// The Settings window: a section list on the left, the selected section on
 /// the right. Edits stay in a draft; Save persists them, Cancel or Back
@@ -62,7 +62,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   void initState() {
     super.initState();
     // The conflict dialog can update storage outside the settings notifier.
-    final settings = ref.read(fileConflictSettingsProvider).loadSettings();
+    final settings = ref.read(settingsRepositoryProvider).loadSettings();
     _systemFolder = settings.downloadDirectory == null;
     _folder = TextEditingController(text: settings.downloadDirectory ??
       ref.read(downloadDirectoryResolverProvider)());
@@ -302,8 +302,9 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   }
 
   Widget _buildSystem() {
-    final canEnableAutostart = ref.watch(autostartServiceProvider).canEnable;
-    final logService = ref.read(systemLogServiceProvider);
+    final canEnableAutostart = ref.watch(autostartAvailableProvider);
+    final logStatus = ref.watch(settingsLogStatusProvider);
+    final logPath = ref.watch(settingsLogPathProvider);
     return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
       SwitchListTile(contentPadding: EdgeInsets.zero,
         title: const Text('Launch at system startup'),
@@ -322,9 +323,9 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
       // The switch shows the saved preference; the runtime state can differ
       // after a write failure (logging stops for this session) or before a
       // draft change is saved. Both facts must be visible.
-      ListenableBuilder(listenable: logService.status,
+      ListenableBuilder(listenable: logStatus.changes,
         builder: (context, _) {
-          final runtime = logService.state;
+          final runtime = logStatus.read();
           return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
             if (_systemLoggingEnabled != runtime.active)
               Text(
@@ -342,7 +343,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
               Text(runtime.error!, key: const Key('system-logging-error'),
                 style: AppTextSize.xs.textStyle(
                   color: Theme.of(context).colorScheme.error)),
-            SelectableText(logService.filePath, key: const Key('log-path'),
+            SelectableText(logPath, key: const Key('log-path'),
               style: AppTextSize.xs.textStyle()),
             Align(alignment: Alignment.centerLeft,
               child: TextButton(onPressed: _saving ? null : _copyLogPath,
@@ -372,7 +373,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
 
   Future<void> _copyLogPath() async {
     try {
-      await Clipboard.setData(ClipboardData(text: ref.read(systemLogServiceProvider).filePath));
+      await Clipboard.setData(ClipboardData(text: ref.read(settingsLogPathProvider)));
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(content: Text('Log path copied')));

@@ -2,9 +2,6 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:download_api/download_api.dart';
-import 'package:download_transport/src/download_transport.dart';
-import 'package:download_transport/src/range_validation.dart';
-import 'package:download_transport/src/resource_info.dart';
 import 'package:logging/logging.dart';
 
 final _log = Logger('HttpTransport');
@@ -139,6 +136,9 @@ class HttpTransport implements DownloadTransport {
     int? start,
     int? end,
     String? ifRange,
+    Uri? expectedFinalUrl,
+    int? expectedTotalBytes,
+    void Function(int? contentLength)? onFullResponse,
     Map<String, String>? headers,
   }) async* {
     final requestHeaders = <String, String>{...?headers};
@@ -151,12 +151,16 @@ class HttpTransport implements DownloadTransport {
     }
     final response = await _openResponse(url, requestHeaders);
     if (response.statusCode == HttpStatus.partialContent) {
-      final violation = _contentRangeViolation(
-        response,
-        start: start,
-        end: end,
-        ifRange: ifRange,
-      );
+      final violation = expectedFinalUrl != null &&
+              _finalUrl(url, response) != expectedFinalUrl
+          ? 'Server answered 206 from a different resource URL'
+          : _contentRangeViolation(
+              response,
+              start: start,
+              end: end,
+              ifRange: ifRange,
+              expectedTotalBytes: expectedTotalBytes,
+            );
       if (violation != null) {
         // Never yield bytes from a 206 that was not requested, serves a
         // different range, or carries a stale validator: the task would
@@ -185,6 +189,8 @@ class HttpTransport implements DownloadTransport {
           'Server ignored Range and returned 200',
         );
       }
+      final length = response.headers.contentLength;
+      onFullResponse?.call(length >= 0 ? length : null);
       yield* _withNetworkErrors(response);
     } else {
       final retryAfterHeader = response.headers.value('retry-after');
@@ -220,6 +226,7 @@ class HttpTransport implements DownloadTransport {
     required int? start,
     required int? end,
     String? ifRange,
+    int? expectedTotalBytes,
   }) {
     if (start == null) {
       return 'Server answered 206 for a request without a Range';
@@ -233,6 +240,9 @@ class HttpTransport implements DownloadTransport {
         (end != null && parsed.$2 != end)) {
       return 'Server answered 206 with a Content-Range that does not match '
           'the requested range';
+    }
+    if (expectedTotalBytes != null && parsed.$3 != expectedTotalBytes) {
+      return 'Server answered 206 with a different total length';
     }
     final strongIfRange = _strongIfRange(ifRange);
     if (strongIfRange != null) {

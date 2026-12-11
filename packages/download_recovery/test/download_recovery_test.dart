@@ -5,7 +5,6 @@ import 'package:download_api/download_api.dart';
 import 'package:sqlite3/sqlite3.dart';
 import 'package:download_core/download_core.dart';
 import 'package:download_recovery/download_recovery.dart';
-import 'package:download_transport/download_transport.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
@@ -71,6 +70,9 @@ class _FakeTransport implements DownloadTransport {
     int? start,
     int? end,
     String? ifRange,
+    Uri? expectedFinalUrl,
+    int? expectedTotalBytes,
+    void Function(int? contentLength)? onFullResponse,
     Map<String, String>? headers,
   }) async* {
     openedRanges.add((start: start ?? 0, end: end, ifRange: ifRange));
@@ -259,6 +261,46 @@ void main() {
       final reread = store.getDownload('dl-1')!;
       expect(reread.mirrors, ['http://127.0.0.1:9/m.bin']);
       expect(reread.tags, ['iso']);
+    });
+
+    test('v3 migration tolerates existing columns without losing records', () {
+      final dir = Directory.systemTemp.createTempSync('pdm-migrate-');
+      addTearDown(() => dir.deleteSync(recursive: true));
+      for (final missingColumn in [false, true]) {
+        final path = p.join(dir.path, 'pdm-$missingColumn.db');
+        final partialPath = p.join(dir.path, 'owned.partial');
+        final store = DownloadStore.open(path);
+        store.upsertDownload(makeRecord(downloadedBytes: 12).copyWith(
+          partialPath: partialPath,
+          overwrite: true,
+        ));
+        store.close();
+
+        // An older binary resets the version without removing the columns.
+        final downgraded = sqlite3.open(path);
+        if (missingColumn) {
+          downgraded.execute('ALTER TABLE downloads DROP COLUMN overwrite_destination');
+        }
+        downgraded.userVersion = 2;
+        downgraded.close();
+
+        final reopened = DownloadStore.open(path);
+        try {
+          final record = reopened.getDownload('dl-1')!;
+          expect(record.downloadedBytes, 12);
+          expect(record.partialPath, partialPath);
+          expect(record.hasOwnedPartialPath, isTrue);
+          expect(record.overwrite, !missingColumn);
+        } finally {
+          reopened.close();
+        }
+        final migrated = sqlite3.open(path);
+        try {
+          expect(migrated.userVersion, 4);
+        } finally {
+          migrated.close();
+        }
+      }
     });
 
     test('a half-migrated v1 database opens and finishes migrating', () {

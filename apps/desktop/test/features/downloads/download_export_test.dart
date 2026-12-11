@@ -1,5 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:pdm/features/downloads/data/services/download_export.dart';
+import 'package:pdm/features/downloads/domain/services/download_export.dart';
 import 'package:pdm/features/downloads/domain/entities/download.dart';
 
 void main() {

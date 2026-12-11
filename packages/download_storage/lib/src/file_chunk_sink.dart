@@ -140,7 +140,11 @@ class FileChunkSink implements ChunkSink {
 
   /// Publishes the partial atomically, replacing only when requested.
   /// [expectedLength] trims a stale tail from a restarted transfer.
-  Future<File> finish({int? expectedLength}) async {
+  Future<File> finish({
+    int? expectedLength,
+    void Function()? beforePublish,
+    void Function()? afterPublish,
+  }) async {
     if (_finished) {
       return File(filePath);
     }
@@ -165,15 +169,17 @@ class FileChunkSink implements ChunkSink {
         }
       }
     }
+    beforePublish?.call();
     if (_overwrite) {
-      if (await File(filePath).exists()) {
+      if (File(filePath).existsSync()) {
         _log.warning('Overwriting existing destination $filePath');
       }
-      await partial.rename(filePath);
+      partial.renameSync(filePath);
     } else {
       publishWithoutReplacing(partial, filePath);
     }
     _finished = true;
+    afterPublish?.call();
     _log.fine('Finished $partialPath -> $filePath');
     return File(filePath);
   }

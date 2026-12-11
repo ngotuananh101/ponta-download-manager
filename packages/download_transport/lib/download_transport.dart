@@ -1,4 +1,4 @@
-export 'src/download_transport.dart';
+export 'package:download_api/download_api.dart'
+    show DownloadTransport, RangeValidation, ResourceInfo;
+
 export 'src/http_transport.dart';
-export 'src/range_validation.dart';
-export 'src/resource_info.dart';

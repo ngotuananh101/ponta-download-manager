@@ -7,6 +7,16 @@ import 'package:download_api/src/models/download_segment.dart';
 import 'package:download_api/src/models/integrity_result.dart';
 import 'package:download_api/src/models/yt_dlp_probe_result.dart';
 
+/// Durable browser handoffs, separate from ordinary create requests.
+abstract interface class DownloadHandoffEngine {
+  Future<String> createDownloadOnce(String handoffId, CreateDownloadRequest request);
+
+  /// Returns the accepted download ID, or durably rejects a future create
+  /// with this key before reporting that the browser may resume. Throws
+  /// if the receipt can no longer be confirmed (for example, after expiry).
+  String? resolveDownloadHandoff(String handoffId);
+}
+
 /// Application-level engine API (docs/architecture.md §16).
 /// The UI talks to this interface, never to internal segment workers.
 abstract interface class DownloadEngine {

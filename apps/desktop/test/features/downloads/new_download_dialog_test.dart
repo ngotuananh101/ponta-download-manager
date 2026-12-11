@@ -32,8 +32,8 @@ Future<void> openDialog(
                 probe: probe,
                 defaultDirectory: defaultDirectory,
                 recentDirectories: recentDirectories,
-                pickDirectory: pickDirectory,
-                freeSpace: freeSpace,
+                pickDirectory: pickDirectory ?? () async => null,
+                freeSpace: freeSpace ?? (_) async => null,
               ),
             );
           },
