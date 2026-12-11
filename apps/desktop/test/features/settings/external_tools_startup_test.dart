@@ -4,7 +4,7 @@ import 'package:download_external/download_external.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:pdm/features/settings/external_tools_providers.dart';
+import 'package:pdm/features/settings/presentation/providers/external_tools_controller.dart';
 import 'package:pdm/shared/widgets/update_dot.dart';
 
 import '../../widget_test.dart' as fixture;

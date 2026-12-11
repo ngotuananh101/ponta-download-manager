@@ -2,20 +2,20 @@ import 'dart:io';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:logging/logging.dart';
-import 'package:pdm/core/services/system_log_providers.dart';
+import 'package:pdm/features/settings/providers/settings_dependencies.dart';
+import 'package:pdm/features/settings/providers/system_log_providers.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pdm/core/services/autostart_service.dart';
-import 'package:pdm/features/downloads/data/services/file_conflict_settings.dart';
-import 'package:pdm/features/downloads/providers/download_providers.dart';
-import 'package:pdm/features/settings/app_settings.dart';
-import 'package:pdm/features/settings/settings_providers.dart';
+import 'package:pdm/features/settings/data/json_settings_repository.dart';
+import 'package:pdm/features/settings/domain/app_settings.dart';
+import 'package:pdm/features/settings/presentation/providers/settings_controller.dart';
 
 void main() {
   test('saved logging preference applies live and reloads on startup', () async {
     final temp = Directory.systemTemp.createTempSync('pdm-log-prefs-');
-    final store = FileConflictSettings(filePath: '${temp.path}/settings.json');
+    final settingsPath = '${temp.path}/settings.json';
     final container = ProviderContainer(overrides: [
-      fileConflictSettingsProvider.overrideWithValue(store),
+      settingsFilePathProvider.overrideWithValue(settingsPath),
     ]);
     final service = container.read(systemLogServiceProvider);
     try {
@@ -35,10 +35,11 @@ void main() {
 
   test('persisted logging starts before the settings notifier or engine is read', () async {
     final temp = Directory.systemTemp.createTempSync('pdm-log-startup-');
-    final store = FileConflictSettings(filePath: '${temp.path}/settings.json');
-    store.importJson('{"systemLoggingEnabled":true}');
+    final settingsPath = '${temp.path}/settings.json';
+    final store = JsonSettingsRepository(filePath: settingsPath);
+    store.saveSettings(const AppSettings(systemLoggingEnabled: true));
     final container = ProviderContainer(overrides: [
-      fileConflictSettingsProvider.overrideWithValue(store),
+      settingsFilePathProvider.overrideWithValue(settingsPath),
     ]);
     final service = container.read(systemLogServiceProvider);
     try {
@@ -58,7 +59,7 @@ void main() {
     final blocked = '${temp.path}/settings.json';
     Directory(blocked).createSync();
     final container = ProviderContainer(overrides: [
-      fileConflictSettingsProvider.overrideWithValue(FileConflictSettings(filePath: blocked)),
+      settingsFilePathProvider.overrideWithValue(blocked),
     ]);
     final service = container.read(systemLogServiceProvider);
     try {
@@ -77,9 +78,10 @@ void main() {
       () async {
     final temp = Directory.systemTemp.createTempSync('pdm-log-runtime-');
     addTearDown(() => temp.deleteSync(recursive: true));
-    final store = FileConflictSettings(filePath: '${temp.path}/settings.json');
+    final settingsPath = '${temp.path}/settings.json';
+    final store = JsonSettingsRepository(filePath: settingsPath);
     final container = ProviderContainer.test(overrides: [
-      fileConflictSettingsProvider.overrideWithValue(store),
+      settingsFilePathProvider.overrideWithValue(settingsPath),
     ]);
     final service = container.read(systemLogServiceProvider);
     await container.read(appSettingsProvider.notifier)
@@ -99,7 +101,7 @@ void main() {
     // retries it. While the destination is still unwritable that retry fails
     // visibly instead of pretending logging is active.
     final blockedAgain = ProviderContainer.test(overrides: [
-      fileConflictSettingsProvider.overrideWithValue(store),
+      settingsFilePathProvider.overrideWithValue(settingsPath),
     ]);
     addTearDown(blockedAgain.dispose);
     final blockedService = blockedAgain.read(systemLogServiceProvider);
@@ -109,7 +111,7 @@ void main() {
     // Once the destination works again, the stored preference applies.
     Directory(service.filePath).deleteSync();
     final fresh = ProviderContainer.test(overrides: [
-      fileConflictSettingsProvider.overrideWithValue(store),
+      settingsFilePathProvider.overrideWithValue(settingsPath),
     ]);
     addTearDown(fresh.dispose);
     final restarted = fresh.read(systemLogServiceProvider);
@@ -120,9 +122,9 @@ void main() {
   test('re-enabling through a save clears a session write failure', () async {
     final temp = Directory.systemTemp.createTempSync('pdm-log-retry-');
     addTearDown(() => temp.deleteSync(recursive: true));
-    final store = FileConflictSettings(filePath: '${temp.path}/settings.json');
+    final settingsPath = '${temp.path}/settings.json';
     final container = ProviderContainer.test(overrides: [
-      fileConflictSettingsProvider.overrideWithValue(store),
+      settingsFilePathProvider.overrideWithValue(settingsPath),
     ]);
     final service = container.read(systemLogServiceProvider);
     await container.read(appSettingsProvider.notifier)
@@ -144,9 +146,10 @@ void main() {
   test('saved and imported preferences publish only after persistence', () async {
     final temp = Directory.systemTemp.createTempSync('pdm-prefs-');
     addTearDown(() => temp.deleteSync(recursive: true));
-    final store = FileConflictSettings(filePath: '${temp.path}/settings.json');
+    final settingsPath = '${temp.path}/settings.json';
+    final store = JsonSettingsRepository(filePath: settingsPath);
     final container = ProviderContainer.test(overrides: [
-      fileConflictSettingsProvider.overrideWithValue(store),
+      settingsFilePathProvider.overrideWithValue(settingsPath),
     ]);
     await container.read(appSettingsProvider.notifier).save(
       const AppSettings(maxConcurrentDownloads: 7));
@@ -163,9 +166,10 @@ void main() {
   test('failed registration never persists or publishes enabled preference', () async {
     final temp = Directory.systemTemp.createTempSync('pdm-prefs-');
     addTearDown(() => temp.deleteSync(recursive: true));
-    final store = FileConflictSettings(filePath: '${temp.path}/settings.json');
+    final settingsPath = '${temp.path}/settings.json';
+    final store = JsonSettingsRepository(filePath: settingsPath);
     final container = ProviderContainer.test(overrides: [
-      fileConflictSettingsProvider.overrideWithValue(store),
+      settingsFilePathProvider.overrideWithValue(settingsPath),
       autostartServiceProvider.overrideWithValue(AutostartService(
         platform: 'windows', isRelease: true,
         runProcess: (_, args) async => ProcessResult(1, 5, '', 'denied'),
@@ -183,7 +187,7 @@ void main() {
     final blocked = '${temp.path}/blocked';
     Directory(blocked).createSync();
     final container = ProviderContainer.test(overrides: [
-      fileConflictSettingsProvider.overrideWithValue(FileConflictSettings(filePath: blocked)),
+      settingsFilePathProvider.overrideWithValue(blocked),
       autostartServiceProvider.overrideWithValue(AutostartService(
         platform: 'linux', isRelease: true, executable: '/opt/pdm',
         environment: {'XDG_CONFIG_HOME': temp.path},

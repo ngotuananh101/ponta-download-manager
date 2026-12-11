@@ -12,7 +12,32 @@ class _PendingRequest {
   final int bytes;
   final int priority;
   final int sequence;
-  final completer = Completer<void>();
+  final completer = Completer<bool>();
+  bool charged = false;
+}
+
+/// A provisional grant. Cancel before using it to remove a queued
+/// request or return a grant that has not been spent.
+class TokenReservation {
+  TokenReservation(this.ready, this._cancel, [this._commit]);
+
+  final Future<bool> ready;
+  void Function()? _cancel;
+  void Function()? _commit;
+
+  void commit() {
+    final commit = _commit;
+    _commit = null;
+    _cancel = null;
+    commit?.call();
+  }
+
+  void cancel() {
+    final cancel = _cancel;
+    _cancel = null;
+    _commit = null;
+    cancel?.call();
+  }
 }
 
 /// A token bucket (docs/architecture.md §10). Tokens refill at
@@ -78,15 +103,17 @@ class TokenBucket {
     _pump();
   }
 
-  Future<void> acquire(int bytes, {int priority = 0}) {
+  Future<void> acquire(int bytes, {int priority = 0}) async {
+    final reservation = reserve(bytes, priority: priority);
+    await reservation.ready;
+    reservation.commit();
+  }
+
+  TokenReservation reserve(int bytes, {int priority = 0}) {
     if (_rate == null) {
-      return Future.value();
+      return TokenReservation(Future.value(true), () {});
     }
     _refill();
-    if (_pending.isEmpty && _tokens >= bytes) {
-      _tokens -= bytes;
-      return Future.value();
-    }
     final request = _PendingRequest(
       bytes: bytes,
       priority: priority,
@@ -101,7 +128,16 @@ class TokenBucket {
     }
     _pending.insert(index, request);
     _pump();
-    return request.completer.future;
+    return TokenReservation(request.completer.future, () {
+      if (_pending.remove(request)) {
+        request.completer.complete(false);
+      } else if (request.charged && _rate != null) {
+        _refill();
+        _tokens = min(max(_capacity, request.bytes.toDouble()),
+            _tokens + request.bytes);
+      }
+      _pump();
+    });
   }
 
   void dispose() {
@@ -128,11 +164,20 @@ class TokenBucket {
     }
     // Tokens may accumulate past the burst when a pending request is
     // larger than the burst; otherwise it could never be served.
+    final capacity = _capacity;
+    // A returned oversized grant stays spendable after its request
+    // leaves the queue, but it cannot increase the idle refill cap.
+    if (_tokens < capacity) {
+      _tokens = min(capacity, _tokens + _rate! * dt);
+    }
+  }
+
+  double get _capacity {
     var cap = _burst.toDouble();
     for (final request in _pending) {
       cap = max(cap, request.bytes.toDouble());
     }
-    _tokens = min(cap, _tokens + _rate! * dt);
+    return cap;
   }
 
   void _pump() {
@@ -142,7 +187,7 @@ class TokenBucket {
       _timer?.cancel();
       _timer = null;
       for (final request in pending) {
-        request.completer.complete();
+        request.completer.complete(true);
       }
       return;
     }
@@ -155,8 +200,9 @@ class TokenBucket {
       final request = _pending[i];
       if (_tokens >= request.bytes) {
         _tokens -= request.bytes;
+        request.charged = true;
         _pending.removeAt(i);
-        request.completer.complete();
+        request.completer.complete(true);
         // Do not advance i: the next request shifted into this slot.
       } else {
         i++;

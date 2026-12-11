@@ -2,10 +2,21 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:download_api/download_api.dart';
+import 'package:download_api/download_api.dart' as api;
 import 'package:download_transport/download_transport.dart';
+import 'package:download_transport/download_transport.dart' as adapter;
 import 'package:test/test.dart';
 
 void main() {
+  test('adapter barrel re-exports the API port and response types', () {
+    expect(adapter.DownloadTransport, api.DownloadTransport);
+    expect(adapter.ResourceInfo, api.ResourceInfo);
+    expect(adapter.RangeValidation, api.RangeValidation);
+    final transport = HttpTransport();
+    addTearDown(transport.close);
+    expect(transport, isA<api.DownloadTransport>());
+  });
+
   late HttpServer server;
   late HttpTransport transport;
   late Uri base;

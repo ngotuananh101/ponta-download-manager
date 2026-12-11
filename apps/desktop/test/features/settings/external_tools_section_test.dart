@@ -2,8 +2,8 @@ import 'package:download_external/download_external.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:pdm/features/settings/external_tools_providers.dart';
-import 'package:pdm/features/settings/external_tools_section.dart';
+import 'package:pdm/features/settings/presentation/providers/external_tools_controller.dart';
+import 'package:pdm/features/settings/presentation/external_tools_section.dart';
 import 'package:pdm/shared/widgets/pdm_dialog.dart';
 
 class _Controller extends ExternalToolsController {

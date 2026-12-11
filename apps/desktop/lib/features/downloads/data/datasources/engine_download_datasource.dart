@@ -337,10 +337,11 @@ class EngineDownloadDatasource {
     return last.isNotEmpty ? last : 'download';
   }
 
-  Future<void> dispose() async {
-    if (_disposed) {
-      return;
-    }
+  Future<void>? _disposeFuture;
+
+  Future<void> dispose() => _disposeFuture ??= _dispose();
+
+  Future<void> _dispose() async {
     _disposed = true;
     _progressTimer?.cancel();
     await _eventSub?.cancel();

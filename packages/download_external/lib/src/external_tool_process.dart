@@ -1,5 +1,9 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
+
+typedef ToolProcessRunner = Future<ProcessResult> Function(
+  String executable, List<String> arguments);
 
 /// Starts an external tool for a bounded health check.
 typedef ExternalToolProcessStarter = Future<Process> Function(
@@ -14,6 +18,8 @@ Future<ProcessResult> runExternalToolProcess(
   List<String> arguments, {
   Duration timeout = const Duration(seconds: 10),
   ExternalToolProcessStarter? startProcess,
+  Encoding stdoutEncoding = systemEncoding,
+  Encoding stderrEncoding = systemEncoding,
 }) async {
   final starter = startProcess ?? Process.start;
   final stopwatch = Stopwatch()..start();
@@ -34,8 +40,8 @@ Future<ProcessResult> runExternalToolProcess(
     throw TimeoutException('Tool health check timed out', timeout);
   });
 
-  final stdout = StreamIterator(process.stdout.transform(const SystemEncoding().decoder));
-  final stderr = StreamIterator(process.stderr.transform(const SystemEncoding().decoder));
+  final stdout = StreamIterator(process.stdout.transform(stdoutEncoding.decoder));
+  final stderr = StreamIterator(process.stderr.transform(stderrEncoding.decoder));
   var exited = false;
   final exit = process.exitCode.then((code) {
     exited = true;

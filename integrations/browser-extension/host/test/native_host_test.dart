@@ -236,28 +236,46 @@ void main() {
       verifyNever(() => client.createDownload(any()));
     });
 
-    test('a connection-closed failure is retried once and then succeeds',
+    test('retries a durable handoff once with the same id after a lost reply',
         () async {
       var calls = 0;
-      when(() => client.createDownload(any())).thenAnswer((_) async {
+      when(() => client.createDownloadOnce('r1', any())).thenAnswer((_) async {
         calls++;
         if (calls == 1) {
           throw const DownloadError('connection-closed', 'down');
         }
-        return info();
+        return 'dl-1';
       });
       final replies = await runWith(host(), [
         {
-          'type': 'download.create',
+          'type': 'handoff.create',
           'id': 'r1',
           'url': 'http://127.0.0.1:9/f.bin',
         },
       ]);
-      expect(replies.single['ok'], isTrue);
-      verify(() => client.createDownload(any())).called(2);
+      expect(replies.single, {'id': 'r1', 'ok': true, 'downloadId': 'dl-1'});
+      verify(() => client.createDownloadOnce('r1', any())).called(2);
     });
 
-    test('a client that always fails replies with the engine code',
+    test('a failed reconnect does not turn a lost reply into rejection', () async {
+      when(() => client.createDownloadOnce('r1', any())).thenThrow(
+        const DownloadError('timeout', 'no reply'),
+      );
+      var connections = 0;
+      final reconnecting = NativeHost(
+        clientFactory: () async {
+          if (++connections == 1) return client;
+          throw const DownloadError('unauthorized', 'session changed');
+        },
+        downloadDirectory: '/tmp/dl',
+      );
+      final replies = await runWith(reconnecting, [
+        {'type': 'handoff.create', 'id': 'r1', 'url': 'https://example.com/f.bin'},
+      ]);
+      expect(replies.single['code'], 'handoff-unknown');
+    });
+
+    test('an unkeyed create is never replayed after a lost reply',
         () async {
       when(() => client.createDownload(any())).thenThrow(
         const DownloadError('connection-closed', 'no engine'),
@@ -271,7 +289,7 @@ void main() {
       ]);
       expect(replies.single['ok'], isFalse);
       expect(replies.single['code'], 'connection-closed');
-      verify(() => client.createDownload(any())).called(2);
+      verify(() => client.createDownload(any())).called(1);
     });
 
     test('stdin EOF ends the loop and closes the client', () async {

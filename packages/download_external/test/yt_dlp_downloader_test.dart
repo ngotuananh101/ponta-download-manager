@@ -131,6 +131,8 @@ class _FakeProcess implements Process {
     _stderrController.add(utf8.encode('$line\n'));
   }
 
+  void addStderrBytes(List<int> bytes) => _stderrController.add(bytes);
+
   void closeStreams() {
     unawaited(_stdoutController.close());
     unawaited(_stderrController.close());
@@ -775,6 +777,16 @@ void main() {
       expect(args, contains('-J'));
       expect(args, contains('--no-playlist'));
       expect(args.last, 'https://www.youtube.com/watch?v=xyz');
+    });
+
+    test('probe preserves UTF-8 metadata despite malformed diagnostic bytes', () async {
+      fake.addStdout(probeJson().replaceFirst('Test video', 'Bản nhạc — 日本語'));
+      fake.addStderrBytes([0xff, 0x0a]);
+      fake.closeStreams();
+      fake.completeExit(0);
+      final result = await downloader.probe(url: 'https://example.com/video');
+      expect(result.supported, isTrue, reason: result.errorMessage);
+      expect(result.title, 'Bản nhạc — 日本語');
     });
 
     test('probe maps an unsupported URL to supported false', () async {

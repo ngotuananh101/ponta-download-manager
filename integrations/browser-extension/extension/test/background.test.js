@@ -10,6 +10,7 @@ function fakePort(name) {
   const messageListeners = [];
   const disconnectListeners = [];
   const port = {
+    acknowledgeHandoffHello: true,
     name,
     posted: [],
     disconnected: false,
@@ -28,6 +29,10 @@ function fakePort(name) {
       },
     },
     postMessage: (msg) => {
+      if (msg.type === 'handoff.hello') {
+        if (port.acknowledgeHandoffHello) port._emitMessage({id: msg.id, ok: true});
+        return;
+      }
       port.posted.push(msg);
     },
     disconnect: () => {
@@ -482,7 +487,10 @@ test('an accepted handoff cancels and erases only after the native reply', () =>
   assert.equal(ports.length, 1);
   assert.equal(ports[0].posted.length, 1);
   const message = ports[0].posted[0];
-  assert.equal(message.type, 'download.create');
+  assert.equal(message.type, 'handoff.create');
+  const idParts = /^h1:(\d{13}):[\w-]+$/.exec(message.id);
+  assert.ok(idParts, 'handoff ID must carry its issuance time');
+  assert.ok(Math.abs(Date.now() - Number(idParts[1])) < 60000);
   assert.equal(message.url, 'https://example.com/files/setup.exe');
   assert.equal(message.fileName, 'setup.exe');
 
@@ -547,12 +555,31 @@ test('a handoff disconnect keeps the browser download', () => {
     state: 'in_progress',
   });
   ports[0]._emitDisconnect();
+  assert.deepEqual(resumed, []);
+  const id = ports[0].posted[0].id;
+  assert.deepEqual(ports[1].posted, [{type: 'handoff.resolve', id}]);
+  ports[1]._emitMessage({id, ok: true, downloadId: null});
   assert.deepEqual(cancelled, []);
   assert.deepEqual(erased, []);
   assert.deepEqual(resumed, [9]);
   assert.equal(state.suggestCount, 1);
   assert.equal(notifications.length, 1);
   assert.equal(notifications[0].title, 'PDM download failed');
+});
+
+test('an expired create reply is treated as unconfirmed, not as a release', () => {
+  const {chromeApi, listeners, ports, cancelled, resumed, notifications} = fakeChrome();
+  installed(chromeApi, listeners);
+  const item = {id: 9, url: 'https://example.com/a.zip', filename: 'a.zip', state: 'in_progress'};
+  emitDownloadCreated(listeners, item);
+  emitDeterminingFilename(listeners, item);
+  const id = ports[0].posted[0].id;
+  ports[0]._emitMessage({id, ok: false, code: 'handoff-expired'});
+  assert.deepEqual(ports[1].posted, [{type: 'handoff.resolve', id}]);
+  ports[1]._emitMessage({id, ok: false, code: 'handoff-unknown'});
+  assert.deepEqual(cancelled, []);
+  assert.deepEqual(resumed, []);
+  assert.match(notifications[0].message, /could not confirm/i);
 });
 
 test('a handoff that times out keeps the browser download', () => {
@@ -574,6 +601,9 @@ test('a handoff that times out keeps the browser download', () => {
   assert.equal(ports.length, 1);
   const ms = fireTimer();
   assert.equal(ms, HANDOFF_TIMEOUT_MS);
+  const id = ports[0].posted[0].id;
+  assert.deepEqual(resumed, []);
+  ports[1]._emitMessage({id, ok: true, downloadId: null});
   assert.deepEqual(cancelled, []);
   assert.deepEqual(erased, []);
   assert.deepEqual(resumed, [10]);
@@ -581,10 +611,10 @@ test('a handoff that times out keeps the browser download', () => {
   assert.equal(ports[0].disconnected, true);
   assert.equal(notifications.length, 1);
   assert.equal(notifications[0].title, 'PDM download failed');
-  assert.match(notifications[0].message, /respond|responded/i);
+  assert.match(notifications[0].message, /did not accept/i);
 });
 
-test('a late native reply after a timeout is ignored', () => {
+test('a lost acceptance is recovered without resuming the browser', () => {
   const {chromeApi, listeners, ports, cancelled, erased, resumed, notifications,
     fakeTimers, fireTimer} = fakeChrome();
   installed(chromeApi, listeners, {timers: fakeTimers});
@@ -601,10 +631,15 @@ test('a late native reply after a timeout is ignored', () => {
     state: 'in_progress',
   });
   fireTimer();
-  ports[0]._emitMessage({id: ports[0].posted[0].id, ok: true, downloadId: 'dl-2'});
+  const id = ports[0].posted[0].id;
+  ports[0]._emitMessage({id, ok: true, downloadId: 'dl-2'});
   assert.deepEqual(cancelled, []);
-  assert.deepEqual(erased, []);
-  assert.deepEqual(resumed, [18]);
+  assert.deepEqual(resumed, []);
+  assert.deepEqual(ports[1].posted, [{type: 'handoff.resolve', id}]);
+  ports[1]._emitMessage({id, ok: true, downloadId: 'dl-2'});
+  assert.deepEqual(cancelled, [18]);
+  assert.deepEqual(erased, [{id: 18}]);
+  assert.deepEqual(resumed, []);
   assert.equal(notifications.length, 1);
 });
 
@@ -961,6 +996,57 @@ test('an accepted handoff that resolved before our pause answered is not resumed
   assert.deepEqual(resumed, []);
 });
 
+test('a receipt remains recoverable while browser cancellation is pending', () => {
+  const first = fakeChrome();
+  installed(first.chromeApi, first.listeners, {timers: first.fakeTimers});
+  first.holdCancel();
+  const item = {id: 20, url: 'https://example.com/i.zip', state: 'in_progress'};
+  emitDownloadCreated(first.listeners, item);
+  emitDeterminingFilename(first.listeners, item);
+  const id = first.ports[0].posted[0].id;
+  first.ports[0]._emitMessage({id, ok: true, downloadId: 'dl-1'});
+  assert.ok(Object.values(first.sessionValues).some((saved) => saved?.handoffId === id));
+  first.releaseCancel();
+  assert.ok(!Object.values(first.sessionValues).some((saved) => saved?.handoffId === id));
+});
+
+test('a restarted worker reconciles a sent handoff rather than posting it again', () => {
+  const first = fakeChrome();
+  installed(first.chromeApi, first.listeners, {timers: first.fakeTimers});
+  const item = {id: 20, url: 'https://example.com/i.zip', state: 'in_progress'};
+  emitDownloadCreated(first.listeners, item);
+  emitDeterminingFilename(first.listeners, item);
+  const id = first.ports[0].posted[0].id;
+  const second = fakeChrome();
+  Object.assign(second.sessionValues, first.sessionValues);
+  installed(second.chromeApi, second.listeners, {timers: second.fakeTimers});
+  assert.deepEqual(second.ports.flatMap((port) => port.posted), [{type: 'handoff.resolve', id}]);
+  second.ports[0]._emitMessage({id, ok: true, downloadId: null});
+  assert.deepEqual(second.resumed, [20]);
+  assert.deepEqual(second.cancelled, []);
+});
+
+test('an asynchronous native host startup failure gives the download back', () => {
+  const {chromeApi, listeners, ports, resumed, fakeTimers} = fakeChrome();
+  const connect = chromeApi.runtime.connectNative;
+  chromeApi.runtime.connectNative = (name) => {
+    const port = connect(name);
+    port.acknowledgeHandoffHello = false;
+    return port;
+  };
+  installed(chromeApi, listeners, {timers: fakeTimers});
+  const item = {id: 20, url: 'https://example.com/i.zip', state: 'in_progress'};
+  emitDownloadCreated(listeners, item);
+  const state = emitDeterminingFilename(listeners, item);
+  chromeApi.runtime.lastError = {message: 'Specified native messaging host not found.'};
+  ports[0]._emitDisconnect();
+  chromeApi.runtime.lastError = null;
+  assert.deepEqual(ports[0].posted, []);
+  assert.deepEqual(resumed, [20]);
+  assert.equal(state.suggestCount, 1);
+  assert.equal(ports.length, 1);
+});
+
 test('a handoff the native host cannot start gives the download back', () => {
   const {chromeApi, listeners, cancelled, erased, resumed, notifications,
     fakeTimers, liveTimer} = fakeChrome();
@@ -1004,11 +1090,15 @@ test('a handoff in flight when interception is turned off gives the download bac
   const state = emitDeterminingFilename(listeners, item);
   assert.equal(ports.length, 1);
   emitMessage(listeners, {type: 'intercept.set', enabled: false});
+  assert.deepEqual(resumed, []);
+  const id = ports[0].posted[0].id;
+  assert.deepEqual(ports[1].posted, [{type: 'handoff.resolve', id}]);
+  ports[1]._emitMessage({id, ok: true, downloadId: null});
   assert.deepEqual(cancelled, []);
   assert.deepEqual(erased, []);
   assert.deepEqual(resumed, [21]);
   assert.equal(state.suggestCount, 1);
-  assert.equal(notifications.length, 0);
+  assert.equal(notifications.length, 1);
   assert.equal(allPorts[0].disconnected, true);
   // PDM answering late must not cancel the browser download now.
   allPorts[0]._emitMessage({id: allPorts[0].posted[0].id, ok: true, downloadId: 'dl-7'});
@@ -1076,7 +1166,7 @@ test('without onDeterminingFilename, created hands off before cancelling', () =>
   assert.deepEqual(cancelled, []);
   assert.deepEqual(erased, []);
   assert.equal(ports.length, 1);
-  assert.equal(ports[0].posted[0].type, 'download.create');
+  assert.equal(ports[0].posted[0].type, 'handoff.create');
   ports[0]._emitMessage({id: ports[0].posted[0].id, ok: true, downloadId: 'dl-8'});
   assert.deepEqual(cancelled, [14]);
   assert.deepEqual(erased, [{id: 14}]);
@@ -1429,6 +1519,21 @@ test('two concurrent probes for the same url post once', () => {
   ports[0]._emitMessage({id: ports[0].posted[0].id, ok: true, probe});
   assert.deepEqual(first.response(), {ok: true, probe});
   assert.deepEqual(second.response(), {ok: true, probe});
+});
+
+test('a silent probe times out for every waiter and can be retried', () => {
+  const {chromeApi, listeners, ports, setActiveTabUrl, fakeTimers, fireTimer} = fakeChrome();
+  installed(chromeApi, listeners, {timers: fakeTimers});
+  setActiveTabUrl('https://www.youtube.com/watch?v=silent');
+  const first = emitMessage(listeners, {type: 'ytdlp.probe'});
+  const second = emitMessage(listeners, {type: 'ytdlp.probe'});
+  assert.equal(ports.length, 1);
+  fireTimer();
+  assert.equal(first.response()?.code, 'timeout');
+  assert.deepEqual(first.response(), second.response());
+  assert.equal(ports[0].disconnected, true);
+  emitMessage(listeners, {type: 'ytdlp.probe'});
+  assert.equal(ports.length, 2);
 });
 
 test('ytdlp.download posts download.create with ytDlpFormat', () => {

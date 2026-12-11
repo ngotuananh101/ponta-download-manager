@@ -441,6 +441,9 @@ class YtDlpDownloader {
       try {
         process = await runExternalToolProcess(
           ytDlpPath, args, startProcess: _processStarter, timeout: timeout,
+          stdoutEncoding: utf8,
+          // Diagnostics are best effort and must not invalidate valid JSON.
+          stderrEncoding: const Utf8Codec(allowMalformed: true),
         );
       } on TimeoutException {
         return const YtDlpProbeResult(

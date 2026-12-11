@@ -1,17 +1,15 @@
 import 'dart:async';
-import 'dart:io';
 
 import 'package:download_api/download_api.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
-import 'package:pdm/core/services/external_tools_service.dart';
 import 'package:pdm/shared/theme/app_tokens.dart';
+import 'package:pdm/shared/widgets/file_thumbnail.dart';
 
 import '../domain/entities/download.dart';
 import '../providers/download_providers.dart';
-import '../data/services/thumbnail_service.dart';
 import 'download_table.dart';
 
 /// The tab shown in the details panel.
@@ -46,8 +44,6 @@ class _DownloadDetailsPanelState
     extends ConsumerState<DownloadDetailsPanel> {
   DetailsTab _tab = DetailsTab.general;
   List<DownloadSegment> _segments = [];
-  late final _thumbnails = ThumbnailService(
-    resolveTools: ref.read(externalToolsResolverProvider));
   String? _thumbPath;
 
   Future<void> _fetchSegments() async {
@@ -79,7 +75,7 @@ class _DownloadDetailsPanelState
   /// previous selection is ignored.
   Future<void> _loadThumbnail() async {
     final id = widget.download.id;
-    final thumbPath = await _thumbnails.thumbnailFor(widget.download);
+    final thumbPath = await ref.read(downloadThumbnailProvider)(widget.download);
     if (!mounted || widget.download.id != id) return;
     if (thumbPath != _thumbPath) {
       setState(() => _thumbPath = thumbPath);
@@ -299,27 +295,14 @@ class _DownloadDetailsPanelState
   /// frame, or the large state icon when no thumbnail is available.
   Widget _buildThumb(ColorScheme colorScheme) {
     final thumbPath = _thumbPath;
-    final Widget child;
-    if (thumbPath == null) {
-      child = Icon(
-        downloadStateIcon(widget.download.state),
-        size: 56,
-        color: downloadStatusColor(colorScheme, widget.download.state),
-      );
-    } else {
-      child = Image.file(
-        File(thumbPath),
-        width: 120,
-        height: 120,
-        fit: BoxFit.cover,
-        cacheWidth: 240,
-        errorBuilder: (_, _, _) => Icon(
-          downloadStateIcon(widget.download.state),
-          size: 56,
-          color: downloadStatusColor(colorScheme, widget.download.state),
-        ),
-      );
-    }
+    final fallback = Icon(
+      downloadStateIcon(widget.download.state),
+      size: 56,
+      color: downloadStatusColor(colorScheme, widget.download.state),
+    );
+    final child = thumbPath == null
+        ? fallback
+        : FileThumbnail(path: thumbPath, fallback: fallback);
     return Container(
       key: const Key('details-thumb'),
       width: 120,

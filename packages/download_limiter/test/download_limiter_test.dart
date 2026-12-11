@@ -3,7 +3,6 @@ import 'dart:async';
 import 'package:download_api/download_api.dart';
 import 'package:download_core/download_core.dart';
 import 'package:download_limiter/download_limiter.dart';
-import 'package:download_transport/download_transport.dart';
 import 'package:test/test.dart';
 
 class _MemorySink implements ChunkSink {
@@ -63,6 +62,9 @@ class _FakeTransport implements DownloadTransport {
     int? start,
     int? end,
     String? ifRange,
+    Uri? expectedFinalUrl,
+    int? expectedTotalBytes,
+    void Function(int? contentLength)? onFullResponse,
     Map<String, String>? headers,
   }) async* {
     final from = start ?? 0;
@@ -97,6 +99,26 @@ Future<void> waitFor(
 }
 
 void main() {
+  test('refunding a grant larger than the burst keeps the earned quota', () async {
+    final bucket = TokenBucket(rateBytesPerSecond: 1024);
+    addTearDown(bucket.dispose);
+    final large = bucket.reserve(2048);
+    expect(await large.ready, isTrue);
+    large.cancel();
+    await bucket.acquire(2048).timeout(const Duration(milliseconds: 200));
+  });
+
+  test('a cancelled acquisition refunds the bucket that already granted it', () async {
+    final limiter = BandwidthLimiter(globalBytesPerSecond: 1024);
+    addTearDown(limiter.dispose);
+    limiter.setDownloadLimit('blocked', 1);
+    final reservation = limiter.reserve('blocked', 1024);
+    reservation.cancel();
+    expect(await reservation.ready, isFalse);
+    // Without the refund this must wait a second for the global quota.
+    await limiter.acquire('other', 1024).timeout(const Duration(milliseconds: 200));
+  });
+
   group('TokenBucket', () {
     test('unlimited passes immediately', () async {
       final bucket = TokenBucket(rateBytesPerSecond: null);

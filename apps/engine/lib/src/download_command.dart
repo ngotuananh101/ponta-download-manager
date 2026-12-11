@@ -28,10 +28,15 @@ Future<int> runDownload(CliResult result, {StringSink? out}) async {
     downloadDirectory: directory,
     maxConnectionsPerDownload: result.maxConnections ?? 8,
   );
-  final engine = PdmEngine.open(
-    config: config,
-    databasePath: result.databasePath,
-  );
+  final PdmEngine engine;
+  try {
+    engine = PdmEngine.open(config: config, databasePath: result.databasePath);
+  } on DownloadError catch (error) {
+    if (error.code != 'database-in-use') rethrow;
+    sink.writeln('Failed: ${error.code} ${error.message}');
+    sink.writeln('Close the other PDM engine or use --db <separate-path>.');
+    return 1;
+  }
   if (result.globalLimitBytesPerSecond != null) {
     await engine.setGlobalBandwidthLimit(result.globalLimitBytesPerSecond);
   }

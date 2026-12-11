@@ -1,0 +1,19 @@
+name: Architecture boundaries
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  architecture:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Test the architecture checker
+        run: python3 -m unittest discover -s tools -p test_architecture.py
+      - name: Check Dart dependencies
+        run: python3 tools/check_architecture.py

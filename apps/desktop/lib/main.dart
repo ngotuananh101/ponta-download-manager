@@ -4,21 +4,22 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:logging/logging.dart';
 import 'package:pdm/app/app.dart';
+import 'package:pdm/app/providers/feature_bindings.dart';
 import 'package:pdm/app/startup_error_app.dart';
 import 'package:pdm/core/services/browser_extension_installer.dart';
 import 'package:pdm/core/services/browser_integration_service.dart';
 import 'package:pdm/core/services/linux_desktop_service.dart';
-import 'package:pdm/core/services/system_log_providers.dart';
+import 'package:pdm/features/settings/providers/system_log_providers.dart';
 import 'package:pdm/core/services/window_api.dart';
-import 'package:pdm/core/services/window_service.dart';
-import 'package:pdm/core/services/window_preferences.dart';
-import 'package:pdm/features/settings/settings_providers.dart';
-import 'package:pdm/features/downloads/providers/download_providers.dart';
+import 'package:pdm/app/window_service.dart';
+import 'package:pdm/app/window_preferences.dart';
+import 'package:pdm/features/settings/presentation/providers/settings_controller.dart';
+import 'package:pdm/app/providers/engine_runtime_providers.dart';
 import 'package:window_manager/window_manager.dart';
 
 Future<void> main(List<String> args) async {
   WidgetsFlutterBinding.ensureInitialized();
-  final container = ProviderContainer();
+  final container = ProviderContainer(overrides: featureBindings());
   container.read(systemLogServiceProvider);
   try {
     if (Platform.isWindows) await initializeRunnerWindow();
