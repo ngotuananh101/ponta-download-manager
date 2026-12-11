@@ -3,10 +3,12 @@ import 'dart:io';
 
 import 'package:download_api/download_api.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:pdm/features/downloads/data/services/file_conflict_settings.dart';
+import 'package:pdm/features/settings/data/json_settings_repository.dart';
+
+import 'settings_test_utils.dart';
 
 void main() {
-  group('FileConflictSettings export/import', () {
+  group('JsonSettingsRepository export/import', () {
     late Directory tempDir;
     late String settingsPath;
 
@@ -26,7 +28,7 @@ void main() {
           'recentSaveDirectories': ['/tmp/a', '/tmp/b'],
         }),
       );
-      final settings = FileConflictSettings(filePath: settingsPath);
+      final settings = JsonSettingsRepository(filePath: settingsPath);
       final decoded = jsonDecode(settings.exportJson())
           as Map<String, Object?>;
       expect(decoded['fileConflictPolicy'], 'rename');
@@ -34,7 +36,7 @@ void main() {
     });
 
     test('exportJson with no settings file exports empty values', () {
-      final settings = FileConflictSettings(filePath: settingsPath);
+      final settings = JsonSettingsRepository(filePath: settingsPath);
       final decoded = jsonDecode(settings.exportJson())
           as Map<String, Object?>;
       expect(decoded['fileConflictPolicy'], isNull);
@@ -42,9 +44,10 @@ void main() {
     });
 
     test('importJson persists the policy and recent directories', () {
-      final settings = FileConflictSettings(filePath: settingsPath);
+      final settings = JsonSettingsRepository(filePath: settingsPath);
       expect(
-        settings.importJson(
+        importSettings(
+          settings,
           jsonEncode({
             'fileConflictPolicy': 'overwrite',
             'recentSaveDirectories': ['/tmp/x'],
@@ -52,15 +55,16 @@ void main() {
         ),
         isTrue,
       );
-      expect(settings.load(), FileConflictPolicy.overwrite);
+      expect(settings.loadSettings().fileConflictPolicy, FileConflictPolicy.overwrite);
       expect(settings.loadRecentDirectories(), ['/tmp/x']);
     });
 
     test('importJson drops an unknown policy value but keeps the rest',
         () {
-      final settings = FileConflictSettings(filePath: settingsPath);
+      final settings = JsonSettingsRepository(filePath: settingsPath);
       expect(
-        settings.importJson(
+        importSettings(
+          settings,
           jsonEncode({
             'fileConflictPolicy': 'bogus',
             'recentSaveDirectories': ['/tmp/x'],
@@ -68,14 +72,14 @@ void main() {
         ),
         isTrue,
       );
-      expect(settings.load(), isNull);
+      expect(settings.loadSettings().fileConflictPolicy, isNull);
       expect(settings.loadRecentDirectories(), ['/tmp/x']);
     });
 
     test('importJson rejects text that is not a JSON object', () {
-      final settings = FileConflictSettings(filePath: settingsPath);
-      expect(settings.importJson('not json at all'), isFalse);
-      expect(settings.importJson('[1, 2]'), isFalse);
+      final settings = JsonSettingsRepository(filePath: settingsPath);
+      expect(importSettings(settings, 'not json at all'), isFalse);
+      expect(importSettings(settings, '[1, 2]'), isFalse);
       expect(File(settingsPath).existsSync(), isFalse);
     });
   });

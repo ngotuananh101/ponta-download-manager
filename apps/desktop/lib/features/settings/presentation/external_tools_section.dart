@@ -1,12 +1,12 @@
 import 'dart:async';
 
-import 'package:download_external/download_external.dart';
+import 'package:download_external/external_tool_models.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:pdm/shared/theme/app_tokens.dart';
 import 'package:pdm/shared/widgets/pdm_dialog.dart';
 
-import 'external_tools_providers.dart';
+import 'providers/external_tools_controller.dart';
 
 class ExternalToolsSection extends ConsumerWidget {
   const ExternalToolsSection({super.key});

@@ -215,6 +215,41 @@ void main() {
       expect(p.totalBytes, 5000000);
     });
 
+    test('a stream outside the plan still reports the run progress', () {
+      // yt-dlp can fall back to a format the plan did not name (a
+      // format that disappeared between the probe and the download, or
+      // a picker that resolved differently). The run total cannot be
+      // built from the plan then, but the transfer is real: bytes must
+      // keep counting and the percent must follow the stream instead
+      // of resting at 0 for the whole download.
+      final tracker = YtDlpProgressTracker(plan: twoStreams());
+      final p = tracker.update(update('136', downloaded: 2500000, total: 5000000));
+      expect(p.totalBytes, 5000000);
+      expect(p.downloadedBytes, 2500000);
+      expect(p.percent, closeTo(50, 0.1));
+    });
+
+    test('an out-of-plan stream does not count a skipped plan entry', () {
+      final tracker = YtDlpProgressTracker(plan: twoStreams());
+      tracker.update(update('137', downloaded: 5000000, total: 5000000, finished: true));
+      final fallback =
+          tracker.update(update('136', downloaded: 2500000, total: 5000000));
+      // The plan cannot size a stream it did not name, so the run total
+      // turns unknown (same convention as a run that never got a plan).
+      // What must not happen is counting the plan's estimate for the
+      // stream that never ran: only real bytes belong in the sum.
+      expect(fallback.totalBytes, -1);
+      expect(fallback.downloadedBytes, 5000000 + 2500000);
+    });
+
+    test('keeps counting a fallback stream when a planned stream follows', () {
+      final tracker = YtDlpProgressTracker(plan: twoStreams());
+      tracker.update(update('136', downloaded: 4500000, total: 4500000, finished: true));
+      final audio = tracker.update(update('140', downloaded: 500000, total: 1000000));
+      expect(audio.downloadedBytes, 5000000);
+      expect(audio.totalBytes, -1);
+    });
+
     test('passes the speed through', () {
       final tracker = YtDlpProgressTracker(plan: twoStreams());
       final p = tracker.update(

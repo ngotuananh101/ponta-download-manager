@@ -3,12 +3,49 @@ import 'dart:io';
 
 import 'package:download_api/download_api.dart';
 import 'package:download_ipc/download_ipc.dart';
+import 'package:logging/logging.dart';
 import 'package:mocktail/mocktail.dart';
 import 'package:test/test.dart';
 import 'package:pdm_native_host/src/native_host.dart';
 import 'package:pdm_native_host/src/native_message_codec.dart';
 
 class MockIpcClient extends Mock implements IpcClient {}
+
+/// A native port whose write side is already gone: [add] throws the same
+/// kind of IO error a closed stdout/stderr sink raises.
+class ThrowingSink implements StreamSink<List<int>> {
+  final _closed = Completer<void>();
+  final error = FileSystemException('native port closed');
+  var addCount = 0;
+
+  @override
+  void add(List<int> data) {
+    addCount++;
+    throw error;
+  }
+
+  @override
+  Future<void> addStream(Stream<List<int>> stream) async {
+    await for (final data in stream) {
+      add(data);
+    }
+  }
+
+  @override
+  Future<void> close() async {
+    if (!_closed.isCompleted) {
+      _closed.complete();
+    }
+  }
+
+  @override
+  void addError(Object error, [StackTrace? stackTrace]) {
+    throw error;
+  }
+
+  @override
+  Future<void> get done => _closed.future;
+}
 
 DownloadInfo info({String id = 'dl-1'}) {
   return DownloadInfo(
@@ -199,28 +236,46 @@ void main() {
       verifyNever(() => client.createDownload(any()));
     });
 
-    test('a connection-closed failure is retried once and then succeeds',
+    test('retries a durable handoff once with the same id after a lost reply',
         () async {
       var calls = 0;
-      when(() => client.createDownload(any())).thenAnswer((_) async {
+      when(() => client.createDownloadOnce('r1', any())).thenAnswer((_) async {
         calls++;
         if (calls == 1) {
           throw const DownloadError('connection-closed', 'down');
         }
-        return info();
+        return 'dl-1';
       });
       final replies = await runWith(host(), [
         {
-          'type': 'download.create',
+          'type': 'handoff.create',
           'id': 'r1',
           'url': 'http://127.0.0.1:9/f.bin',
         },
       ]);
-      expect(replies.single['ok'], isTrue);
-      verify(() => client.createDownload(any())).called(2);
+      expect(replies.single, {'id': 'r1', 'ok': true, 'downloadId': 'dl-1'});
+      verify(() => client.createDownloadOnce('r1', any())).called(2);
     });
 
-    test('a client that always fails replies with the engine code',
+    test('a failed reconnect does not turn a lost reply into rejection', () async {
+      when(() => client.createDownloadOnce('r1', any())).thenThrow(
+        const DownloadError('timeout', 'no reply'),
+      );
+      var connections = 0;
+      final reconnecting = NativeHost(
+        clientFactory: () async {
+          if (++connections == 1) return client;
+          throw const DownloadError('unauthorized', 'session changed');
+        },
+        downloadDirectory: '/tmp/dl',
+      );
+      final replies = await runWith(reconnecting, [
+        {'type': 'handoff.create', 'id': 'r1', 'url': 'https://example.com/f.bin'},
+      ]);
+      expect(replies.single['code'], 'handoff-unknown');
+    });
+
+    test('an unkeyed create is never replayed after a lost reply',
         () async {
       when(() => client.createDownload(any())).thenThrow(
         const DownloadError('connection-closed', 'no engine'),
@@ -234,7 +289,7 @@ void main() {
       ]);
       expect(replies.single['ok'], isFalse);
       expect(replies.single['code'], 'connection-closed');
-      verify(() => client.createDownload(any())).called(2);
+      verify(() => client.createDownload(any())).called(1);
     });
 
     test('stdin EOF ends the loop and closes the client', () async {
@@ -445,6 +500,52 @@ void main() {
       expect(replies.single['ok'], isFalse);
       expect(replies.single['code'], 'invalid-params');
       verifyNever(() => client.createDownload(any()));
+    });
+
+    test('a failing output write stops the host instead of hanging the queue',
+        () async {
+      when(
+        () => client.createDownload(any()),
+      ).thenAnswer((_) async => info());
+      final input = StreamController<List<int>>();
+      final output = ThrowingSink();
+      final records = <LogRecord>[];
+      final logSub = Logger.root.onRecord.listen(records.add);
+      addTearDown(logSub.cancel);
+      addTearDown(input.close);
+
+      final run = host().run(input.stream, output);
+      input.add(
+        NativeMessageCodec.encode({
+          'type': 'download.create',
+          'id': 'r1',
+          'url': 'http://127.0.0.1:9/f.bin',
+        }),
+      );
+      input.add(
+        NativeMessageCodec.encode({
+          'type': 'download.create',
+          'id': 'r2',
+          'url': 'http://127.0.0.1:9/g.bin',
+        }),
+      );
+
+      // The input is deliberately left open: with a poisoned queue the
+      // host would wait for an EOF that never comes.
+      await run.timeout(const Duration(seconds: 2));
+
+      expect(output.addCount, 1, reason: 'the second reply is not attempted');
+      verify(() => client.createDownload(any())).called(1);
+      verify(() => client.close()).called(1);
+      expect(
+        records.where(
+          (record) =>
+              record.level >= Level.WARNING &&
+              record.message.contains('write'),
+        ),
+        isNotEmpty,
+        reason: 'the failed write is reported',
+      );
     });
   });
 }

@@ -1,7 +1,6 @@
-import 'package:download_external/download_external.dart';
+import 'package:download_external/external_tool_models.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:pdm/core/services/external_tools_service.dart';
-import 'package:pdm/features/downloads/providers/download_providers.dart';
+import '../../providers/external_tools_dependencies.dart';
 
 class ExternalToolsUiState {
   const ExternalToolsUiState({this.snapshot, this.checking = false, this.mutating = false,
@@ -21,7 +20,7 @@ final externalToolsStartupCheckProvider = FutureProvider<void>((ref) =>
   // Defer state writes until after the first widget build.
   Future<void>(() => ref.read(externalToolsControllerProvider.notifier).checkNow()));
 final externalToolsBusyProvider = StreamProvider<bool>((ref) =>
-  ref.watch(downloadDatasourceProvider).externalToolsBusyChanges);
+  ref.watch(externalToolsMaintenanceProvider).busyChanges);
 
 class ExternalToolsController extends Notifier<ExternalToolsUiState> {
   @override
@@ -31,7 +30,7 @@ class ExternalToolsController extends Notifier<ExternalToolsUiState> {
     if (state.checking || state.mutating) return;
     state = ExternalToolsUiState(snapshot: state.snapshot, checking: true);
     try {
-      final snapshot = await ref.read(externalToolsUpdateServiceProvider).checkAll();
+      final snapshot = await ref.read(externalToolsOperationsProvider).checkAll();
       if (ref.mounted) state = ExternalToolsUiState(snapshot: snapshot);
     } catch (error) {
       if (ref.mounted) state = ExternalToolsUiState(snapshot: state.snapshot, error: error.toString());
@@ -47,9 +46,9 @@ class ExternalToolsController extends Notifier<ExternalToolsUiState> {
     if (!remove && previous == null) return;
     state = ExternalToolsUiState(snapshot: previous, mutating: true);
     try {
-      final datasource = ref.read(downloadDatasourceProvider);
-      final service = ref.read(externalToolsUpdateServiceProvider);
-      await datasource.withExternalToolsMaintenance((refresh) async {
+      final maintenance = ref.read(externalToolsMaintenanceProvider);
+      final service = ref.read(externalToolsOperationsProvider);
+      await maintenance.withExternalToolsMaintenance((refresh) async {
         final results = remove ? await service.removeDownloaded(tool: tool)
             : await service.installUpdates(previous!, tool: tool, onProgress: (progress) {
                 if (ref.mounted) {

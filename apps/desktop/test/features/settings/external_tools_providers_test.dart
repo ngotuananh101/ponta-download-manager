@@ -1,3 +1,4 @@
+import 'package:pdm/app/providers/feature_bindings.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -9,8 +10,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pdm/core/services/external_tools_service.dart';
 import 'package:pdm/features/downloads/data/datasources/engine_download_datasource.dart';
-import 'package:pdm/features/downloads/providers/download_providers.dart';
-import 'package:pdm/features/settings/external_tools_providers.dart';
+import 'package:pdm/app/providers/engine_runtime_providers.dart';
+import 'package:pdm/features/settings/presentation/providers/external_tools_controller.dart';
 import 'package:pdm_engine/pdm_engine.dart';
 
 class _SeededController extends ExternalToolsController {
@@ -64,6 +65,7 @@ void main() {
       },
       runProcess: (path, _) async => ProcessResult(1, 0, await File(path).readAsString(), ''), isWindows: false);
     final container = ProviderContainer(overrides: [
+      ...featureBindings(),
       externalToolsControllerProvider.overrideWith(() => _SeededController(snapshot)),
       externalToolsUpdateServiceProvider.overrideWithValue(service),
       downloadDatasourceProvider.overrideWithValue(datasource),
@@ -111,6 +113,7 @@ void main() {
     final engine = PdmEngine.open(databasePath: '${temp.path}/db');
     final datasource = EngineDownloadDatasource(engine: engine, downloadDirectory: temp.path);
     final container = ProviderContainer(overrides: [
+      ...featureBindings(),
       externalToolsUpdateServiceProvider.overrideWithValue(service),
       downloadDatasourceProvider.overrideWithValue(datasource),
     ]);

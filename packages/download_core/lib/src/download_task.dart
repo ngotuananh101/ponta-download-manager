@@ -1,12 +1,12 @@
 import 'dart:async';
 
+import 'package:clock/clock.dart';
 import 'package:download_api/download_api.dart';
 import 'package:download_core/src/chunk_sink.dart';
 import 'package:download_core/src/segment.dart';
 import 'package:download_core/src/segment_planner.dart';
 import 'package:download_core/src/segment_progress.dart';
 import 'package:download_limiter/download_limiter.dart';
-import 'package:download_transport/download_transport.dart';
 import 'package:logging/logging.dart';
 
 final _log = Logger('DownloadTask');
@@ -39,7 +39,10 @@ class DownloadTask {
     this.maxConnections = 4,
     this.maxRetries = 3,
     this.retryDelay = const Duration(seconds: 1),
+    this.readTimeout = const Duration(seconds: 30),
     this.resumeFrom = const [],
+    this.resumeETag,
+    this.resumeFinalUrl,
     this.limiter,
     this.priority = 0,
     this.cookie,
@@ -69,7 +72,15 @@ class DownloadTask {
   final int maxConnections;
   final int maxRetries;
   final Duration retryDelay;
+
+  /// Maximum time spent awaiting the next network chunk, not time
+  /// spent applying the rate limit or writing to disk.
+  final Duration readTimeout;
   final List<SegmentProgress> resumeFrom;
+
+  /// Strong validator and resource identity associated with saved bytes.
+  final String? resumeETag;
+  final Uri? resumeFinalUrl;
   final BandwidthLimiter? limiter;
   final int priority;
 
@@ -89,7 +100,7 @@ class DownloadTask {
   /// Total bytes when known, -1 when unknown.
   int get totalBytes => _total;
 
-  /// ETag validator from the probe, when the server sent one.
+  /// Strong probe ETag used to request the current ranged bytes.
   String? get eTag => _eTag;
 
   /// URL after following redirects, when the probe ran.
@@ -121,7 +132,11 @@ class DownloadTask {
   // downloaded in the last window, so a single fast chunk does not
   // spike the reading and the value tracks the current rate.
   static const _speedWindow = Duration(milliseconds: 500);
-  DateTime? _speedWindowStart;
+  static const _maxRetryDelay = Duration(seconds: 60);
+  // RFC 9110 opaque-tag: exclude whitespace, control bytes, and quotes
+  // inside the tag. In particular, a joined list is not a strong tag.
+  static final _strongETag = RegExp(r'^"[\x21\x23-\x7e\x80-\xff]*"$');
+  Duration? _speedWindowStart;
   int _speedWindowBytes = 0;
   int _bytesPerSecond = 0;
   bool _paused = false;
@@ -132,13 +147,17 @@ class DownloadTask {
   // waiting on the token bucket wakes up instead of sitting in
   // the queue until tokens arrive. Reset by resume().
   Completer<void>? _cancelGate;
+  final _bandwidthWaits = <TokenReservation>{};
   final _iterators = <StreamIterator<List<int>>, Future<void>?>{};
   // Segment boundaries are fixed for checkpoints. Only request admission
   // changes, and successful streams are allowed to finish at the old limit.
   var _connectionLimit = 1;
   var _activeRequests = 0;
   Completer<void>? _requestChanged;
-  final _requestClock = Stopwatch()..start();
+  // Keep system clock adjustments out of retry deadlines. A scoped clock
+  // lets tests drive elapsed time and timers together.
+  final _requestClock = (identical(clock, const Clock())
+      ? Stopwatch() : clock.stopwatch())..start();
   var _cooldownUntil = Duration.zero;
   var _sinkClosed = false;
 
@@ -148,21 +167,30 @@ class DownloadTask {
   Future<DownloadInfo> run() async {
     _setStatus(DownloadStatus.queued);
     try {
-      final info = await transport.probe(url, headers: _headers);
+      _log.fine('Download $id starting: $url maxConnections=$maxConnections '
+          'cookiePresent=${cookie != null} referrerPresent=${referrer != null}');
+      final info = await _runStartupStage('probe',
+          () => transport.probe(url, headers: _headers));
+      if (info == null || _cancelled) {
+        return _finish(DownloadStatus.cancelled);
+      }
       _total = info.contentLength ?? -1;
       _fileName = info.fileName;
-      _eTag = info.eTag;
+      final tag = info.eTag;
+      _eTag = tag != null && _strongETag.hasMatch(tag) ? tag : null;
       _finalUrl = info.finalUrl;
       var segmented = false;
-      if (info.supportsRange &&
+      // Without a strong validator, separate requests can serve different
+      // representations even if their lengths and range bounds agree.
+      if (_eTag != null &&
+          info.supportsRange &&
           info.contentLength != null &&
           info.contentLength! > 0) {
-        final validation = await transport.validateRange(
-          url,
-          start: 0,
-          end: 0,
-          headers: _headers,
-        );
+        final validation = await _runStartupStage('range validation',
+            () => transport.validateRange(url, start: 0, end: 0, headers: _headers));
+        if (validation == null || _cancelled) {
+          return _finish(DownloadStatus.cancelled);
+        }
         segmented = validation.valid;
         if (segmented &&
             validation.totalBytes != null &&
@@ -177,11 +205,17 @@ class DownloadTask {
           _total = validation.totalBytes!;
         }
       }
+      _log.fine('Download $id probed: finalUrl=$_finalUrl contentType=${info.contentType} '
+          'total=$_total segmented=$segmented');
       // A pause that landed during the probe takes effect here: wait
       // for resume instead of starting the download while paused.
       await _waitIfPaused();
       if (_cancelled) {
         return _finish(DownloadStatus.cancelled);
+      }
+      if (!segmented) {
+        // A full GET need not be the representation returned by HEAD.
+        _eTag = null;
       }
       _setStatus(DownloadStatus.downloading);
       try {
@@ -248,6 +282,7 @@ class DownloadTask {
       // Always close the event stream before run() returns or throws,
       // so every event added above has been delivered by then.
       await _events.close();
+      _log.info('Download $id ended: ${_status.name} $_downloaded/$_total bytes');
       if (closeFailure != null) {
         throw closeFailure;
       }
@@ -318,6 +353,7 @@ class DownloadTask {
   }
 
   void _fail(DownloadError error) {
+    _log.warning('Download $id failed (${error.code}): ${error.message}');
     _setStatus(DownloadStatus.failed);
     _events.add(
       DownloadEvent.failed(
@@ -337,7 +373,7 @@ class DownloadTask {
   }
 
   void _emitProgress() {
-    final now = DateTime.now();
+    final now = _requestClock.elapsed;
     final start = _speedWindowStart;
     if (start == null) {
       // First chunk: start the window. The speed stays 0 until the
@@ -346,7 +382,7 @@ class DownloadTask {
       _speedWindowStart = now;
       _speedWindowBytes = _downloaded;
     } else {
-      final elapsed = now.difference(start);
+      final elapsed = now - start;
       if (elapsed >= _speedWindow) {
         final bytes = _downloaded - _speedWindowBytes;
         final micros = elapsed.inMicroseconds;
@@ -367,8 +403,22 @@ class DownloadTask {
     );
   }
 
+  void _resetTransferProgress() {
+    _downloaded = 0;
+    _speedWindowStart = null;
+    _speedWindowBytes = 0;
+    _bytesPerSecond = 0;
+    _emitProgress();
+  }
+
   _SegmentState _stateFor(Segment segment) {
     final state = _SegmentState(segment);
+    // Weak or missing validators do not prove that saved bytes still
+    // belong to this representation. Restart instead of splicing.
+    if (_eTag == null || _eTag != resumeETag ||
+        _finalUrl != (resumeFinalUrl ?? url)) {
+      return state;
+    }
     for (final entry in resumeFrom) {
       if (entry.segmentId == segment.id &&
           entry.start == segment.start &&
@@ -396,10 +446,11 @@ class DownloadTask {
       _cancelGate = null;
     }
     _connectionLimit = 1;
-    _downloaded = 0;
+    _eTag = null;
     const single = Segment(id: 0, start: 0, end: null);
     _segmentStates.clear();
     _segmentStates.add(_SegmentState(single));
+    _resetTransferProgress();
     await _runSegment(_segmentStates.first);
   }
 
@@ -421,7 +472,13 @@ class DownloadTask {
         if (_paused) {
           continue;
         }
-        await _pumpSegment(segment, state, interrupted, () => attempts = 0);
+        if (_eTag == null && state.downloaded > 0) {
+          // These bytes came from a full GET without a validator tied to
+          // its body. A retry or resume must overwrite them from byte zero.
+          state.downloaded = 0;
+          _resetTransferProgress();
+        }
+        await _pumpSegment(segment, state, interrupted);
         if (interrupted.isCompleted) {
           continue;
         }
@@ -449,7 +506,12 @@ class DownloadTask {
         if (_cancelled || _aborted) {
           return;
         }
-        final overloaded = error.code == 'http-429' || error.code == 'http-503';
+        final terminalHint = _overlongRetryAfter(error);
+        if (terminalHint != null) {
+          _abort();
+          throw terminalHint;
+        }
+        final overloaded = _isOverloaded(error);
         final shouldBackOffConnections = maxRetries > 0 && admittedLimit > 1 &&
             (overloaded || (attempts > 0 &&
                 (error.code == 'network' || error.code == 'timeout')));
@@ -458,31 +520,23 @@ class DownloadTask {
           _abort();
           rethrow;
         }
-        final backoff = _backoffDelay(attempts + 1);
+        retryAt = _scheduleRetry(error, attempts + 1);
         if (shouldBackOffConnections) {
           // A rejected request gets a chance at the lower limit without
           // spending a retry. Late errors from the same burst share that
           // reduction; every subsequent burst can only step down to one.
-          if (admittedLimit == _connectionLimit) {
-            _connectionLimit ~/= 2;
+          final reducedLimit = admittedLimit ~/ 2;
+          if (reducedLimit < _connectionLimit) {
+            _connectionLimit = reducedLimit;
             _log.fine('Reducing download request limit to $_connectionLimit');
           }
+          _log.fine('Segment ${segment.id} failed (${error.code}); '
+              'retrying at lower request limit ($admittedLimit -> $_connectionLimit)');
         } else {
           attempts++;
+          _log.fine('Segment ${segment.id} failed (${error.code}); '
+              'retry budget used: $attempts/$maxRetries');
         }
-        final now = _requestClock.elapsed;
-        retryAt = now + backoff;
-        if (overloaded) {
-          final serverDelay = error.retryAfter;
-          final until = serverDelay != null && serverDelay > backoff
-              ? now + serverDelay
-              : retryAt;
-          if (until > _cooldownUntil) {
-            _cooldownUntil = until;
-          }
-        }
-        _log.fine('Segment ${segment.id} failed (${error.code}); '
-            'retry budget used: $attempts/$maxRetries');
       } catch (_) {
         if (_cancelled || _aborted) {
           return;
@@ -490,10 +544,44 @@ class DownloadTask {
         _abort();
         rethrow;
       } finally {
-        _activeRequests--;
-        _notifyRequestChanged();
+        _releaseRequest();
       }
     }
+  }
+
+  Future<T?> _runStartupStage<T extends Object>(
+    String stage,
+    Future<T> Function() request,
+  ) async {
+    var attempts = 0;
+    var retryAt = Duration.zero;
+    while (await _admitRequest(retryAt) != null) {
+      try {
+        if (_cancelled) return null;
+        if (_paused) continue;
+        final result = await request();
+        return _cancelled ? null : result;
+      } on DownloadError catch (error) {
+        if (_cancelled) return null;
+        final terminalHint = _overlongRetryAfter(error);
+        if (terminalHint != null) throw terminalHint;
+        if (!_isTransient(error) || attempts >= maxRetries) rethrow;
+        retryAt = _scheduleRetry(error, ++attempts);
+        _log.fine('$stage failed (${error.code}); '
+            'retry budget used: $attempts/$maxRetries');
+      } catch (_) {
+        if (_cancelled) return null;
+        rethrow;
+      } finally {
+        _releaseRequest();
+      }
+    }
+    return null;
+  }
+
+  void _releaseRequest() {
+    _activeRequests--;
+    _notifyRequestChanged();
   }
 
   Future<int?> _admitRequest(Duration retryAt) async {
@@ -536,20 +624,33 @@ class DownloadTask {
     Segment segment,
     _SegmentState state,
     Completer<void> interrupted,
-    void Function() onProgress,
   ) async {
     final start = segment.start + state.downloaded;
     final stream = transport.openStream(
       url,
-      start: start,
+      start: start == 0 && segment.end == null ? null : start,
       end: segment.end,
       ifRange: _eTag,
+      expectedFinalUrl: _eTag == null ? null : _finalUrl,
+      expectedTotalBytes: _eTag == null ? null : _total,
+      onFullResponse: _eTag != null ? null : (length) {
+        if (!interrupted.isCompleted) {
+          // HEAD and an earlier range describe earlier responses. A full
+          // attempt must use its own framing, including unknown length.
+          _total = length ?? -1;
+        }
+      },
       headers: _headers,
     );
     final iterator = StreamIterator<List<int>>(stream);
     _iterators[iterator] = null;
     try {
-      while (await iterator.moveNext()) {
+      while (await iterator.moveNext().timeout(
+        readTimeout,
+        onTimeout: () => throw const DownloadError(
+          'timeout', 'Timed out waiting for the next download chunk',
+        ),
+      )) {
         final chunk = iterator.current;
         final remaining = segment.length == null
             ? null
@@ -563,17 +664,22 @@ class DownloadTask {
         if (interrupted.isCompleted) {
           return;
         }
-        final throttle = limiter;
-        if (throttle != null) {
-          await _acquireOrCancel(throttle, chunk.length);
-        }
-        if (interrupted.isCompleted) {
-          return;
+        final reservation = limiter?.reserve(id, chunk.length, priority: priority);
+        if (reservation != null) {
+          _bandwidthWaits.add(reservation);
+          try {
+            if (!await reservation.ready || interrupted.isCompleted) {
+              reservation.cancel();
+              return;
+            }
+            reservation.commit();
+          } finally {
+            _bandwidthWaits.remove(reservation);
+          }
         }
         await sink.write(segment.start + state.downloaded, chunk);
         state.downloaded += chunk.length;
         _downloaded += chunk.length;
-        onProgress();
         _emitProgress();
         if (interrupted.isCompleted) {
           return;
@@ -593,24 +699,10 @@ class DownloadTask {
     await _resumeGate!.future;
   }
 
-  /// Waits for bandwidth tokens, or returns early when the download
-  /// is paused, cancelled or aborted: a bare `await acquire(...)`
-  /// would sit in the bucket queue until tokens arrive, so neither
-  /// pause nor cancel could interrupt it.
-  Future<void> _acquireOrCancel(BandwidthLimiter limiter, int bytes) async {
-    _cancelGate ??= Completer<void>();
-    if (_cancelled || _aborted || _paused) {
-      return;
-    }
-    final acquired = limiter.acquire(id, bytes, priority: priority);
-    // The acquire stays queued in the bucket after the gate wins the
-    // race; swallow its eventual outcome so it can never surface as
-    // an unhandled error (e.g. when the bucket is disposed).
-    unawaited(acquired.then((_) {}, onError: (_) {}));
-    await Future.any([acquired, _cancelGate!.future]);
-  }
-
   void _completeCancelGate() {
+    for (final reservation in _bandwidthWaits) {
+      reservation.cancel();
+    }
     final gate = _cancelGate;
     if (gate != null && !gate.isCompleted) {
       gate.complete();
@@ -646,8 +738,48 @@ class DownloadTask {
     await sink.close();
   }
 
+  bool _isOverloaded(DownloadError error) =>
+      error.code == 'http-429' || error.code == 'http-503';
+
+  DownloadError? _overlongRetryAfter(DownloadError error) {
+    final hint = error.retryAfter;
+    if (!_isOverloaded(error) || hint == null || hint <= _maxRetryDelay) {
+      return null;
+    }
+    final status = error.code.substring('http-'.length);
+    final seconds = hint.inSeconds +
+        (hint.inMicroseconds % Duration.microsecondsPerSecond == 0 ? 0 : 1);
+    return DownloadError(
+      'retry-after-too-long',
+      'HTTP $status requested a wait of $seconds seconds. '
+      'Automatic retry stopped; try again after the requested wait.',
+      retryAfter: hint,
+    );
+  }
+
+  Duration _scheduleRetry(DownloadError error, int attempt) {
+    final now = _requestClock.elapsed;
+    final backoff = _backoffDelay(attempt);
+    final retryAt = now + backoff;
+    if (_isOverloaded(error)) {
+      final hint = error.retryAfter;
+      final until = hint != null && hint > backoff ? now + hint : retryAt;
+      if (until > _cooldownUntil) {
+        _cooldownUntil = until;
+      }
+    }
+    return retryAt;
+  }
+
   Duration _backoffDelay(int attempt) {
-    return retryDelay * (1 << (attempt - 1));
+    var delay = retryDelay;
+    if (delay <= Duration.zero) return Duration.zero;
+    const halfMax = Duration(seconds: 30);
+    for (var i = 1; i < attempt; i++) {
+      if (delay >= halfMax) return _maxRetryDelay;
+      delay *= 2;
+    }
+    return delay > _maxRetryDelay ? _maxRetryDelay : delay;
   }
 
   bool _isTransient(DownloadError error) {

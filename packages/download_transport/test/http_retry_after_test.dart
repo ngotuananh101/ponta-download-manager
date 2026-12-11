@@ -3,9 +3,41 @@ import 'dart:io';
 
 import 'package:download_api/download_api.dart';
 import 'package:download_transport/download_transport.dart';
+import 'package:logging/logging.dart';
 import 'package:test/test.dart';
 
 void main() {
+  test('HTTP diagnostics distinguish an HTML response from a redirected file', () async {
+    final previous = Logger.root.level;
+    Logger.root.level = Level.FINE;
+    final records = <LogRecord>[];
+    final listener = Logger.root.onRecord.listen(records.add);
+    addTearDown(() async {
+      await listener.cancel();
+      Logger.root.level = previous;
+    });
+    final transport = HttpTransport(client: FakeHttpClient((method, uri, headers) async =>
+      FakeHttpClientResponse(statusCode: 200, headers: {
+        'content-type': 'text/html; charset=utf-8',
+        'content-length': '4',
+      }, bodyChunks: method == 'HEAD' ? [] : [[60, 104, 62, 10]],
+        redirects: [_Redirect(Uri.parse('/landing'))])));
+    addTearDown(transport.close);
+    final url = Uri.parse('https://example.test/file');
+    await transport.probe(url, headers: {'cookie': 'do-not-log-cookie'});
+    await transport.openStream(url, headers: {'referer': 'https://example.test/?token=do-not-log-referrer'})
+        .drain<void>();
+    final messages = records.map((r) => r.message).join('\n');
+    expect(messages, contains('HEAD'));
+    expect(messages, contains('GET'));
+    expect(messages, contains('status=200'));
+    expect(messages, contains('contentType=text/html'));
+    expect(messages, contains('finalUrl=https://example.test/landing'));
+    expect(messages, contains('redirects=1'));
+    expect(messages, isNot(contains('do-not-log')));
+    expect(records.any((r) => r.level == Level.WARNING && r.message.contains('HTML')), isTrue);
+  });
+
   test('rejects an ignored range without draining the response body', () async {
     final stopped = Completer<void>();
     final body = StreamController<List<int>>(onCancel: stopped.complete);
@@ -27,6 +59,176 @@ void main() {
     } finally {
       await body.close();
     }
+  });
+
+  test('probe does not mistake a one-byte partial response for the total', () async {
+    final transport = HttpTransport(client: FakeHttpClient((method, _, _) async {
+      return method == 'HEAD'
+          ? FakeHttpClientResponse(statusCode: HttpStatus.methodNotAllowed)
+          : FakeHttpClientResponse(statusCode: HttpStatus.partialContent,
+              headers: {'content-range': 'bytes 0-0/*', 'content-length': '1'},
+              bodyChunks: [[0]]);
+    }));
+    addTearDown(transport.close);
+    final info = await transport.probe(Uri.parse('https://example.test/file'));
+    expect(info.contentLength, isNull);
+  });
+
+  for (final validate in [false, true]) {
+    test('${validate ? 'range validation' : 'range probe'} does not drain a full response', () async {
+      var cancelled = false;
+      final body = StreamController<List<int>>(onCancel: () => cancelled = true);
+      addTearDown(body.close);
+      final transport = HttpTransport(client: FakeHttpClient((method, _, _) async {
+        return method == 'HEAD'
+            ? FakeHttpClientResponse(statusCode: HttpStatus.methodNotAllowed)
+            : FakeHttpClientResponse(statusCode: HttpStatus.ok,
+                headers: {'content-length': '1024'}, body: body.stream);
+      }));
+      addTearDown(transport.close);
+      final url = Uri.parse('https://example.test/file');
+      const deadline = Duration(seconds: 1);
+      if (validate) {
+        final result = await transport.validateRange(url, start: 0, end: 0)
+            .timeout(deadline);
+        expect(result.valid, isFalse);
+      } else {
+        final result = await transport.probe(url).timeout(deadline);
+        expect(result.contentLength, 1024);
+      }
+      expect(cancelled, isTrue);
+    });
+  }
+
+  group('HttpTransport response validation', () {
+    test('rejects an unsolicited 206 and releases its body', () async {
+      final stopped = Completer<void>();
+      final body = StreamController<List<int>>(onCancel: stopped.complete);
+      final transport = HttpTransport(
+        client: FakeHttpClient((method, uri, headers) async {
+          return FakeHttpClientResponse(
+            statusCode: HttpStatus.partialContent,
+            headers: {'content-range': 'bytes 0-99/1024'},
+            body: body.stream,
+          );
+        }),
+      );
+      addTearDown(transport.close);
+      try {
+        await expectLater(
+          transport
+              .openStream(Uri.parse('https://example.com/file'))
+              .drain<void>()
+              .timeout(const Duration(seconds: 1)),
+          throwsA(
+            isA<DownloadError>()
+                .having((e) => e.code, 'code', 'range-ignored'),
+          ),
+        );
+        expect(stopped.isCompleted, isTrue);
+      } finally {
+        await body.close();
+      }
+    });
+
+    test('rejects a 206 whose ETag differs from a strong If-Range', () async {
+      final transport = HttpTransport(
+        client: FakeHttpClient((method, uri, headers) async {
+          return FakeHttpClientResponse(
+            statusCode: HttpStatus.partialContent,
+            headers: {
+              'content-range': 'bytes 100-199/1024',
+              'etag': '"v2"',
+            },
+            bodyChunks: [
+              List<int>.filled(100, 1),
+            ],
+          );
+        }),
+      );
+      addTearDown(transport.close);
+
+      await expectLater(
+        transport
+            .openStream(
+              Uri.parse('https://example.com/file'),
+              start: 100,
+              end: 199,
+              ifRange: '"v1"',
+            )
+            .drain<void>(),
+        throwsA(
+          isA<DownloadError>().having((e) => e.code, 'code', 'range-ignored'),
+        ),
+      );
+    });
+
+    test('accepts a 206 when If-Range matches the response ETag', () async {
+      final transport = HttpTransport(
+        client: FakeHttpClient((method, uri, headers) async {
+          return FakeHttpClientResponse(
+            statusCode: HttpStatus.partialContent,
+            headers: {
+              'content-range': 'bytes 100-199/1024',
+              'etag': '"v1"',
+            },
+            bodyChunks: [
+              List<int>.filled(100, 1),
+            ],
+          );
+        }),
+      );
+      addTearDown(transport.close);
+
+      final bytes = await transport
+          .openStream(
+            Uri.parse('https://example.com/file'),
+            start: 100,
+            end: 199,
+            ifRange: '"v1"',
+          )
+          .fold<List<int>>([], (acc, chunk) => acc..addAll(chunk));
+      expect(bytes, List<int>.filled(100, 1));
+    });
+
+    for (final ifRange in ['W/"v1"', 'Wed, 21 Oct 2015 07:28:00 GMT']) {
+      test('a 206 with a different ETag is accepted for If-Range $ifRange',
+          () async {
+        final transport = HttpTransport(
+          client: FakeHttpClient((method, uri, headers) async {
+            return FakeHttpClientResponse(
+              statusCode: HttpStatus.partialContent,
+              headers: {
+                'content-range': 'bytes 100-199/1024',
+                'etag': '"v2"',
+              },
+              bodyChunks: [
+                List<int>.filled(100, 1),
+              ],
+            );
+          }),
+        );
+        addTearDown(transport.close);
+
+        final bytes = await transport
+            .openStream(
+              Uri.parse('https://example.com/file'),
+              start: 100,
+              end: 199,
+              ifRange: ifRange,
+            )
+            .fold<List<int>>([], (acc, chunk) => acc..addAll(chunk));
+        expect(bytes, List<int>.filled(100, 1));
+      });
+    }
+
+    test('close force-closes the HTTP client', () {
+      final client = _RecordingHttpClient(
+        (method, uri, headers) async => FakeHttpClientResponse(statusCode: 200),
+      );
+      HttpTransport(client: client).close();
+      expect(client.closedWithForce, isTrue);
+    });
   });
 
   group('DownloadError', () {
@@ -363,6 +565,16 @@ void main() {
   });
 }
 
+class _Redirect implements RedirectInfo {
+  _Redirect(this.location);
+  @override
+  final Uri location;
+  @override
+  String get method => 'GET';
+  @override
+  int get statusCode => 302;
+}
+
 typedef _OpenHandler = Future<HttpClientResponse> Function(
   String method,
   Uri url,
@@ -394,6 +606,17 @@ class FakeHttpClient extends _NoSuchMethodBase implements HttpClient {
 
   @override
   void close({bool force = false}) {}
+}
+
+class _RecordingHttpClient extends FakeHttpClient {
+  _RecordingHttpClient(super.handler);
+
+  bool? closedWithForce;
+
+  @override
+  void close({bool force = false}) {
+    closedWithForce = force;
+  }
 }
 
 class FakeHttpClientRequest extends _NoSuchMethodBase
@@ -463,6 +686,12 @@ class FakeHttpHeaders extends _NoSuchMethodBase implements HttpHeaders {
 
   @override
   String? value(String name) => _values[name.toLowerCase()];
+
+  @override
+  List<String>? operator [](String name) {
+    final field = value(name);
+    return field == null ? null : [field];
+  }
 
   @override
   void set(String name, Object value, {bool preserveHeaderCase = false}) {

@@ -4,8 +4,11 @@ import 'dart:io';
 import 'package:download_api/download_api.dart';
 import 'package:download_limiter/download_limiter.dart';
 import 'package:download_scheduler/download_scheduler.dart';
+import 'package:download_transport/download_transport.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
+
+import 'file_task_fixture.dart';
 
 List<int> bytesOf(int length, [int seed = 0]) =>
     List<int>.generate(length, (i) => (i + seed) % 256);
@@ -69,7 +72,10 @@ void main() {
     });
     final limiter = BandwidthLimiter(perDownloadBytesPerSecond: 1024);
     addTearDown(limiter.dispose);
+    final transport = HttpTransport();
+    addTearDown(transport.close);
     final scheduler = DownloadScheduler(
+      taskFactory: fileTaskFactory(transport, limiter: limiter),
       maxConcurrent: 1,
       limiter: limiter,
     );

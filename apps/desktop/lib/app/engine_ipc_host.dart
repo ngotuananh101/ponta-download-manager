@@ -52,15 +52,13 @@ class EngineIpcHost {
   final IpcServerTransport _transport;
   final String _tokenPath;
   final String? _portPath;
-  var _closed = false;
+  Future<void>? _closeFuture;
 
   /// Stops the server, removes the socket (and the port file on
   /// Windows), and deletes the token file. Idempotent.
-  Future<void> close() async {
-    if (_closed) {
-      return;
-    }
-    _closed = true;
+  Future<void> close() => _closeFuture ??= _close();
+
+  Future<void> _close() async {
     await _server.close();
     await _transport.close();
     final tokenFile = File(_tokenPath);

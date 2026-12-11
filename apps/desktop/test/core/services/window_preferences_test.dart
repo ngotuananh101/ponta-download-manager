@@ -2,8 +2,8 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pdm/core/services/autostart_service.dart';
-import 'package:pdm/core/services/window_preferences.dart';
-import 'package:pdm/features/settings/app_settings.dart';
+import 'package:pdm/app/window_preferences.dart';
+import 'package:pdm/features/settings/domain/app_settings.dart';
 
 void main() {
   test('Linux registration uses stable AppImage and removes only own entry', () async {

@@ -178,10 +178,19 @@ class EngineDownloadDatasource {
           unawaited(_refreshDownload(downloadId));
           return;
         }
+        // The event carries the file the run actually produced, which
+        // for yt-dlp can differ from the name the download was added
+        // with (live.m3u8 -> live.mp4). Apply it here so the row and
+        // its file actions target the real file instead of waiting
+        // for a later refresh. An empty path (a sink-less task) must
+        // not blank the known metadata.
+        final produced = filePath.isEmpty ? null : filePath;
         _downloads[downloadId] = current.copyWith(
           state: DownloadState.completed,
           bytesPerSecond: 0,
           clearErrorMessage: true,
+          filePath: produced,
+          fileName: produced == null ? null : p.basename(produced),
         );
         _emit();
       },
@@ -328,10 +337,11 @@ class EngineDownloadDatasource {
     return last.isNotEmpty ? last : 'download';
   }
 
-  Future<void> dispose() async {
-    if (_disposed) {
-      return;
-    }
+  Future<void>? _disposeFuture;
+
+  Future<void> dispose() => _disposeFuture ??= _dispose();
+
+  Future<void> _dispose() async {
     _disposed = true;
     _progressTimer?.cancel();
     await _eventSub?.cancel();

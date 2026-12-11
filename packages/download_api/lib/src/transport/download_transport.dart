@@ -1,5 +1,5 @@
-import 'package:download_transport/src/range_validation.dart';
-import 'package:download_transport/src/resource_info.dart';
+import 'range_validation.dart';
+import 'resource_info.dart';
 
 /// HTTP transport behind an interface (docs/architecture.md §15).
 /// Implementations must stream bytes without loading a whole response
@@ -23,11 +23,18 @@ abstract interface class DownloadTransport {
   /// Opens a byte stream for the URL, or for [start]-[end] when a range
   /// is given. Cancelling the subscription aborts the request.
   /// When [ifRange] is given, it is sent as an If-Range header.
+  /// For a ranged response, reject a mismatch with [expectedFinalUrl]
+  /// or [expectedTotalBytes] before delivering any bytes.
+  /// Before yielding a full response, [onFullResponse] receives its declared
+  /// length, or null if it has no Content-Length.
   Stream<List<int>> openStream(
     Uri url, {
     int? start,
     int? end,
     String? ifRange,
+    Uri? expectedFinalUrl,
+    int? expectedTotalBytes,
+    void Function(int? contentLength)? onFullResponse,
     Map<String, String>? headers,
   });
 

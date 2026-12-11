@@ -57,12 +57,15 @@ supported automatically.
 ## Behaviour
 
 - Download interception is on by default (toggle in the popup): every
-  http(s) browser download is paused, cancelled in the browser, and
-  sent to PDM instead. `blob:` and `data:` downloads stay in the
-  browser.
+  http(s) browser download is paused and handed to PDM; the browser's
+  own download is cancelled only once PDM accepts it. If PDM rejects
+  it, disconnects, or does not answer within a minute, the paused
+  download is resumed and the browser keeps it. `blob:` and `data:`
+  downloads stay in the browser.
 - The popup lists the video/audio the content script found on the
   active tab (including `.m3u8`/`.mpd` streams); each row has a
-  Download button.
+  Download button that reports PDM's answer (Sent, or Failed with the
+  reason) instead of assuming the download started.
 - Opening the popup also probes the active tab with yt-dlp: if the
   site is supported, the popup lists the video's formats (resolution,
   size, video-only/audio-only markers) and the chosen one downloads

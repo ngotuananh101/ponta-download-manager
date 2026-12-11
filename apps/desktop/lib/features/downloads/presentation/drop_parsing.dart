@@ -36,6 +36,9 @@ DropParseResult parseDroppedContent(DropPayload payload) {
     final uri = Uri.tryParse(url);
     if (uri == null || !uri.hasScheme) return;
     if (uri.scheme != 'http' && uri.scheme != 'https') return;
+    // `Uri` accepts http:///f.zip and http://:9/f.zip with an empty
+    // host; those can never download.
+    if (uri.host.isEmpty) return;
     if (seen.add(url)) urls.add(url);
   }
 

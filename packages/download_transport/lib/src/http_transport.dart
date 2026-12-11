@@ -2,9 +2,6 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:download_api/download_api.dart';
-import 'package:download_transport/src/download_transport.dart';
-import 'package:download_transport/src/range_validation.dart';
-import 'package:download_transport/src/resource_info.dart';
 import 'package:logging/logging.dart';
 
 final _log = Logger('HttpTransport');
@@ -24,14 +21,13 @@ class HttpTransport implements DownloadTransport {
   /// Timeout for establishing a connection.
   final Duration connectionTimeout;
 
-  /// Timeout for a probe or range-validation request (not for streams).
+  /// Timeout for opening a request and receiving headers, not for the body.
   final Duration requestTimeout;
 
   @override
   Future<ResourceInfo> probe(Uri url, {Map<String, String>? headers}) async {
     try {
-      final response =
-          await _request('HEAD', url, headers: headers).timeout(requestTimeout);
+      final response = await _request('HEAD', url, headers: headers);
       if (response.statusCode == HttpStatus.methodNotAllowed ||
           response.statusCode == HttpStatus.notImplemented) {
         await response.drain<void>();
@@ -80,7 +76,7 @@ class HttpTransport implements DownloadTransport {
         'GET',
         url,
         headers: {...?headers, 'range': 'bytes=$start-$end'},
-      ).timeout(requestTimeout);
+      );
       try {
         if (response.statusCode == HttpStatus.ok) {
           return const RangeValidation.invalid(
@@ -118,7 +114,7 @@ class HttpTransport implements DownloadTransport {
         }
         return RangeValidation.valid(totalBytes: total);
       } finally {
-        await response.drain<void>();
+        await response.listen(null).cancel();
       }
     } on DownloadError {
       rethrow;
@@ -140,6 +136,9 @@ class HttpTransport implements DownloadTransport {
     int? start,
     int? end,
     String? ifRange,
+    Uri? expectedFinalUrl,
+    int? expectedTotalBytes,
+    void Function(int? contentLength)? onFullResponse,
     Map<String, String>? headers,
   }) async* {
     final requestHeaders = <String, String>{...?headers};
@@ -152,7 +151,24 @@ class HttpTransport implements DownloadTransport {
     }
     final response = await _openResponse(url, requestHeaders);
     if (response.statusCode == HttpStatus.partialContent) {
-      _validateContentRange(response, start: start, end: end);
+      final violation = expectedFinalUrl != null &&
+              _finalUrl(url, response) != expectedFinalUrl
+          ? 'Server answered 206 from a different resource URL'
+          : _contentRangeViolation(
+              response,
+              start: start,
+              end: end,
+              ifRange: ifRange,
+              expectedTotalBytes: expectedTotalBytes,
+            );
+      if (violation != null) {
+        // Never yield bytes from a 206 that was not requested, serves a
+        // different range, or carries a stale validator: the task would
+        // write them at the wrong offsets. Release the body without
+        // reading the file before the fallback restarts at zero.
+        await _discard(response);
+        throw DownloadError('range-ignored', violation);
+      }
       yield* _withNetworkErrors(response);
     } else if (response.statusCode == HttpStatus.ok) {
       if (start != null && (start != 0 || end != null)) {
@@ -167,16 +183,18 @@ class HttpTransport implements DownloadTransport {
         // download (and the fallback) wants.
         // Discard the response without reading the entire file before
         // allowing the task to restart at offset zero.
-        await response.listen(null).cancel();
+        await _discard(response);
         throw const DownloadError(
           'range-ignored',
           'Server ignored Range and returned 200',
         );
       }
+      final length = response.headers.contentLength;
+      onFullResponse?.call(length >= 0 ? length : null);
       yield* _withNetworkErrors(response);
     } else {
       final retryAfterHeader = response.headers.value('retry-after');
-      await response.drain<void>();
+      await _discard(response);
       _throwForStatus(
         url,
         response.statusCode,
@@ -191,23 +209,69 @@ class HttpTransport implements DownloadTransport {
   /// checks the `bytes=0-0` probe, so every segment stream checks
   /// its own response. A mismatch is a 'range-ignored': the task
   /// falls back to a single stream from the start.
-  void _validateContentRange(
+  ///
+  /// A response to a request without a Range must not be a 206: nothing
+  /// was requested for its Content-Range to match, and streaming the
+  /// returned prefix as the whole file would silently truncate it.
+  ///
+  /// A 206 for a resume also carries If-Range. When that is a strong
+  /// validator, the response ETag must be the same: a different ETag
+  /// means the representation changed and these bytes do not continue
+  /// the existing file.
+  ///
+  /// Returns the reason the response cannot be streamed, or null when
+  /// it is safe.
+  String? _contentRangeViolation(
     HttpClientResponse response, {
     required int? start,
     required int? end,
+    String? ifRange,
+    int? expectedTotalBytes,
   }) {
     if (start == null) {
-      return;
+      return 'Server answered 206 for a request without a Range';
     }
-    final parsed =
-        _parseContentRange(response.headers.value('content-range'));
+    final ranges = response.headers['content-range'];
+    final parsed = _parseContentRange(
+      ranges != null && ranges.length == 1 ? ranges.single : null,
+    );
     if (parsed == null ||
         parsed.$1 != start ||
         (end != null && parsed.$2 != end)) {
-      throw const DownloadError(
-        'range-ignored',
-        'Server answered 206 with a Content-Range that does not match the requested range',
-      );
+      return 'Server answered 206 with a Content-Range that does not match '
+          'the requested range';
+    }
+    if (expectedTotalBytes != null && parsed.$3 != expectedTotalBytes) {
+      return 'Server answered 206 with a different total length';
+    }
+    final strongIfRange = _strongIfRange(ifRange);
+    if (strongIfRange != null) {
+      final tags = response.headers['etag'];
+      if (tags != null && (tags.length != 1 || tags.single != strongIfRange)) {
+        return 'Server answered 206 with an ETag that does not match If-Range';
+      }
+    }
+    return null;
+  }
+
+  // A weak validator or an HTTP-date cannot be compared with a response ETag.
+  static final _strongETag = RegExp(r'^"[\x21\x23-\x7e\x80-\xff]*"$');
+
+  String? _strongIfRange(String? ifRange) {
+    final value = ifRange?.trim();
+    return value != null && _strongETag.hasMatch(value) ? value : null;
+  }
+
+  /// Releases a response body without reading it: cancelling destroys
+  /// the connection, while draining a 200 fallback would download the
+  /// whole file just to throw it away.
+  Future<void> _discard(HttpClientResponse response) async {
+    try {
+      await response.listen(null, onError: (Object _) {}).cancel();
+    } catch (error) {
+      // The body was already closed or the connection failed; there is
+      // nothing left to release.
+      _log.finest('Could not discard response body: $error');
     }
   }
 
@@ -230,7 +294,7 @@ class HttpTransport implements DownloadTransport {
 
   @override
   void close() {
-    _client.close();
+    _client.close(force: true);
   }
 
   Future<HttpClientResponse> _openResponse(
@@ -239,6 +303,8 @@ class HttpTransport implements DownloadTransport {
   ) async {
     try {
       return await _request('GET', url, headers: headers);
+    } on TimeoutException {
+      throw DownloadError('timeout', 'Timed out waiting for HTTP headers: $url');
     } on SocketException catch (e) {
       throw DownloadError('network', e.message);
     } on HttpException catch (e) {
@@ -251,12 +317,47 @@ class HttpTransport implements DownloadTransport {
     Uri url, {
     Map<String, String>? headers,
   }) async {
-    final request = await _client.openUrl(method, url);
-    // File downloads want the raw bytes: never let the server send a
-    // compressed body whose Content-Length no longer matches it.
-    request.headers.set('accept-encoding', 'identity');
-    headers?.forEach(request.headers.set);
-    return request.close();
+    HttpClientRequest? activeRequest;
+    var timedOut = false;
+
+    Future<HttpClientResponse> send() async {
+      final request = await _client.openUrl(method, url);
+      activeRequest = request;
+      if (timedOut) {
+        // Observe done before aborting a request that opened after the deadline.
+        final done = request.done;
+        request.abort();
+        return done;
+      }
+      // File downloads want the raw bytes: never let the server send a
+      // compressed body whose Content-Length no longer matches it.
+      request.headers.set('accept-encoding', 'identity');
+      headers?.forEach(request.headers.set);
+      _log.fine('HTTP $method $url range=${headers?['range'] ?? 'none'} '
+          'cookiePresent=${headers?.containsKey('cookie') ?? false} '
+          'referrerPresent=${headers?.containsKey('referer') ?? false}');
+      final response = await request.close();
+      // A response that races the timeout still owns a body to release.
+      if (timedOut) await _discard(response);
+      return response;
+    }
+
+    final response = await send().timeout(requestTimeout, onTimeout: () {
+      timedOut = true;
+      activeRequest?.abort();
+      throw TimeoutException('Timed out waiting for HTTP headers', requestTimeout);
+    });
+    final type = response.headers.contentType?.mimeType;
+    _log.fine('HTTP $method response: status=${response.statusCode} '
+        'finalUrl=${_finalUrl(url, response)} redirects=${response.redirects.length} '
+        'contentType=$type contentLength=${response.headers.contentLength} '
+        'contentRange=${response.headers['content-range']} '
+        'acceptRanges=${response.headers['accept-ranges']}');
+    if (method == 'GET' && (type == 'text/html' || type == 'application/xhtml+xml')) {
+      _log.warning('HTTP GET returned HTML, which may be a landing, login, or challenge page; '
+          'an HTTP 200 is not proof that the intended file was served');
+    }
+    return response;
   }
 
   Future<ResourceInfo> _probeWithRange(
@@ -268,14 +369,15 @@ class HttpTransport implements DownloadTransport {
         'GET',
         url,
         headers: {...?headers, 'range': 'bytes=0-0'},
-      ).timeout(requestTimeout);
+      );
       try {
         if (response.statusCode == HttpStatus.partialContent) {
           final total = _parseContentRangeTotal(
             response.headers.value('content-range'),
           );
           final info = _resourceInfo(url, response);
-          return total == null ? info : info.copyWith(contentLength: total);
+          // Content-Length on 206 is the size of the slice, not the file.
+          return info.copyWith(contentLength: total);
         }
         if (response.statusCode == HttpStatus.ok) {
           return _resourceInfo(url, response);
@@ -286,7 +388,7 @@ class HttpTransport implements DownloadTransport {
           retryAfterHeader: response.headers.value('retry-after'),
         );
       } finally {
-        await response.drain<void>();
+        await response.listen(null).cancel();
       }
     } on DownloadError {
       rethrow;
@@ -309,7 +411,9 @@ class HttpTransport implements DownloadTransport {
       finalUrl: _finalUrl(url, response),
       statusCode: response.statusCode,
       contentLength: contentLength >= 0 ? contentLength : null,
-      supportsRange: headers.value('accept-ranges') == 'bytes',
+      supportsRange: (headers['accept-ranges'] ?? const <String>[]).any(
+        (field) => field.split(',').any((unit) => unit.trim().toLowerCase() == 'bytes'),
+      ),
       eTag: headers.value('etag'),
       lastModified: headers.value('last-modified'),
       contentDisposition: headers.value('content-disposition'),

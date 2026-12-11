@@ -21,9 +21,13 @@ class DownloadRecord {
     this.errorMessage,
     this.mirrors = const [],
     this.tags = const [],
+    String? partialPath,
+    this.overwrite = false,
+    this.renameDestination = false,
     DateTime? createdAt,
     DateTime? updatedAt,
-  })  : createdAt = createdAt ?? DateTime.now(),
+  })  : _ownedPartialPath = partialPath,
+        createdAt = createdAt ?? DateTime.now(),
         updatedAt = updatedAt ?? DateTime.now();
 
   final String id;
@@ -53,7 +57,12 @@ class DownloadRecord {
   final DateTime updatedAt;
 
   String get destinationPath => p.join(directory, fileName);
-  String get partialPath => '$destinationPath.partial';
+  // Older records used a destination-derived path with no ownership.
+  final String? _ownedPartialPath;
+  bool get hasOwnedPartialPath => _ownedPartialPath != null;
+  String get partialPath => _ownedPartialPath ?? '$destinationPath.partial';
+  final bool overwrite;
+  final bool renameDestination;
 
   DownloadRecord copyWith({
     String? id,
@@ -64,6 +73,7 @@ class DownloadRecord {
     int? downloadedBytes,
     int? totalBytes,
     String? eTag,
+    bool clearETag = false,
     String? lastModified,
     String? finalUrl,
     bool? supportsRange,
@@ -73,6 +83,9 @@ class DownloadRecord {
     String? errorMessage,
     List<String>? mirrors,
     List<String>? tags,
+    String? partialPath,
+    bool? overwrite,
+    bool? renameDestination,
     DateTime? createdAt,
     DateTime? updatedAt,
   }) {
@@ -84,7 +97,7 @@ class DownloadRecord {
       status: status ?? this.status,
       downloadedBytes: downloadedBytes ?? this.downloadedBytes,
       totalBytes: totalBytes ?? this.totalBytes,
-      eTag: eTag ?? this.eTag,
+      eTag: clearETag ? null : eTag ?? this.eTag,
       lastModified: lastModified ?? this.lastModified,
       finalUrl: finalUrl ?? this.finalUrl,
       supportsRange: supportsRange ?? this.supportsRange,
@@ -94,6 +107,9 @@ class DownloadRecord {
       errorMessage: errorMessage ?? this.errorMessage,
       mirrors: mirrors ?? this.mirrors,
       tags: tags ?? this.tags,
+      partialPath: partialPath ?? _ownedPartialPath,
+      overwrite: overwrite ?? this.overwrite,
+      renameDestination: renameDestination ?? this.renameDestination,
       createdAt: createdAt ?? this.createdAt,
       updatedAt: updatedAt ?? this.updatedAt,
     );
@@ -117,6 +133,9 @@ class DownloadRecord {
         other.maxConnections == maxConnections &&
         other.errorCode == errorCode &&
         other.errorMessage == errorMessage &&
+        other._ownedPartialPath == _ownedPartialPath &&
+        other.overwrite == overwrite &&
+        other.renameDestination == renameDestination &&
         _sameList(other.mirrors, mirrors) &&
         _sameList(other.tags, tags);
   }
@@ -146,6 +165,9 @@ class DownloadRecord {
         maxConnections,
         errorCode,
         errorMessage,
+        _ownedPartialPath,
+        overwrite,
+        renameDestination,
         Object.hashAll(mirrors),
         Object.hashAll(tags),
       );

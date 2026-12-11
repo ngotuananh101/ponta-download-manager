@@ -3,8 +3,6 @@ import 'dart:async';
 import 'package:download_api/download_api.dart';
 import 'package:download_core/download_core.dart';
 import 'package:download_limiter/download_limiter.dart';
-import 'package:download_storage/download_storage.dart';
-import 'package:download_transport/download_transport.dart';
 import 'package:logging/logging.dart';
 
 import 'download_job.dart';
@@ -13,10 +11,33 @@ export 'download_job.dart';
 
 final _log = Logger('DownloadScheduler');
 
-/// A started task plus the sink it writes to. The scheduler finishes the
-/// sink (renames the partial file) when the task completes.
+/// Publishes a completed attempt. The adapter may yield before the fence,
+/// then must call `beforePublish` exactly once immediately before publication
+/// and `afterPublish` synchronously after success, without yielding in between.
+/// If the fence throws, the adapter must not publish.
+typedef PublishDownload = Future<void> Function({
+  required int expectedLength,
+  required void Function() beforePublish,
+  void Function()? afterPublish,
+});
+
+/// A started task, its sink, and an optional publication adapter.
 class ScheduledTask {
-  const ScheduledTask(this.task, this.sink, {this.onAbandoned});
+  const ScheduledTask(this.task, this.sink, {
+    this.onAbandoned,
+    this.publish,
+    this.beforePublish,
+    this.afterPublish,
+  });
+
+  final PublishDownload? publish;
+
+  /// Persists any recovery information immediately before publishing.
+  final void Function(int length)? beforePublish;
+
+  /// Records the outcome before a delete can observe a published file
+  /// with a nonterminal row. No async work belongs in this callback.
+  final void Function()? afterPublish;
 
   final DownloadTask task;
   final ChunkSink sink;
@@ -71,27 +92,19 @@ class _RunningJob {
 /// enforced when the scheduler is constructed with a limiter.
 class DownloadScheduler {
   DownloadScheduler({
+    required DownloadTaskFactory taskFactory,
     int maxConcurrent = 3,
-    DownloadTaskFactory? taskFactory,
-    DownloadTransport? transport,
     this.limiter,
-  }) : _maxConcurrent = maxConcurrent,
-       _ownsTransport = transport == null && taskFactory == null {
-    _transport = transport;
-    _taskFactory = taskFactory ?? _defaultTaskFactory;
-  }
+  }) : _taskFactory = taskFactory,
+       _maxConcurrent = maxConcurrent;
 
-  /// Optional limiter, owned by the caller. A custom taskFactory
-  /// wires its own limiter; the default factory uses this one.
+  /// Optional limiter, owned by the caller and shared with its task factory.
   final BandwidthLimiter? limiter;
 
   int get maxConcurrent => _maxConcurrent;
 
   int _maxConcurrent;
-
-  DownloadTransport? _transport;
-  late final DownloadTaskFactory _taskFactory;
-  final bool _ownsTransport;
+  final DownloadTaskFactory _taskFactory;
 
   final _pending = <_QueuedJob>[];
   final _running = <String, _RunningJob>{};
@@ -109,6 +122,8 @@ class DownloadScheduler {
   // not released it yet — the retry would fail `file-exists` before
   // its first request, and it is the retry that owns the row.
   final _building = <String>{};
+  final _inFlight = <Future<void>>{};
+  final _finalizing = <int, ScheduledTask>{};
   final _jobs = <String, DownloadJob>{};
   final _infos = <String, DownloadInfo>{};
   final _events = StreamController<DownloadEvent>.broadcast();
@@ -153,6 +168,9 @@ class DownloadScheduler {
     }
   }
 
+  /// Allocates an ID before enqueueing, so the owner can persist the job.
+  String nextDownloadId() => 'dl-${++_counter}';
+
   /// Enqueues a download and returns its id. Starts it right away when
   /// a slot is free.
   String enqueue({
@@ -163,6 +181,9 @@ class DownloadScheduler {
     int maxConnections = 4,
     String? id,
     List<SegmentProgress> resumeFrom = const [],
+    String? resumeETag,
+    Uri? resumeFinalUrl,
+    String? partialPath,
     bool resumeExisting = false,
     bool overwrite = false,
     String? cookie,
@@ -173,16 +194,8 @@ class DownloadScheduler {
     bool paused = false,
   }) {
     _throwIfDisposed();
-    final jobId = id ?? 'dl-${++_counter}';
-    if (id != null) {
-      final match = RegExp(r'^dl-(\d+)$').firstMatch(id);
-      if (match != null) {
-        final n = int.parse(match.group(1)!);
-        if (n >= _counter) {
-          _counter = n + 1;
-        }
-      }
-    }
+    final jobId = id ?? nextDownloadId();
+    if (id != null) reserveId(id);
     final job = DownloadJob(
       id: jobId,
       url: url,
@@ -192,6 +205,9 @@ class DownloadScheduler {
       maxConnections: maxConnections,
       sequence: ++_sequence,
       resumeFrom: resumeFrom,
+      resumeETag: resumeETag,
+      resumeFinalUrl: resumeFinalUrl,
+      partialPath: partialPath,
       resumeExisting: resumeExisting,
       overwrite: overwrite,
       cookie: cookie,
@@ -379,6 +395,9 @@ class DownloadScheduler {
       maxConnections: job.maxConnections,
       sequence: job.sequence,
       resumeFrom: job.resumeFrom,
+      resumeETag: job.resumeETag,
+      resumeFinalUrl: job.resumeFinalUrl,
+      partialPath: job.partialPath,
       resumeExisting: job.resumeExisting,
       overwrite: job.overwrite,
       cookie: job.cookie,
@@ -459,6 +478,13 @@ class DownloadScheduler {
   /// through the task itself; its completion handler settles the rest.
   void cancel(String id) {
     _throwIfDisposed();
+    final job = _jobs[id];
+    final finalizing = job == null ? null : _finalizing.remove(job.sequence);
+    if (job != null && finalizing != null) {
+      finalizing.onAbandoned?.call();
+      _markCancelled(job);
+      return;
+    }
     final running = _running[id] ?? _pausedRunning[id];
     if (running != null) {
       if (running.runStarted) {
@@ -549,7 +575,18 @@ class DownloadScheduler {
     _pump();
   }
 
-  /// Cancels all work and releases the owned transport, if any.
+  void _trackWork(Future<void> work) {
+    _inFlight.add(work);
+    unawaited(work.then<void>(
+      (_) => _inFlight.remove(work),
+      onError: (Object error, StackTrace stack) {
+        _inFlight.remove(work);
+        _log.warning('Scheduler work did not settle cleanly', error, stack);
+      },
+    ));
+  }
+
+  /// Cancels work and waits for file operations to settle before closing.
   Future<void> dispose() async {
     if (_disposed) {
       return;
@@ -570,7 +607,7 @@ class DownloadScheduler {
       if (running.runStarted) {
         running.started.task.cancel();
       } else {
-        unawaited(running.started.sink.close());
+        _trackWork(running.started.sink.close());
         // Never ran: discarding it is the same as an abandoned start,
         // so its owner must stop tracking it.
         running.started.onAbandoned?.call();
@@ -581,35 +618,15 @@ class DownloadScheduler {
       if (queued.runStarted) {
         queued.started!.task.cancel();
       } else {
-        unawaited(queued.started!.sink.close());
+        _trackWork(queued.started!.sink.close());
         queued.started!.onAbandoned?.call();
       }
     }
-    if (_ownsTransport) {
-      _transport?.close();
-    }
+    // _trackWork has already attached error reporting to each future.
+    await Future.wait(_inFlight.toList().map(
+      (work) => work.catchError((Object _, StackTrace _) {}),
+    ));
     await _events.close();
-  }
-
-  Future<ScheduledTask> _defaultTaskFactory(DownloadJob job) async {
-    final transport = _transport ??= HttpTransport();
-    final sink = await FileChunkSink.create(
-      directory: job.directory,
-      fileName: job.fileName,
-      overwrite: job.overwrite,
-    );
-    final task = DownloadTask(
-      transport: transport,
-      sink: sink,
-      url: Uri.parse(job.url),
-      id: job.id,
-      maxConnections: job.maxConnections,
-      limiter: limiter,
-      priority: job.priority,
-      cookie: job.cookie,
-      referrer: job.referrer,
-    );
-    return ScheduledTask(task, sink);
   }
 
   void _pump() {
@@ -629,7 +646,7 @@ class DownloadScheduler {
         return;
       }
       final queued = _pending.removeAt(next);
-      unawaited(_start(queued));
+      _trackWork(_start(queued));
     }
   }
 
@@ -728,7 +745,7 @@ class DownloadScheduler {
           runStarted: true,
         );
         _starting.remove(job.sequence);
-        unawaited(
+        _trackWork(
           built.task.run().then(
             (info) => _onTaskDone(job, info),
             onError: (Object e) => _onTaskError(job, e),
@@ -751,7 +768,7 @@ class DownloadScheduler {
         if (queued.runStarted) {
           started.task.resume();
         } else {
-          unawaited(
+          _trackWork(
             started.task.run().then(
               (info) => _onTaskDone(job, info),
               onError: (Object e) => _onTaskError(job, e),
@@ -879,10 +896,30 @@ class DownloadScheduler {
     }
     if (info.status == DownloadStatus.completed) {
       final sink = entry.started.sink;
-      if (sink is FileChunkSink) {
+      final publish = entry.started.publish;
+      if (publish != null) {
+        _finalizing[job.sequence] = entry.started;
+        var publicationStarted = false;
         try {
-          await sink.finish();
+          await publish(
+            expectedLength: info.downloadedBytes,
+            beforePublish: () {
+              // Filesystem work above this fence can yield to cancel or
+              // retry. From here to publication the sink is synchronous.
+              if (_superseded(job) || _finalizing.remove(job.sequence) == null) {
+                throw const DownloadError('finish-superseded', 'Download was stopped or replaced');
+              }
+              publicationStarted = true;
+              entry.started.beforePublish?.call(info.downloadedBytes);
+            },
+            afterPublish: entry.started.afterPublish,
+          );
         } catch (e) {
+          if (_superseded(job) ||
+              (!publicationStarted && !_finalizing.containsKey(job.sequence))) {
+            _pump();
+            return;
+          }
           _infos[job.id] = info.copyWith(
             status: DownloadStatus.failed,
             fileName: job.fileName,
@@ -890,29 +927,36 @@ class DownloadScheduler {
           _emit(
             DownloadEvent.failed(
               downloadId: job.id,
-              code: 'finish-failed',
-              message: e.toString(),
+              code: e is DownloadError ? e.code : 'finish-failed',
+              message: e is DownloadError ? e.message : e.toString(),
             ),
           );
           _pump();
           return;
+        } finally {
+          _finalizing.remove(job.sequence);
         }
+      }
+      // A replacement can take the row while the publisher awaits I/O.
+      // The old result must not complete its replacement or its checkpoint.
+      if (_superseded(job)) {
+        _pump();
+        return;
       }
       // Only now is the file final: report completed in the snapshot
       // and emit the terminal events together.
       _infos[job.id] = info.copyWith(fileName: job.fileName);
-      _emit(
-        DownloadEvent.stateChanged(
-          downloadId: job.id,
-          status: DownloadStatus.completed,
-        ),
-      );
-      _emit(
-        DownloadEvent.completed(
-          downloadId: job.id,
-          filePath: sink.filePath ?? '',
-        ),
-      );
+      // Publication may have begun just before Quit. The event stream
+      // stays open until in-flight work settles, so its owner can persist
+      // this result instead of treating the published file as unrelated.
+      _events.add(DownloadEvent.stateChanged(
+        downloadId: job.id,
+        status: DownloadStatus.completed,
+      ));
+      _events.add(DownloadEvent.completed(
+        downloadId: job.id,
+        filePath: sink.filePath ?? '',
+      ));
     } else {
       _infos[job.id] = info.copyWith(fileName: job.fileName);
     }

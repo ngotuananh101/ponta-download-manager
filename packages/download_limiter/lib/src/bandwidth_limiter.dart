@@ -19,19 +19,32 @@ class BandwidthLimiter {
   final _perDownload = <String, TokenBucket>{};
   final _overrides = <String>{};
 
-  Future<void> acquire(
-    String downloadId,
-    int bytes, {
-    int priority = 0,
-  }) {
+  Future<void> acquire(String downloadId, int bytes, {int priority = 0}) async {
+    final reservation = reserve(downloadId, bytes, priority: priority);
+    await reservation.ready;
+    reservation.commit();
+  }
+
+  TokenReservation reserve(String downloadId, int bytes, {int priority = 0}) {
     final perDownload = _perDownload.putIfAbsent(
       downloadId,
       () => TokenBucket(rateBytesPerSecond: _defaultPerDownloadRate),
     );
-    return Future.wait([
-      perDownload.acquire(bytes, priority: priority),
-      _global.acquire(bytes, priority: priority),
-    ]);
+    final local = perDownload.reserve(bytes, priority: priority);
+    final global = _global.reserve(bytes, priority: priority);
+    void cancelBoth() {
+      local.cancel();
+      global.cancel();
+    }
+    final ready = Future.wait([local.ready, global.ready], eagerError: true)
+        .then((grants) => grants.every((granted) => granted), onError: (Object error) {
+      cancelBoth();
+      throw error;
+    });
+    return TokenReservation(ready, cancelBoth, () {
+      local.commit();
+      global.commit();
+    });
   }
 
   void setGlobalLimit(int? bytesPerSecond) {
