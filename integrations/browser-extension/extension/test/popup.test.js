@@ -1,5 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
 const {
   formatBytes,
   formatBadge,
@@ -22,8 +24,12 @@ function fakeEl(tag) {
     disabled: false,
     checked: false,
     title: '',
+    value: '',
     addEventListener: (type, fn) => {
       (listeners[type] = listeners[type] || []).push(fn);
+    },
+    fire: (type, event = {preventDefault: () => {}}) => {
+      (listeners[type] || []).forEach((fn) => fn(event));
     },
     append: (...nodes) => {
       el.children.push(...nodes);
@@ -55,8 +61,14 @@ function fakeDoc() {
     'playlist-hint': fakeEl('p'),
     'probe-status': fakeEl('p'),
     'probe-title': fakeEl('h2'),
+    'excluded-form': fakeEl('form'),
+    'excluded-site': fakeEl('input'),
+    'excluded-add': fakeEl('button'),
+    'excluded-list': fakeEl('ul'),
+    'excluded-status': fakeEl('p'),
   };
   // Mirror the initial hidden state of popup.html.
+  byId['excluded-status'].hidden = true;
   byId.empty.hidden = true;
   byId['probe-status'].hidden = true;
   byId['probe-title'].hidden = true;
@@ -88,12 +100,26 @@ const SONG = {
 /// probe stays pending until [replyProbe] is called. The download
 /// messages stay pending until [replyDownload] is called, like the
 /// background's native round-trip.
-function fakeChrome({media = [], tabUrl = TAB_URL} = {}) {
+function fakeChrome({media = [], tabUrl = TAB_URL, excludedSites = [], settingsReply} = {}) {
   const sent = [];
   const probeCallbacks = [];
   const downloadCallbacks = [];
-  return {
+  const exclusionCallbacks = [];
+  let sites = [...excludedSites];
+  const chromeApi = {
     sent,
+    /// Answers the oldest pending exclusion save: with [reply] when
+    /// given, otherwise as the background would on success.
+    replyExclusion: (reply) => {
+      const {message, cb} = exclusionCallbacks.shift();
+      if (reply === undefined) {
+        sites = message.action === 'add' ? [...new Set([...sites, message.site])]
+          : sites.filter((site) => site !== message.site);
+        reply = {ok: true, excludedSites: sites};
+      }
+      cb(reply);
+    },
+    pendingExclusions: () => exclusionCallbacks.length,
     replyProbe: (reply) => {
       probeCallbacks.forEach((cb) => cb(reply));
     },
@@ -118,13 +144,16 @@ function fakeChrome({media = [], tabUrl = TAB_URL} = {}) {
         } else if (message.type === 'media.list') {
           cb({items: media});
         } else if (message.type === 'intercept.get') {
-          cb({enabled: true});
+          cb(settingsReply ?? {enabled: true, excludedSites: sites});
+        } else if (message.type === 'intercept.exclusions.update') {
+          exclusionCallbacks.push({message, cb});
         } else if (cb) {
           cb({});
         }
       },
     },
   };
+  return chromeApi;
 }
 
 test('popup shows automatic capture and changes saved preference without asking for permissions', () => {
@@ -680,4 +709,135 @@ test('probe is not sent when there is no active tab', () => {
     false,
   );
   assert.equal(doc.byId['probe-status'].hidden, true);
+});
+
+test('popup.html keeps both switches and excluded sites in one collapsed Settings menu', () => {
+  const html = fs.readFileSync(path.join(__dirname, '..', 'popup.html'), 'utf8');
+  const open = html.match(/<details\b[^>]*\bid="settings"[^>]*>/);
+  assert.ok(open, 'Settings disclosure exists');
+  assert.doesNotMatch(open[0], /\bopen\b/);
+  const start = html.indexOf(open[0]);
+  const end = html.indexOf('</details>', start);
+  const panel = html.slice(start, end);
+  assert.match(panel, /<summary\b/);
+  for (const id of ['intercept', 'playlist-capture', 'playlist-hint', 'excluded-form',
+    'excluded-site', 'excluded-add', 'excluded-list', 'excluded-status']) {
+    assert.match(panel, new RegExp(`id="${id}"`), `#${id} inside Settings`);
+  }
+  assert.match(panel, /<label\b[^>]*for="excluded-site"/);
+  const outside = html.slice(0, start) + html.slice(end);
+  for (const id of ['probe', 'list', 'empty']) {
+    assert.match(outside, new RegExp(`id="${id}"`), `#${id} outside Settings`);
+  }
+  assert.equal((html.match(/id="intercept"/g) || []).length, 1);
+});
+
+function excludedRows(doc) {
+  return doc.byId['excluded-list'].children.map((row) => row.children[0].textContent);
+}
+
+function removeButton(doc, site) {
+  const row = doc.byId['excluded-list'].children
+    .find((li) => li.children[0].textContent === site);
+  return row.children[1];
+}
+
+function exclusionControls(doc) {
+  return [doc.byId['excluded-site'], doc.byId['excluded-add'],
+    ...doc.byId['excluded-list'].children.map((row) => row.children[1])];
+}
+
+test('saved excluded sites render as text rows with a Remove button each', () => {
+  const {doc} = openPopup({excludedSites: ['example.com', '<b>cdn.example.org</b>']});
+  assert.deepEqual(excludedRows(doc), ['example.com', '<b>cdn.example.org</b>']);
+  for (const row of doc.byId['excluded-list'].children) {
+    assert.equal(row.children[1].tagName, 'BUTTON');
+    assert.equal(row.children[1].textContent, 'Remove');
+  }
+  assert.equal(doc.byId['excluded-status'].hidden, true);
+  assert.equal(doc.byId['excluded-site'].disabled, false);
+});
+
+test('adding a site saves it, locks edits while pending and clears the input', () => {
+  const {doc, chromeApi} = openPopup({excludedSites: ['example.com']});
+  const input = doc.byId['excluded-site'];
+  input.value = '  https://Files.Example.net/a.pdf ';
+  let prevented = false;
+  doc.byId['excluded-form'].fire('submit', {preventDefault: () => { prevented = true; }});
+  assert.equal(prevented, true);
+  assert.deepEqual(chromeApi.sent.at(-1),
+    {type: 'intercept.exclusions.update', action: 'add', site: 'https://Files.Example.net/a.pdf'});
+  assert.ok(exclusionControls(doc).every((el) => el.disabled));
+  doc.byId['excluded-form'].fire('submit');
+  removeButton(doc, 'example.com').click();
+  assert.equal(chromeApi.pendingExclusions(), 1);
+
+  chromeApi.replyExclusion({ok: true, excludedSites: ['example.com', 'files.example.net']});
+  assert.deepEqual(excludedRows(doc), ['example.com', 'files.example.net']);
+  assert.equal(input.value, '');
+  assert.ok(exclusionControls(doc).every((el) => !el.disabled));
+  assert.equal(doc.byId['excluded-status'].hidden, true);
+});
+
+test('an empty site is not sent', () => {
+  const {doc, chromeApi} = openPopup();
+  doc.byId['excluded-site'].value = '   ';
+  doc.byId['excluded-form'].fire('submit');
+  assert.equal(chromeApi.sent.some((m) => m.type === 'intercept.exclusions.update'), false);
+});
+
+test('removing a site saves the removal and renders the new list', () => {
+  const {doc, chromeApi} = openPopup({excludedSites: ['example.com', 'cdn.example.org']});
+  removeButton(doc, 'example.com').click();
+  assert.deepEqual(chromeApi.sent.at(-1),
+    {type: 'intercept.exclusions.update', action: 'remove', site: 'example.com'});
+  assert.ok(exclusionControls(doc).every((el) => el.disabled));
+  chromeApi.replyExclusion();
+  assert.deepEqual(excludedRows(doc), ['cdn.example.org']);
+  assert.ok(exclusionControls(doc).every((el) => !el.disabled));
+});
+
+for (const [name, reply, pattern] of [
+  ['an invalid site', {ok: false, code: 'invalid-site'}, /valid domain/i],
+  ['unavailable storage', {ok: false, code: 'storage-unavailable'}, /could not be saved/i],
+  ['a disconnected background', undefined, /could not be saved/i],
+]) {
+  test(`a save rejected for ${name} keeps the list and the typed text`, () => {
+    const {doc, chromeApi} = openPopup({excludedSites: ['example.com']});
+    doc.byId['excluded-site'].value = 'bad site';
+    doc.byId['excluded-form'].fire('submit');
+    if (reply === undefined) {
+      chromeApi.runtime.lastError = {message: 'Receiving end does not exist.'};
+      chromeApi.replyExclusion(null);
+      delete chromeApi.runtime.lastError;
+    } else {
+      chromeApi.replyExclusion(reply);
+    }
+    assert.deepEqual(excludedRows(doc), ['example.com']);
+    assert.equal(doc.byId['excluded-site'].value, 'bad site');
+    assert.ok(exclusionControls(doc).every((el) => !el.disabled));
+    const status = doc.byId['excluded-status'];
+    assert.equal(status.hidden, false);
+    assert.match(status.textContent, pattern);
+    assert.equal(status.className, 'error');
+  });
+}
+
+test('a failed removal keeps the site listed and reports the error', () => {
+  const {doc, chromeApi} = openPopup({excludedSites: ['example.com']});
+  removeButton(doc, 'example.com').click();
+  chromeApi.replyExclusion({ok: false, code: 'storage-unavailable'});
+  assert.deepEqual(excludedRows(doc), ['example.com']);
+  assert.equal(doc.byId['excluded-status'].hidden, false);
+});
+
+test('a failed settings read disables intercept and exclusion controls without hiding page media', () => {
+  const {doc} = openPopup({media: [CLIP], settingsReply: {ok: false, code: 'storage-unavailable'}});
+  assert.equal(doc.byId.intercept.checked, false);
+  assert.equal(doc.byId.intercept.disabled, true);
+  assert.equal(doc.byId['excluded-site'].disabled, true);
+  assert.equal(doc.byId['excluded-add'].disabled, true);
+  assert.equal(doc.byId['excluded-status'].hidden, false);
+  assert.match(doc.byId['excluded-status'].textContent, /could not be loaded/i);
+  assert.equal(doc.byId.list.children.length, 1);
 });

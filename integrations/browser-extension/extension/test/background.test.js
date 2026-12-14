@@ -1623,19 +1623,214 @@ test('intercept.get answers from storage while the setting is still loading', ()
   assert.equal(reply.async, true);
   assert.equal(reply.response(), undefined);
   pendingGet();
-  assert.deepEqual(reply.response(), {enabled: false});
+  assert.deepEqual(reply.response(), {enabled: false, excludedSites: []});
 });
 
 test('intercept get and set round-trip through storage', () => {
   const {chromeApi, listeners, storageValues} = fakeChrome();
   installed(chromeApi, listeners);
   let reply = emitMessage(listeners, {type: 'intercept.get'});
-  assert.deepEqual(reply.response(), {enabled: true});
+  assert.deepEqual(reply.response(), {enabled: true, excludedSites: []});
   reply = emitMessage(listeners, {type: 'intercept.set', enabled: false});
   assert.deepEqual(reply.response(), {ok: true});
   assert.equal(storageValues.pdmIntercept, false);
   reply = emitMessage(listeners, {type: 'intercept.get'});
-  assert.deepEqual(reply.response(), {enabled: false});
+  assert.deepEqual(reply.response(), {enabled: false, excludedSites: []});
+});
+
+const updateSite = (listeners, action, site, sender) => emitMessage(listeners,
+  {type: 'intercept.exclusions.update', action, site}, sender);
+
+function exclusionDownload(id, url, extra) {
+  return {id, url, filename: 'file.zip', state: 'in_progress', ...extra};
+}
+
+test('exclusions normalize, deduplicate, persist across startup and can be removed', async () => {
+  const f = fakeChrome();
+  installed(f.chromeApi, f.listeners);
+  const first = updateSite(f.listeners, 'add', ' https://Files.Example.COM.:8443/docs?q=1 ');
+  const second = updateSite(f.listeners, 'add', 'another.example');
+  assert.equal(first.async, true);
+  assert.equal(second.async, true);
+  assert.deepEqual(await first.completed, {ok: true, excludedSites: ['files.example.com']});
+  assert.deepEqual(await second.completed, {ok: true, excludedSites: ['files.example.com', 'another.example']});
+  assert.deepEqual(await updateSite(f.listeners, 'add', 'FILES.example.com').completed,
+    {ok: true, excludedSites: ['files.example.com', 'another.example']});
+
+  const restarted = fakeChrome();
+  Object.assign(restarted.storageValues, f.storageValues);
+  installed(restarted.chromeApi, restarted.listeners);
+  const info = emitMessage(restarted.listeners, {type: 'intercept.get'}).response();
+  assert.deepEqual(info, {enabled: true, excludedSites: ['files.example.com', 'another.example']});
+  const item = exclusionDownload(1, 'https://files.example.com/file.zip');
+  emitDownloadCreated(restarted.listeners, item);
+  assert.deepEqual(restarted.paused, []);
+  assert.deepEqual(await updateSite(restarted.listeners, 'remove', 'files.example.com').completed,
+    {ok: true, excludedSites: ['another.example']});
+  emitDownloadCreated(restarted.listeners, exclusionDownload(2, item.url));
+  assert.deepEqual(restarted.paused, [2]);
+});
+
+test('exclusions reject malformed input and updates from content scripts', async () => {
+  const {chromeApi, listeners, storageValues} = fakeChrome();
+  installed(chromeApi, listeners);
+  for (const site of ['', 'https://', '*.example.com', 'ftp://example.com', 'bad host',
+    'https://example.com@other.example', 'https://@other.example', 'file:///etc/hosts']) {
+    const reply = updateSite(listeners, 'add', site);
+    assert.deepEqual(reply.response(), {ok: false, code: 'invalid-site'}, site);
+  }
+  assert.equal(updateSite(listeners, 'add', 'example.com', {tab: {id: 2}}).response(), undefined);
+  assert.equal(storageValues.pdmExcludedSites, undefined);
+});
+
+test('excluded sources and download hosts stay in Chromium and Firefox', () => {
+  for (const twoStage of [true, false]) {
+    const f = fakeChrome();
+    f.storageValues.pdmExcludedSites = ['files.example.com'];
+    if (!twoStage) delete f.chromeApi.downloads.onDeterminingFilename;
+    installed(f.chromeApi, f.listeners);
+    const items = [
+      exclusionDownload(1, 'https://files.example.com/d.zip'),
+      exclusionDownload(2, 'https://cdn.files.example.com./d.zip'),
+      exclusionDownload(3, 'https://cdn.other.example/d.zip', {referrer: 'https://files.example.com/page'}),
+      exclusionDownload(4, 'https://cdn.other.example/redirect', {finalUrl: 'https://files.example.com/d.zip'}),
+    ];
+    for (const item of items) {
+      emitDownloadCreated(f.listeners, item);
+      if (twoStage) assert.equal(emitDeterminingFilename(f.listeners, item).deferred, false);
+    }
+    assert.deepEqual(f.paused, []);
+    assert.deepEqual(f.cancelled, []);
+    assert.deepEqual(f.ports, []);
+
+    f.setActiveTabUrl('https://files.example.com/');
+    const other = exclusionDownload(5, 'https://fake-files.example.com/d.zip');
+    emitDownloadCreated(f.listeners, other);
+    if (twoStage) assert.equal(emitDeterminingFilename(f.listeners, other).deferred, true);
+    assert.deepEqual(f.paused, [5]);
+    assert.equal(f.ports[0].posted[0].type, 'handoff.create');
+  }
+});
+
+test('a final URL known at the filename stage releases the held download without sending', () => {
+  const f = fakeChrome();
+  f.storageValues.pdmExcludedSites = ['files.example.com'];
+  installed(f.chromeApi, f.listeners);
+  const item = exclusionDownload(1, 'https://other.example/d.zip');
+  emitDownloadCreated(f.listeners, item);
+  assert.deepEqual(f.paused, [1]);
+  const state = emitDeterminingFilename(f.listeners, {...item, finalUrl: 'https://files.example.com/d.zip'});
+  assert.equal(state.deferred, false);
+  assert.deepEqual(f.resumed, [1]);
+  assert.deepEqual(f.ports, []);
+});
+
+test('adding an exclusion releases an unsent hold and reconciles a posted handoff', async () => {
+  const f = fakeChrome();
+  installed(f.chromeApi, f.listeners);
+  const item = exclusionDownload(1, 'https://files.example.com/d.zip');
+  const unsent = {...item, id: 2};
+  emitDownloadCreated(f.listeners, item);
+  const state = emitDeterminingFilename(f.listeners, item);
+  emitDownloadCreated(f.listeners, unsent);
+  const id = f.ports[0].posted[0].id;
+  const update = updateSite(f.listeners, 'add', 'files.example.com');
+  assert.equal(update.async, true);
+  await update.completed;
+  assert.deepEqual(f.resumed, [2]);
+  assert.equal(emitDeterminingFilename(f.listeners, unsent).deferred, false);
+  assert.deepEqual(f.ports[1].posted, [{type: 'handoff.resolve', id}]);
+  f.ports[1]._emitMessage({id, ok: true, downloadId: null});
+  assert.deepEqual(f.resumed, [2, 1]);
+  assert.equal(state.suggestCount, 1);
+});
+
+test('a failed exclusion save does not enable an unsaved rule', async () => {
+  const f = fakeChrome();
+  installed(f.chromeApi, f.listeners);
+  f.chromeApi.storage.local.set = (_, cb) => {
+    f.chromeApi.runtime.lastError = {message: 'write denied'};
+    cb();
+    f.chromeApi.runtime.lastError = null;
+  };
+  const result = updateSite(f.listeners, 'add', 'files.example.com');
+  assert.equal(result.async, true);
+  assert.deepEqual(await result.completed, {ok: false, code: 'storage-unavailable'});
+  emitDownloadCreated(f.listeners, exclusionDownload(1, 'https://files.example.com/d.zip'));
+  assert.deepEqual(f.paused, [1]);
+});
+
+test('a failed startup settings read leaves automatic downloads in the browser', () => {
+  const f = fakeChrome();
+  f.chromeApi.storage.local.get = (_, cb) => {
+    f.chromeApi.runtime.lastError = {message: 'read denied'};
+    cb();
+    f.chromeApi.runtime.lastError = null;
+  };
+  installed(f.chromeApi, f.listeners);
+  emitDownloadCreated(f.listeners, exclusionDownload(1, 'https://files.example.com/d.zip'));
+  assert.deepEqual(f.paused, []);
+  assert.deepEqual(f.ports, []);
+});
+
+test('a manual context-menu download remains available on an excluded site', () => {
+  const f = fakeChrome();
+  f.storageValues.pdmExcludedSites = ['files.example.com'];
+  installed(f.chromeApi, f.listeners);
+  f.listeners.clicked[0]({linkUrl: 'https://files.example.com/d.zip', pageUrl: 'https://files.example.com/'});
+  assert.equal(f.ports[0].posted[0].type, 'download.create');
+});
+
+test('exclusion updates during worker wake-up wait for startup storage load', async () => {
+  const f = fakeChrome();
+  f.storageValues.pdmExcludedSites = ['existing.example'];
+  let finishGet;
+  f.chromeApi.storage.local.get = (defaults, cb) => {
+    finishGet = () => cb({...defaults, ...f.storageValues});
+  };
+  installed(f.chromeApi, f.listeners);
+  const update = updateSite(f.listeners, 'add', 'files.example.com');
+  assert.equal(update.async, true);
+  // Let microtasks run before storage.local.get returns on a later tick.
+  await Promise.resolve();
+  finishGet();
+  assert.deepEqual(await update.completed, {
+    ok: true,
+    excludedSites: ['existing.example', 'files.example.com'],
+  });
+  assert.deepEqual(f.storageValues.pdmExcludedSites, ['existing.example', 'files.example.com']);
+});
+
+test('storage changes during startup load win over stale snapshot and ignore corrupt non-array values', () => {
+  const f = fakeChrome();
+  const staleSnapshot = {pdmIntercept: true, pdmExcludedSites: ['old.example']};
+  let finishGet;
+  let onStorageChanged;
+  f.chromeApi.storage.local.get = (_defaults, cb) => {
+    finishGet = () => cb(staleSnapshot);
+  };
+  const origAdd = f.chromeApi.storage.onChanged.addListener;
+  f.chromeApi.storage.onChanged.addListener = (fn) => {
+    onStorageChanged = fn;
+    origAdd(fn);
+  };
+  installed(f.chromeApi, f.listeners);
+  onStorageChanged({
+    pdmIntercept: {newValue: false},
+    pdmExcludedSites: {newValue: ['newer.example']},
+  }, 'local');
+  finishGet();
+  assert.deepEqual(emitMessage(f.listeners, {type: 'intercept.get'}).response(), {
+    enabled: false,
+    excludedSites: ['newer.example'],
+  });
+  assert.doesNotThrow(() => {
+    onStorageChanged({pdmExcludedSites: {newValue: 'corrupt'}}, 'local');
+  });
+  assert.deepEqual(emitMessage(f.listeners, {type: 'intercept.get'}).response(), {
+    enabled: false,
+    excludedSites: ['newer.example'],
+  });
 });
 
 test('ytdlp.probe posts a probe message with the tab cookies and the tab url as referrer', () => {

@@ -1,6 +1,7 @@
 // PDM popup: one list of everything downloadable on the active tab —
 // the formats the yt-dlp probe found for the page and the video/audio
-// the content script scanned — plus the download-interception toggle.
+// the content script scanned — plus the Settings menu: the
+// download-interception and playlist switches and the excluded sites.
 // The probe helpers live in popup_probe.js (loaded before this file);
 // in node tests they come from require('./popup_probe.js') instead.
 const probeHelpers =
@@ -16,6 +17,14 @@ function initPopup(doc, chromeApi, {
   const toggleEl = doc.getElementById('intercept');
   const captureToggle = doc.getElementById('playlist-capture');
   const captureHint = doc.getElementById('playlist-hint');
+  const siteForm = doc.getElementById('excluded-form');
+  const siteInput = doc.getElementById('excluded-site');
+  const siteAdd = doc.getElementById('excluded-add');
+  const siteList = doc.getElementById('excluded-list');
+  const siteStatus = doc.getElementById('excluded-status');
+  let excludedSites = [];
+  let exclusionsReady = false;
+  let exclusionSaving = false;
   let captureJustEnabled = false;
 
   // The two sources render into the same list. Page media is known as
@@ -88,6 +97,60 @@ function initPopup(doc, chromeApi, {
     if (!captureHint.hidden) captureHint.textContent = 'Reload this tab to detect stream playlists.';
   }
 
+  // Excluded sites: the background owns the list (it validates and
+  // stores it), so the popup only renders what it last confirmed. One
+  // save at a time keeps the rendered list and storage from diverging;
+  // a rejected save leaves both the list and the typed text untouched.
+  function showExclusionStatus(message) {
+    siteStatus.hidden = !message;
+    siteStatus.textContent = message;
+    siteStatus.className = message ? 'error' : '';
+  }
+
+  function renderExclusions() {
+    const locked = !exclusionsReady || exclusionSaving;
+    siteInput.disabled = locked;
+    siteAdd.disabled = locked;
+    siteList.innerHTML = '';
+    for (const site of excludedSites) {
+      const row = doc.createElement('li');
+      const name = doc.createElement('span');
+      name.className = 'site';
+      name.textContent = site;
+      name.title = site;
+      const remove = doc.createElement('button');
+      remove.type = 'button';
+      remove.className = 'remove';
+      remove.textContent = 'Remove';
+      remove.setAttribute?.('aria-label', `Remove ${site}`);
+      remove.disabled = locked;
+      remove.addEventListener('click', () => saveExclusion('remove', site));
+      row.append(name, remove);
+      siteList.append(row);
+    }
+  }
+
+  function saveExclusion(action, site) {
+    if (!exclusionsReady || exclusionSaving) return;
+    exclusionSaving = true;
+    renderExclusions();
+    chromeApi.runtime.sendMessage({type: 'intercept.exclusions.update', action, site}, (reply) => {
+      const error = chromeApi.runtime.lastError;
+      exclusionSaving = false;
+      if (!error && reply?.ok && Array.isArray(reply.excludedSites)) {
+        excludedSites = reply.excludedSites;
+        if (action === 'add') siteInput.value = '';
+        showExclusionStatus('');
+      } else {
+        showExclusionStatus(!error && reply?.code === 'invalid-site'
+          ? 'Enter a valid domain, like example.com.'
+          : 'Excluded sites could not be saved. Try again.');
+      }
+      renderExclusions();
+      siteInput.focus?.();
+    });
+  }
+
   // The empty message speaks for both sources: it may only claim
   // nothing was found once neither has anything to show. While the
   // probe is still running the page scan's result alone decides, so a
@@ -127,13 +190,28 @@ function initPopup(doc, chromeApi, {
   });
 
   chromeApi.runtime.sendMessage({type: 'intercept.get'}, (reply) => {
-    toggleEl.checked = !reply || reply.enabled !== false;
+    const error = chromeApi.runtime.lastError;
+    if (error || !reply || reply.ok === false) {
+      toggleEl.checked = false;
+      toggleEl.disabled = true;
+      showExclusionStatus('Settings could not be loaded.');
+    } else {
+      toggleEl.checked = reply.enabled !== false;
+      excludedSites = Array.isArray(reply.excludedSites) ? reply.excludedSites : [];
+      exclusionsReady = true;
+    }
+    renderExclusions();
   });
   toggleEl.addEventListener('change', () => {
     chromeApi.runtime.sendMessage({
       type: 'intercept.set',
       enabled: toggleEl.checked,
     });
+  });
+  siteForm.addEventListener('submit', (event) => {
+    event.preventDefault();
+    const site = siteInput.value.trim();
+    if (site) saveExclusion('add', site);
   });
   if (captureToggle) {
     let captureEnabled = false;

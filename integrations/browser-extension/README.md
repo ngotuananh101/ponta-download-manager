@@ -56,12 +56,25 @@ supported automatically.
 
 ## Behaviour
 
-- Download interception is on by default (toggle in the popup): every
+- The popup's **Settings** menu (gear button, collapsed by default) holds the
+  **Intercept downloads** and **Detect stream playlists** switches and the
+  **Excluded sites** list.
+- Download interception is on by default: every
   http(s) browser download is paused and handed to PDM; the browser's
   own download is cancelled only once PDM accepts it. If PDM rejects
   it, disconnects, or does not answer within a minute, the paused
   download is resumed and the browser keeps it. `blob:` and `data:`
   downloads stay in the browser.
+- **Excluded sites** keeps automatic interception off for chosen sites: their
+  downloads stay in the browser. Enter a domain or an http(s) URL; it is saved
+  as a lowercase hostname (port and path dropped) and survives restarts. A
+  rule matches that hostname and its subdomains (`example.com` matches
+  `files.example.com` but not `badexample.com`). A download is excluded when
+  its URL, its redirected final URL, or its referrer (the page it came from,
+  when the browser reports one) matches. Adding a rule also releases a
+  download PDM has not accepted yet. Exclusions affect automatic interception
+  only: **Download with PDM**, the popup's Download buttons, yt-dlp formats,
+  and stream playlist detection are unchanged.
 - The popup lists the video/audio the content script found on the
   active tab (including `.m3u8`/`.mpd` streams); each row has a
   Download button that reports PDM's answer (Sent, or Failed with the

@@ -24,6 +24,50 @@ const HOST_NAME = 'com.ponta.pdm';
 // in that window would ignore a user who turned it off.
 let interceptEnabled = false;
 let interceptLoaded = false;
+let excludedSites = [];
+let exclusionWrites = Promise.resolve();
+
+// Persist hostnames only, never paths, query strings or credentials from pasted URLs.
+function siteHostname(input) {
+  if (typeof input !== 'string') return null;
+  const text = input.trim();
+  if (!text || /[\\\r\n\t]/.test(text)) return null;
+  const isUrl = /^https?:\/\//i.test(text);
+  if (!isUrl && /[/?#]/.test(text)) return null;
+  const address = isUrl ? text : `https://${text}`;
+  const authority = address.split('/')[2].split(/[?#]/)[0];
+  if (!authority || /[@%*]/.test(authority)) return null;
+  try {
+    const host = new URL(address).hostname.replace(/\.$/, '');
+    if (host.startsWith('[')) return host; // URL already validated the IPv6 literal.
+    if (host.length > 253 || !host.split('.').every((label) =>
+      /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label))) return null;
+    return host;
+  } catch {
+    return null;
+  }
+}
+
+function downloadHosts(item) {
+  const hosts = [];
+  for (const value of [item.url, item.finalUrl, item.referrer]) {
+    if (!value) continue;
+    try {
+      const url = new URL(value);
+      if (url.protocol === 'http:' || url.protocol === 'https:') {
+        hosts.push(url.hostname.replace(/\.$/, ''));
+      }
+    } catch {
+      // A missing or malformed referrer must not hide a valid download host.
+    }
+  }
+  return hosts;
+}
+
+function isExcluded(hosts) {
+  return hosts.some((host) => excludedSites.some((site) =>
+    host === site || host.endsWith(`.${site}`)));
+}
 
 // Media found on each tab, by tab id. Filled by content scripts,
 // cleared when a tab closes or navigates.
@@ -746,13 +790,11 @@ function holdAndHandoff(chromeApi, item) {
 // onDeterminingFilename decides. Returns true when the download is
 // held for interception.
 function holdForIntercept(chromeApi, item) {
-  if (!interceptEnabled) {
-    return false;
-  }
-  if (!item || !isInterceptableUrl(item.url)) {
-    return false;
-  }
+  if (!interceptLoaded || !interceptEnabled || !isInterceptableUrl(item?.url)) return false;
+  const hosts = downloadHosts(item);
+  if (isExcluded(hosts)) return false;
   const entry = {
+    hosts,
     id: item.id,
     url: item.url,
     fileName: fileNameFromDownloadItem(item),
@@ -809,16 +851,10 @@ function handleDeterminingFilename(chromeApi, item, suggest) {
   if (!entry) {
     return false;
   }
-  if (!interceptEnabled) {
-    if (entry.reconciling || entry.port?.posted) {
-      reconcileHandoff(chromeApi, entry);
-      return false;
-    }
-    settleHandoff(chromeApi, entry, {
-      ok: false,
-      code: 'interception-off',
-      message: 'Download interception was turned off',
-    });
+  // Redirect and referrer information may arrive only at this stage.
+  entry.hosts = [...new Set([...(entry.hosts || []), ...downloadHosts(item)])];
+  if (!interceptEnabled || isExcluded(entry.hosts)) {
+    releaseIntercept(chromeApi, entry);
     return false;
   }
   if (entry.suggest) {
@@ -833,42 +869,91 @@ function handleDeterminingFilename(chromeApi, item, suggest) {
   return true;
 }
 
+// Do not resume a browser download until we know PDM did not accept it.
+function releaseIntercept(chromeApi, entry) {
+  if (entry.reconciling || entry.port?.posted) {
+    reconcileHandoff(chromeApi, entry);
+  } else {
+    settleHandoff(chromeApi, entry, {ok: false});
+  }
+}
+
+function applyExclusions(chromeApi, sites) {
+  if (!Array.isArray(sites)) return;
+  excludedSites = [...new Set(sites.map(siteHostname).filter(Boolean))];
+  for (const entry of [...pendingIntercept.values()]) {
+    if (entry.hosts && isExcluded(entry.hosts)) releaseIntercept(chromeApi, entry);
+  }
+}
+
+let settingsWaiters = [];
+function interceptSettings() {
+  return interceptLoaded ? {enabled: interceptEnabled, excludedSites}
+    : {ok: false, code: 'storage-unavailable'};
+}
+
 function loadInterceptSetting(chromeApi) {
-  if (!chromeApi.storage || !chromeApi.storage.local) {
-    // No storage to read from: fall back to the default (on).
-    interceptEnabled = true;
-    interceptLoaded = true;
-    return;
-  }
-  chromeApi.storage.local.get({pdmIntercept: true}, (items) => {
-    interceptEnabled = items.pdmIntercept !== false;
-    interceptLoaded = true;
-  });
-  if (chromeApi.storage.onChanged) {
-    chromeApi.storage.onChanged.addListener((changes, area) => {
-      if (area === 'local' && changes.pdmIntercept) {
-        interceptEnabled = changes.pdmIntercept.newValue !== false;
+  const defaults = {pdmIntercept: true, pdmExcludedSites: []};
+  settingsWaiters = [];
+  excludedSites = [];
+  let finishStartup;
+  exclusionWrites = new Promise((resolve) => { finishStartup = resolve; });
+  const changedDuringLoad = new Set();
+  const loaded = (items) => {
+    if (!consumeLastError(chromeApi) && Array.isArray(items?.pdmExcludedSites)) {
+      if (!changedDuringLoad.has('pdmExcludedSites')) applyExclusions(chromeApi, items.pdmExcludedSites);
+      if (!changedDuringLoad.has('pdmIntercept')) interceptEnabled = items.pdmIntercept !== false;
+      interceptLoaded = true;
+    }
+    const waiting = settingsWaiters;
+    settingsWaiters = null;
+    for (const send of waiting) send(interceptSettings());
+    finishStartup();
+  };
+  if (!chromeApi.storage?.local) return loaded(defaults);
+  chromeApi.storage.onChanged?.addListener((changes, area) => {
+    if (area !== 'local') return;
+    if (changes.pdmIntercept) {
+      if (settingsWaiters) changedDuringLoad.add('pdmIntercept');
+      interceptEnabled = changes.pdmIntercept.newValue !== false;
+    }
+    if (changes.pdmExcludedSites) {
+      const next = changes.pdmExcludedSites.newValue === undefined ? [] : changes.pdmExcludedSites.newValue;
+      if (Array.isArray(next)) {
+        if (settingsWaiters) changedDuringLoad.add('pdmExcludedSites');
+        applyExclusions(chromeApi, next);
       }
-    });
+    }
+  });
+  try {
+    chromeApi.storage.local.get(defaults, loaded);
+  } catch {
+    loaded(null);
   }
+}
+
+function updateExclusions(chromeApi, action, site) {
+  // Each edit starts from the last successful save, including edits from other windows.
+  const save = () => new Promise((resolve, reject) => {
+    if (!interceptLoaded || !chromeApi.storage?.local) return reject();
+    const next = new Set(excludedSites);
+    if (action === 'add') next.add(site);
+    else next.delete(site);
+    const sites = [...next];
+    chromeApi.storage.local.set({pdmExcludedSites: sites}, () => {
+      if (consumeLastError(chromeApi)) return reject();
+      applyExclusions(chromeApi, sites);
+      resolve({ok: true, excludedSites});
+    });
+  });
+  exclusionWrites = exclusionWrites.then(save).catch(() => ({ok: false, code: 'storage-unavailable'}));
+  return exclusionWrites;
 }
 
 function setInterceptEnabled(chromeApi, enabled) {
   interceptEnabled = enabled;
   if (!enabled) {
-    // Turning off interception releases unsent holds. A sent request
-    // still needs reconciliation before returning it to the browser.
-    for (const entry of [...pendingIntercept.values()]) {
-      if (entry.reconciling || entry.port?.posted) {
-        reconcileHandoff(chromeApi, entry);
-        continue;
-      }
-      settleHandoff(chromeApi, entry, {
-        ok: false,
-        code: 'interception-off',
-        message: 'Download interception was turned off',
-      });
-    }
+    for (const entry of [...pendingIntercept.values()]) releaseIntercept(chromeApi, entry);
   }
   if (chromeApi.storage && chromeApi.storage.local) {
     chromeApi.storage.local.set({pdmIntercept: enabled}, () => {});
@@ -1078,17 +1163,23 @@ function handleMessage(chromeApi, message, sender, sendResponse) {
       return true;
     }
     case 'intercept.get': {
-      // While the stored value is still loading, answer from storage
-      // directly so the popup never shows the safe default as the
-      // user's setting.
-      if (!interceptLoaded && chromeApi.storage && chromeApi.storage.local) {
-        chromeApi.storage.local.get({pdmIntercept: true}, (items) => {
-          sendResponse({enabled: items.pdmIntercept !== false});
-        });
+      if (sender?.tab) return false;
+      if (settingsWaiters) {
+        settingsWaiters.push(sendResponse);
         return true;
       }
-      sendResponse({enabled: interceptEnabled});
+      sendResponse(interceptSettings());
       return false;
+    }
+    case 'intercept.exclusions.update': {
+      if (sender?.tab) return false;
+      const site = siteHostname(message.site);
+      if (!site || !['add', 'remove'].includes(message.action)) {
+        sendResponse({ok: false, code: 'invalid-site'});
+        return false;
+      }
+      updateExclusions(chromeApi, message.action, site).then(sendResponse);
+      return true;
     }
     case 'intercept.set': {
       setInterceptEnabled(chromeApi, message.enabled !== false);
