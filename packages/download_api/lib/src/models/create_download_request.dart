@@ -1,6 +1,7 @@
 import 'package:freezed_annotation/freezed_annotation.dart';
 
 import 'file_conflict_policy.dart';
+import 'stream_kind.dart';
 
 part 'create_download_request.freezed.dart';
 part 'create_download_request.g.dart';
@@ -17,6 +18,7 @@ abstract class CreateDownloadRequest with _$CreateDownloadRequest {
     String? cookie,
     String? referrer,
     String? ytDlpFormat,
+    StreamKind? streamKind,
   }) = _CreateDownloadRequest;
 
   factory CreateDownloadRequest.fromJson(Map<String, dynamic> json) =>

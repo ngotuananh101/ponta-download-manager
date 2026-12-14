@@ -28,6 +28,7 @@ import 'package:pdm/features/downloads/providers/download_providers.dart';
 import 'package:pdm/features/settings/presentation/providers/external_tools_controller.dart';
 import 'package:pdm/features/settings/domain/browser_integration_snapshot.dart';
 import 'package:pdm/features/settings/presentation/providers/browser_integration_status.dart';
+import 'package:pdm/features/settings/presentation/settings_screen.dart';
 import 'package:pdm/shared/widgets/pdm_dialog.dart';
 
 class MockDownloadRepository extends Mock implements DownloadRepository {}
@@ -2572,20 +2573,32 @@ void main() {
       lessThan(tester.getCenter(find.text('Delete')).dy),
     );
   });
-  testWidgets('the app frame has rounded corners', (tester) async {
-    await pumpApp(tester);
-    // The whole home Scaffold is clipped by one rounded frame, so
-    // the undecorated window (transparent background, see main.dart)
-    // shows rounded corners instead of square ones.
+  testWidgets('the window keeps its rounded frame when opening Settings', (tester) async {
+    final temp = Directory.systemTemp.createTempSync();
+    addTearDown(() => temp.deleteSync(recursive: true));
+    await pumpApp(tester,
+      settingsPath: p.join(temp.path, 'settings.json'),
+      browserIntegration: const BrowserIntegrationSnapshot(statuses: []),
+    );
     final frame = find.ancestor(
       of: find.byType(Scaffold),
       matching: find.byType(ClipRRect),
     );
     expect(frame, findsOneWidget);
-    expect(
-      tester.widget<ClipRRect>(frame).borderRadius,
-      BorderRadius.circular(10),
+    expect(tester.widget<ClipRRect>(frame).borderRadius, BorderRadius.circular(10));
+
+    await tester.tap(find.byTooltip('Menu'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Settings'));
+    await tester.pumpAndSettle();
+
+    expect(find.byType(SettingsScreen), findsOneWidget);
+    final settingsFrame = find.ancestor(
+      of: find.byType(SettingsScreen),
+      matching: find.byType(ClipRRect),
     );
+    expect(settingsFrame, findsOneWidget);
+    expect(tester.widget<ClipRRect>(settingsFrame).borderRadius, BorderRadius.circular(10));
   });
 
   testWidgets('Perform virus check is disabled and does nothing',

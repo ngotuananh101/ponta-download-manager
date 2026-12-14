@@ -131,14 +131,11 @@ Future<void> _extractInIsolate(String source, String destination, ToolArchiveFor
     Isolate.run(() => _extractExecutable(source, destination, format, windows));
 
 void _extractExecutable(String source, String destination, ToolArchiveFormat format, bool windows) {
-  const expandedLimit = 2 * 1024 * 1024 * 1024;
-  const executableLimit = 512 * 1024 * 1024;
   var entries = 0;
-  var expanded = 0;
   var selected = false;
   final expected = windows ? 'ffmpeg.exe' : 'ffmpeg';
   void validate(String name, int size, bool link) {
-    if (++entries > 10000 || size < 0 || (expanded += size) > expandedLimit ||
+    if (++entries > 10000 || size < 0 ||
         link || name.contains('\\') || name.startsWith('/') || name.contains(':') ||
         name.split('/').contains('..')) {
       throw const FormatException('Unsafe archive entry');
@@ -147,7 +144,7 @@ void _extractExecutable(String source, String destination, ToolArchiveFormat for
   bool select(String name, int size, bool regular) {
     final parts = name.split('/');
     if (parts.length != 3 || parts[0].isEmpty || parts[1] != 'bin' || parts[2] != expected) return false;
-    if (selected || !regular || size <= 0 || size > executableLimit) {
+    if (selected || !regular || size <= 0) {
       throw const FormatException('Invalid or duplicate ffmpeg executable');
     }
     selected = true;
@@ -155,14 +152,17 @@ void _extractExecutable(String source, String destination, ToolArchiveFormat for
   }
 
   if (format == ToolArchiveFormat.tarXz) {
-    // Decode XZ to a bounded *file*, not a memory buffer. Tar then consumes the
-    // seekable file; RAM remains independent of the archive's expanded size.
+    // Decode XZ to a file, not a memory buffer. Tar then consumes the
+    // seekable file without buffering the entire expanded archive in RAM.
     final tarPath = '$source.tar';
     final compressed = InputFileStream(source);
     final tarOutput = OutputFileStream(tarPath);
     try {
-      XZDecoder(maxDictionarySize: 64 * 1024 * 1024).decodeStream(compressed, tarOutput,
-        verify: true, throwOnError: true, maxOutputSize: expandedLimit);
+      // archive 4.7.1 has no unlimited dictionary sentinel; accept the full
+      // LZMA2 format range (property 40), not its finite 256 MiB default.
+      // A null maxOutputSize leaves streamed output uncapped.
+      XZDecoder(maxDictionarySize: 0xffffffff).decodeStream(compressed, tarOutput,
+        verify: true, throwOnError: true, maxOutputSize: null);
     } finally {
       tarOutput.closeSync();
       compressed.closeSync();

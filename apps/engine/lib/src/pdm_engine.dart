@@ -325,13 +325,16 @@ class PdmEngine implements DownloadEngine, DownloadHandoffEngine {
     return path.endsWith('.m3u8') || path.endsWith('.mpd');
   }
 
+  bool _usesYtDlp(CreateDownloadRequest request) => request.streamKind != null ||
+      _isStreamingPlaylist(request.url) || request.ytDlpFormat != null;
+
   /// True for downloads the yt-dlp branch owns: streaming playlists,
   /// or any download created with a chosen yt-dlp format. The `yt-`
   /// id prefix is the persisted marker — the yt-dlp branch always
   /// creates `yt-N` ids while the scheduler creates `dl-N` — so this
   /// also holds after a restart, when the in-memory format map is gone.
   bool _isYtDlpDownload(DownloadRecord record) =>
-      _isStreamingPlaylist(record.url) || record.id.startsWith('yt-');
+      record.streamKind != null || _isStreamingPlaylist(record.url) || record.id.startsWith('yt-');
 
   /// True when the download reached an end state of its own, so no
   /// user action may move it again (pause/cancel/resume are no-ops).
@@ -510,6 +513,7 @@ class PdmEngine implements DownloadEngine, DownloadHandoffEngine {
             url: staged.url,
             outputTemplate: template,
             reportFinishedOnStop: true,
+            directPlaylist: staged.streamKind != null,
             format: _formatArgFor(staged),
             cookie: headers?.cookie,
             referrer: headers?.referrer,
@@ -591,7 +595,7 @@ class PdmEngine implements DownloadEngine, DownloadHandoffEngine {
   bool _canFailOver(String downloadId) {
     final record = _store.getDownload(downloadId);
     if (record == null) return false;
-    if (_isStreamingPlaylist(record.url)) return false;
+    if (_isYtDlpDownload(record)) return false;
     return (_mirrorIndex[downloadId] ?? -1) + 1 < record.mirrors.length;
   }
 
@@ -602,7 +606,7 @@ class PdmEngine implements DownloadEngine, DownloadHandoffEngine {
     final record = _store.getDownload(downloadId);
     if (record == null) return false;
     // Playlists fail through yt-dlp's own path, not the scheduler.
-    if (_isStreamingPlaylist(record.url)) return false;
+    if (_isYtDlpDownload(record)) return false;
     final next = (_mirrorIndex[downloadId] ?? -1) + 1;
     if (next >= record.mirrors.length) return false;
     _mirrorIndex[downloadId] = next;
@@ -1077,7 +1081,7 @@ class PdmEngine implements DownloadEngine, DownloadHandoffEngine {
 
   @override
   Future<DownloadInfo> createDownload(CreateDownloadRequest request) =>
-      _isStreamingPlaylist(request.url) || request.ytDlpFormat != null
+      _usesYtDlp(request)
           ? _withExternalOperation(() => _createDownload(request))
           : _createDownload(request);
 
@@ -1090,7 +1094,7 @@ class PdmEngine implements DownloadEngine, DownloadHandoffEngine {
     // decision immediately before allocating or starting a job.
     Future<DownloadInfo> create() => _createDownload(request, handoffId: handoffId);
     try {
-      final info = await (_isStreamingPlaylist(request.url) || request.ytDlpFormat != null
+      final info = await (_usesYtDlp(request)
           ? _withExternalOperation(create)
           : create());
       return info.id;
@@ -1192,7 +1196,7 @@ class PdmEngine implements DownloadEngine, DownloadHandoffEngine {
     }
 
     fileName = resolveName(destPath);
-    if (_isStreamingPlaylist(request.url) || request.ytDlpFormat != null) {
+    if (_usesYtDlp(request)) {
       final downloader = await _ytDlpDownloader();
       if (downloader == null) {
         throw const DownloadError(
@@ -1218,6 +1222,7 @@ class PdmEngine implements DownloadEngine, DownloadHandoffEngine {
         directory: directory,
         overwrite: request.conflictPolicy == FileConflictPolicy.overwrite,
         renameDestination: request.conflictPolicy == FileConflictPolicy.rename,
+        streamKind: request.streamKind,
         status: request.paused
             ? DownloadStatus.paused
             : DownloadStatus.queued,
@@ -1590,6 +1595,7 @@ class PdmEngine implements DownloadEngine, DownloadHandoffEngine {
         status: DownloadStatus.queued,
         priority: current.priority,
         maxConnections: current.maxConnections,
+        streamKind: current.streamKind,
         mirrors: current.mirrors,
         tags: current.tags,
         overwrite: current.overwrite || current.status == DownloadStatus.completed,
@@ -1898,6 +1904,7 @@ class PdmEngine implements DownloadEngine, DownloadHandoffEngine {
         renameDestination: record.renameDestination,
         priority: record.priority,
         maxConnections: record.maxConnections,
+        streamKind: record.streamKind,
         mirrors: record.mirrors,
         tags: record.tags,
         createdAt: record.createdAt,

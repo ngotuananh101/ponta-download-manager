@@ -126,6 +126,7 @@ class YtDlpDownloader {
     required String url,
     required String outputTemplate,
     bool reportFinishedOnStop = false,
+    bool directPlaylist = false,
     String? format,
     String? cookie,
     String? referrer,
@@ -143,7 +144,9 @@ class YtDlpDownloader {
     );
     _running[downloadId] = running;
     unawaited(
-      _run(running, url, format: format, cookie: cookie, referrer: referrer),
+      _run(running, url, directPlaylist: directPlaylist,
+        format: format, cookie: directPlaylist ? null : cookie,
+        referrer: directPlaylist ? null : referrer),
     );
     return controller.stream;
   }
@@ -151,6 +154,7 @@ class YtDlpDownloader {
   Future<void> _run(
     _RunningDownload running,
     String url, {
+    required bool directPlaylist,
     String? format,
     String? cookie,
     String? referrer,
@@ -176,6 +180,8 @@ class YtDlpDownloader {
     final args = [
       '--ffmpeg-location',
       ffmpegDir,
+      // Do not load local config that could add browser cookies or headers.
+      if (directPlaylist) ...['--ignore-config', '--force-generic-extractor'],
       '--newline',
       ..._jsRuntimeArgs,
       '--print',
@@ -211,7 +217,8 @@ class YtDlpDownloader {
     try {
       process = await _processStarter(ytDlpPath, args);
     } catch (e) {
-      _fail(running, 'yt-dlp-spawn-failed', 'Could not start yt-dlp: $e');
+      _fail(running, 'yt-dlp-spawn-failed',
+        directPlaylist ? 'Could not start yt-dlp.' : 'Could not start yt-dlp: $e');
       return;
     }
     running.process = process;
@@ -242,7 +249,7 @@ class YtDlpDownloader {
     );
     final stderrSub = stderrLines.listen(
       (line) {
-        if (line.trim().isNotEmpty) {
+        if (!directPlaylist && line.trim().isNotEmpty) {
           // Error lines reach the UI; never surface cookie material.
           running.lastErrorLine = scrubCookieMaterial(
             line.trim(),
@@ -332,6 +339,11 @@ class YtDlpDownloader {
         return;
       }
       _complete(running, filePath);
+      return;
+    }
+    if (directPlaylist) {
+      _fail(running, 'yt-dlp-failed',
+        'Could not download this stream. The URL may have expired or require browser access.');
       return;
     }
     final message = running.lastErrorLine.isNotEmpty

@@ -278,8 +278,22 @@ class _ClientConnection {
         final id = _handoffId(params);
         final downloadId = (engine as DownloadHandoffEngine).resolveDownloadHandoff(id);
         return {'downloadId': downloadId};
+      case 'stream.create':
       case 'handoff.create':
       case 'download.create':
+        final typed = method == 'stream.create';
+        final kind = switch (params['streamKind']) {
+          'hls' => StreamKind.hls,
+          'dash' => StreamKind.dash,
+          _ => null,
+        };
+        const streamFields = {
+          'url', 'destination', 'streamKind', 'maxConnections', 'priority', 'conflictPolicy',
+        };
+        if (typed ? kind == null || params.keys.any((key) => !streamFields.contains(key))
+            : params.containsKey('streamKind')) {
+          throw const DownloadError(IpcErrorCode.invalidParams, 'Invalid stream parameters');
+        }
         final url = params['url'];
         final destination = params['destination'];
         if (url is! String ||
@@ -290,6 +304,13 @@ class _ClientConnection {
             IpcErrorCode.invalidParams,
             'download.create needs a non-empty url and destination',
           );
+        }
+        if (typed) {
+          final uri = Uri.tryParse(url);
+          if (uri == null || uri.host.isEmpty || uri.authority.contains('@') ||
+              (uri.scheme != 'http' && uri.scheme != 'https')) {
+            throw const DownloadError(IpcErrorCode.invalidParams, 'Invalid stream URL');
+          }
         }
         final maxConnections = params['maxConnections'];
         final priority = params['priority'];
@@ -350,6 +371,7 @@ class _ClientConnection {
           cookie: cookie as String?,
           referrer: referrer as String?,
           ytDlpFormat: ytDlpFormat as String?,
+          streamKind: kind,
         );
         if (method == 'handoff.create') {
           if (engine is! DownloadHandoffEngine) {
