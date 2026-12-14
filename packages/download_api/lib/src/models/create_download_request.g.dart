@@ -21,6 +21,7 @@ _CreateDownloadRequest _$CreateDownloadRequestFromJson(
   cookie: json['cookie'] as String?,
   referrer: json['referrer'] as String?,
   ytDlpFormat: json['ytDlpFormat'] as String?,
+  streamKind: $enumDecodeNullable(_$StreamKindEnumMap, json['streamKind']),
 );
 
 Map<String, dynamic> _$CreateDownloadRequestToJson(
@@ -35,9 +36,12 @@ Map<String, dynamic> _$CreateDownloadRequestToJson(
   'cookie': instance.cookie,
   'referrer': instance.referrer,
   'ytDlpFormat': instance.ytDlpFormat,
+  'streamKind': _$StreamKindEnumMap[instance.streamKind],
 };
 
 const _$FileConflictPolicyEnumMap = {
   FileConflictPolicy.overwrite: 'overwrite',
   FileConflictPolicy.rename: 'rename',
 };
+
+const _$StreamKindEnumMap = {StreamKind.hls: 'hls', StreamKind.dash: 'dash'};

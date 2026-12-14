@@ -4,6 +4,18 @@
 // All chrome.* access goes through `chromeApi` so tests can
 // substitute a fake.
 
+if (typeof importScripts === 'function') {
+  importScripts('network_playlist.js', 'playlist_capture.js');
+}
+const playlistCaptureHelpers = typeof module !== 'undefined' && module.exports
+  ? require('./playlist_capture.js') : globalThis;
+let playlistCapture;
+let activeViewVersion = 0;
+// Detected playlists can be downloaded only by selecting a current candidate.
+const PLAYLIST_DOWNLOADS_ENABLED_BY_DEFAULT = true;
+let playlistDownloadsEnabled = PLAYLIST_DOWNLOADS_ENABLED_BY_DEFAULT;
+const STREAM_UPGRADE_MESSAGE = 'Update PDM and its browser host to download detected streams.';
+
 const HOST_NAME = 'com.ponta.pdm';
 
 // Interception is on by default; the popup flips it in storage.
@@ -223,6 +235,9 @@ function sendDownload(
     'PDM did not respond in time — the download was not added';
   const id = options?.id || randomId();
   const resolving = options?.type === 'handoff.resolve';
+  const directStream = options?.type === 'stream.download';
+  const unconfirmedStream = {ok: false, code: 'stream-outcome-unknown',
+    message: 'PDM did not confirm whether the stream was added.'};
   const helloId = options?.type === 'handoff.create' ? randomId() : null;
   let ready = helloId === null;
   let port;
@@ -233,7 +248,7 @@ function sendDownload(
   // that never answers.
   let timer = clock.setTimeout(() => {
     timer = null;
-    finish({
+    finish(directStream ? unconfirmedStream : {
       ok: false,
       code: 'timeout',
       message: timeoutMessage,
@@ -271,7 +286,7 @@ function sendDownload(
         title: 'Download added',
         message: fileName ? `${fileName} — download started` : 'Download started',
       });
-    } else {
+    } else if (!directStream || result.code !== 'stream-outcome-unknown') {
       showError(chromeApi, result.message || 'Download failed');
     }
     if (onResult) {
@@ -293,6 +308,12 @@ function sendDownload(
     if (reply.id !== id) return;
     if (reply.ok) {
       finish({ok: true, downloadId: reply.downloadId});
+    } else if (directStream && ['stream-outcome-unknown', 'timeout', 'connection-closed'].includes(reply.code)) {
+      finish(unconfirmedStream);
+    } else if (directStream) {
+      const upgrade = ['invalid-message', 'stream-upgrade-required'].includes(reply.code);
+      finish({ok: false, code: upgrade ? 'stream-upgrade-required' : 'stream-download-failed',
+        message: upgrade ? STREAM_UPGRADE_MESSAGE : 'PDM could not add the stream.'});
     } else {
       finish({
         ok: false,
@@ -306,7 +327,7 @@ function sendDownload(
       return;
     }
     const error = consumeLastError(chromeApi);
-    finish({
+    finish(directStream && posted ? unconfirmedStream : {
       ok: false,
       code: 'connection-closed',
       message: error
@@ -331,7 +352,8 @@ function sendDownload(
       return;
     }
     const type = options?.type || 'download.create';
-    const message = resolving ? {type, id} : {type, id, url, fileName};
+    const message = directStream ? {type, id, url, streamKind: options.streamKind}
+      : resolving ? {type, id} : {type, id, url, fileName};
     if (cookie) {
       message.cookie = cookie;
     }
@@ -374,7 +396,9 @@ function sendDownload(
       }
     }
   }
-  if (ready) {
+  if (directStream) {
+    post();
+  } else if (ready) {
     sendWithCookies();
   } else {
     try {
@@ -851,12 +875,74 @@ function setInterceptEnabled(chromeApi, enabled) {
   }
 }
 
+const withoutFragment = (url) => typeof url === 'string' ? url.split('#', 1)[0] : null;
+
+function activeTab(chromeApi) {
+  return new Promise((resolve) => {
+    if (!chromeApi.tabs?.query) return resolve(null);
+    chromeApi.tabs.query({active: true, currentWindow: true}, (tabs) => {
+      resolve(consumeLastError(chromeApi) ? null : tabs?.[0] ?? null);
+    });
+  });
+}
+
+async function domMediaId(tabId, url) {
+  const data = new TextEncoder().encode(`${tabId}\n${url}`);
+  const hash = await crypto.subtle.digest('SHA-256', data);
+  return Array.from(new Uint8Array(hash), (byte) => byte.toString(16).padStart(2, '0')).join('');
+}
+
+async function mergeMediaItems(tabId, dom, captured) {
+  const remaining = new Map(captured.map((item) => [item.url, item]));
+  const capturedUrls = new Set(remaining.keys());
+  const publicRow = (item) => ({
+    source: 'network', candidateId: item.id, streamKind: item.streamKind, expiresAt: item.expiresAt,
+    ...(playlistDownloadsEnabled && {downloadAvailable: true}),
+  });
+  const result = [];
+  for (const item of dom) {
+    const url = withoutFragment(item.url);
+    const match = remaining.get(url);
+    if (match) {
+      remaining.delete(url);
+      result.push({...publicRow(match), domId: await domMediaId(tabId, item.url)});
+    } else if (!capturedUrls.has(url)) {
+      result.push(item);
+    }
+  }
+  return [...result, ...Array.from(remaining.values(), publicRow)];
+}
+
+async function currentPlaylist(chromeApi, candidateId) {
+  const view = activeViewVersion;
+  const tab = await activeTab(chromeApi);
+  if (typeof tab?.id !== 'number' || tab.incognito) return null;
+  const valid = playlistCapture.guard(tab.id);
+  const items = await playlistCapture.list(tab.id);
+  if (!items.some(({id}) => id === candidateId)) return null;
+  const current = await activeTab(chromeApi);
+  if (current?.id !== tab.id || current.url !== tab.url) return null;
+  // Re-read after checking the active tab; same-URL reloads invalidate IDs too.
+  const candidate = (await playlistCapture.list(tab.id)).find(({id}) => id === candidateId);
+  return candidate ? {candidate, valid: () => view === activeViewVersion && valid()} : null;
+}
+
 // Answers messages from the popup and from content scripts.
 function handleMessage(chromeApi, message, sender, sendResponse) {
   if (!message || typeof message.type !== 'string') {
     return false;
   }
   switch (message.type) {
+    case 'playlist.capture.status': {
+      playlistCapture.status().then((enabled) => sendResponse({enabled}));
+      return true;
+    }
+    case 'playlist.capture.set': {
+      if (sender?.tab || typeof message.enabled !== 'boolean') return false;
+      playlistCapture.setEnabled(message.enabled)
+        .then((enabled) => sendResponse({enabled}), () => sendResponse({ok: false}));
+      return true;
+    }
     case 'media.found': {
       const tabId = sender && sender.tab && sender.tab.id;
       if (typeof tabId === 'number' && Array.isArray(message.items)) {
@@ -876,12 +962,55 @@ function handleMessage(chromeApi, message, sender, sendResponse) {
           return;
         }
         getMediaForTab(chromeApi, tabId, (items) => {
-          sendResponse({items});
+          if (!chromeApi.permissions?.contains || tabs[0].incognito) {
+            sendResponse({items});
+            return;
+          }
+          const valid = playlistCapture.guard(tabId);
+          playlistCapture.list(tabId)
+            .then((captured) => mergeMediaItems(tabId, items, captured))
+            .then((merged) => sendResponse({items: valid() ? merged : items}),
+              () => sendResponse({items}));
         });
       });
       return true;
     }
+    case 'playlist.download': {
+      if (!playlistDownloadsEnabled) {
+        sendResponse({ok: false, code: 'stream-download-disabled', message: 'Stream downloads are not enabled.'});
+        return false;
+      }
+      const unavailable = () => sendResponse({ok: false, code: 'stream-candidate-unavailable',
+        message: 'This playlist is no longer available.'});
+      if (typeof message.candidateId !== 'string') {
+        unavailable();
+        return false;
+      }
+      currentPlaylist(chromeApi, message.candidateId).then((match) => {
+        const kind = match?.candidate.streamKind;
+        if ((kind !== 'hls' && kind !== 'dash') || !match.valid()) return unavailable();
+        sendDownload(chromeApi, match.candidate.url, undefined, undefined, undefined,
+          ({ok, code, message}) => sendResponse(ok ? {ok} : {ok, code, message}),
+          {type: 'stream.download', streamKind: kind});
+      }, unavailable);
+      return true;
+    }
     case 'media.download': {
+      if (typeof message.domId === 'string') {
+        const unavailable = () => sendResponse({ok: false, code: 'media-unavailable',
+          message: 'This media item is no longer available.'});
+        (async () => {
+          const tab = await activeTab(chromeApi);
+          if (typeof tab?.id !== 'number') return unavailable();
+          const items = await new Promise((resolve) => getMediaForTab(chromeApi, tab.id, resolve));
+          const ids = await Promise.all(items.map(({url}) => domMediaId(tab.id, url)));
+          const item = items[ids.indexOf(message.domId)];
+          const current = await activeTab(chromeApi);
+          if (!item || current?.id !== tab.id || current.url !== tab.url) return unavailable();
+          sendDownload(chromeApi, item.url, item.fileName, item.referrer, undefined, sendResponse);
+        })().catch(unavailable);
+        return true;
+      }
       if (typeof message.url !== 'string') {
         sendResponse({ok: false, code: 'bad-request', message: 'No URL'});
         return false;
@@ -982,6 +1111,16 @@ function setupExtension(chromeApi, options) {
   handoffTimers = (options && options.timers) || defaultTimers;
   loadInterceptSetting(chromeApi);
   recoverHandoffs(chromeApi);
+  playlistDownloadsEnabled = options?.playlistDownloadsEnabled ?? PLAYLIST_DOWNLOADS_ENABLED_BY_DEFAULT;
+  const mediaChanged = () => {
+    if (!chromeApi.runtime.sendMessage) return;
+    chromeApi.runtime.sendMessage({type: 'media.changed'}, () => consumeLastError(chromeApi));
+  };
+  playlistCapture = playlistCaptureHelpers.createPlaylistCapture(chromeApi, {onChange: mediaChanged});
+  playlistCapture.setup();
+  const changedView = () => { activeViewVersion++; mediaChanged(); };
+  chromeApi.tabs?.onActivated?.addListener(changedView);
+  chromeApi.windows?.onFocusChanged?.addListener(changedView);
   chromeApi.runtime.onInstalled.addListener(() => {
     chromeApi.contextMenus.create({
       id: 'pdm-download-link',

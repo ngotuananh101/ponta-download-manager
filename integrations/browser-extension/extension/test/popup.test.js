@@ -29,7 +29,10 @@ function fakeEl(tag) {
       el.children.push(...nodes);
     },
     click: () => {
+      if (el.disabled) return;
+      if (el.tagName === 'INPUT') el.checked = !el.checked;
       (listeners.click || []).forEach((fn) => fn());
+      if (el.tagName === 'INPUT') (listeners.change || []).forEach((fn) => fn());
     },
   };
   Object.defineProperty(el, 'innerHTML', {
@@ -48,6 +51,8 @@ function fakeDoc() {
     list: fakeEl('ul'),
     empty: fakeEl('p'),
     intercept: fakeEl('input'),
+    'playlist-capture': fakeEl('input'),
+    'playlist-hint': fakeEl('p'),
     'probe-status': fakeEl('p'),
     'probe-title': fakeEl('h2'),
   };
@@ -55,6 +60,7 @@ function fakeDoc() {
   byId.empty.hidden = true;
   byId['probe-status'].hidden = true;
   byId['probe-title'].hidden = true;
+  byId['playlist-hint'].hidden = true;
   return {
     byId,
     getElementById: (id) => byId[id] || null,
@@ -106,7 +112,7 @@ function fakeChrome({media = [], tabUrl = TAB_URL} = {}) {
           probeCallbacks.push(cb);
         } else if (
           message.type === 'media.download' ||
-          message.type === 'ytdlp.download'
+          message.type === 'ytdlp.download' || message.type === 'playlist.download'
         ) {
           downloadCallbacks.push(cb);
         } else if (message.type === 'media.list') {
@@ -120,6 +126,71 @@ function fakeChrome({media = [], tabUrl = TAB_URL} = {}) {
     },
   };
 }
+
+test('popup shows automatic capture and changes saved preference without asking for permissions', () => {
+  const doc = fakeDoc();
+  const chromeApi = fakeChrome();
+  const send = chromeApi.runtime.sendMessage;
+  const changes = [];
+  chromeApi.runtime.sendMessage = (message, cb) => {
+    if (message.type === 'playlist.capture.status') cb({enabled: true});
+    else if (message.type === 'playlist.capture.set') {
+      changes.push(message.enabled);
+      cb({enabled: message.enabled});
+    } else send(message, cb);
+  };
+
+  initPopup(doc, chromeApi);
+  const toggle = doc.byId['playlist-capture'];
+  const hint = doc.byId['playlist-hint'];
+  assert.equal(toggle.checked, true);
+  assert.deepEqual(changes, []);
+  toggle.click();
+  assert.equal(toggle.checked, false);
+  assert.equal(hint.hidden, true);
+  toggle.click();
+  assert.equal(toggle.checked, true);
+  assert.deepEqual(changes, [false, true]);
+  assert.equal(hint.hidden, false);
+  assert.match(hint.textContent, /Reload this tab/);
+  assert.doesNotMatch(hint.textContent, /restart Chromium/i);
+});
+
+test('capture guidance stays hidden when network candidates are visible', () => {
+  const doc = fakeDoc();
+  const chromeApi = fakeChrome({media: [
+    {source: 'network', candidateId: 'pick-1', streamKind: 'hls'},
+  ]});
+  const send = chromeApi.runtime.sendMessage;
+  chromeApi.runtime.sendMessage = (message, cb) => {
+    if (message.type === 'playlist.capture.status') cb({enabled: true});
+    else send(message, cb);
+  };
+  chromeApi.permissions = {request: () => {}, remove: () => {}};
+
+  initPopup(doc, chromeApi);
+  assert.equal(doc.byId.list.children.length, 1);
+  assert.equal(doc.byId['playlist-hint'].hidden, true);
+});
+
+test('a failed opt-out leaves the previous setting and current list intact', () => {
+  const doc = fakeDoc();
+  const chromeApi = fakeChrome({media: [
+    {source: 'network', candidateId: 'pick-1', streamKind: 'hls'},
+  ]});
+  const send = chromeApi.runtime.sendMessage;
+  chromeApi.runtime.sendMessage = (message, cb) => {
+    if (message.type === 'playlist.capture.status') cb({enabled: true});
+    else send(message, cb);
+  };
+  initPopup(doc, chromeApi);
+  const toggle = doc.byId['playlist-capture'];
+  assert.equal(toggle.checked, true);
+  toggle.click();
+  assert.equal(toggle.checked, true);
+  assert.equal(doc.byId.list.children.length, 1);
+  assert.ok(chromeApi.sent.some(({type}) => type === 'playlist.capture.set'));
+});
 
 const supportedProbe = {
   supported: true,
@@ -175,6 +246,90 @@ function openPopup(options) {
   initPopup(doc, chromeApi);
   return {doc, chromeApi};
 }
+
+test('shows network candidates while the probe is pending, without URL markup', () => {
+  const {doc, chromeApi} = openPopup({media: [
+    {source: 'network', candidateId: 'pick-1', streamKind: 'hls'},
+    {source: 'network', candidateId: 'pick-2', streamKind: 'dash', domId: 'dom-1'},
+  ]});
+  const [hls, dash] = doc.byId.list.children;
+  assert.ok(hls.children.some((el) => el.textContent === 'HLS playlist'));
+  assert.ok(dash.children.some((el) => el.textContent === 'DASH manifest'));
+  assert.ok(hls.children.every((el) => el.tagName !== 'BUTTON' && !el.title));
+  dash.children.find((el) => el.tagName === 'BUTTON').click();
+  assert.deepEqual(chromeApi.sent.at(-1), {type: 'media.download', domId: 'dom-1'});
+});
+
+test('capture invalidation refreshes merged rows and discards older replies', () => {
+  const doc = fakeDoc();
+  const chromeApi = fakeChrome();
+  const send = chromeApi.runtime.sendMessage;
+  const reads = [];
+  let onMessage;
+  chromeApi.runtime.onMessage = {addListener: (fn) => { onMessage = fn; }};
+  chromeApi.runtime.sendMessage = (message, cb) => {
+    if (message.type === 'media.list') reads.push(cb);
+    else send(message, cb);
+  };
+  initPopup(doc, chromeApi);
+  onMessage({type: 'media.changed'});
+  reads[1]({items: [CLIP]});
+  reads[0]({items: [{source: 'network', candidateId: 'stale', streamKind: 'dash'}]});
+  assert.equal(doc.byId.list.children.length, 1);
+  assert.equal(doc.byId.list.children[0].children[1].textContent, 'clip.mp4');
+});
+
+test('expiry reloads the media list without reopening the popup', () => {
+  const doc = fakeDoc();
+  const chromeApi = fakeChrome();
+  const send = chromeApi.runtime.sendMessage;
+  const timers = [];
+  const items = [{source: 'network', candidateId: 'expiring', streamKind: 'hls', expiresAt: 1100}];
+  chromeApi.runtime.sendMessage = (message, cb) => {
+    if (message.type === 'media.list') cb({items: [...items]});
+    else send(message, cb);
+  };
+  initPopup(doc, chromeApi, {
+    now: () => 1000,
+    setTimer: (fn, delay) => { timers.push({fn, delay}); return 1; },
+    clearTimer: () => {},
+  });
+  assert.equal(doc.byId.list.children.length, 1);
+  assert.equal(timers[0]?.delay, 100);
+  items.length = 0;
+  timers[0].fn();
+  assert.equal(doc.byId.list.children.length, 0);
+});
+
+test('network downloads send an opaque ID and wait for native acceptance', () => {
+  const {doc, chromeApi} = openPopup({media: [
+    {source: 'network', candidateId: 'pick-1', streamKind: 'hls', downloadAvailable: true},
+  ]});
+  const button = doc.byId.list.children[0].children.find((el) => el.tagName === 'BUTTON');
+  button.click();
+  assert.deepEqual(chromeApi.sent.at(-1), {type: 'playlist.download', candidateId: 'pick-1'});
+  assert.equal(button.textContent, 'Sending…');
+  chromeApi.replyDownload({ok: true});
+  assert.equal(button.textContent, 'Sent');
+});
+
+test('unconfirmed stream downloads stay disabled even after the probe renders', () => {
+  const {doc, chromeApi} = openPopup({media: [
+    {source: 'network', candidateId: 'pick-1', streamKind: 'hls', downloadAvailable: true},
+  ]});
+  const networkButton = () => doc.byId.list.children.at(-1).children
+    .find((el) => el.tagName === 'BUTTON');
+  networkButton().click();
+  chromeApi.replyDownload({ok: false, code: 'stream-outcome-unknown',
+    message: 'PDM did not confirm whether the stream was added.'});
+  assert.equal(networkButton().textContent, 'Not confirmed');
+  assert.equal(networkButton().disabled, true);
+  chromeApi.replyProbe({supported: false});
+  assert.equal(networkButton().textContent, 'Not confirmed');
+  assert.equal(networkButton().disabled, true);
+  networkButton().click();
+  assert.equal(chromeApi.sent.filter(({type}) => type === 'playlist.download').length, 1);
+});
 
 test('formatBytes formats byte counts', () => {
   assert.equal(formatBytes(0), '0 B');
@@ -329,7 +484,7 @@ test('the popup asks for the page media and probes the tab', () => {
   const {doc, chromeApi} = openPopup();
   assert.deepEqual(
     chromeApi.sent.map((m) => m.type),
-    ['intercept.get', 'media.list', 'ytdlp.probe'],
+    ['intercept.get', 'playlist.capture.status', 'media.list', 'ytdlp.probe'],
   );
   assert.equal(doc.byId['probe-status'].hidden, false);
   assert.match(doc.byId['probe-status'].textContent, /Checking/);

@@ -233,6 +233,44 @@ void main() {
       return client;
     }
 
+    test('typed stream IPC forwards kind and rejects legacy downgrade', () async {
+      final client = await connectClient();
+      const request = CreateDownloadRequest(url: 'https://media.example/feed',
+        destination: '/tmp/stream', streamKind: StreamKind.dash);
+      final result = await client.createDownload(request);
+      expect(result.id, 'dl-1');
+      expect(engine.createdRequests.single.streamKind, StreamKind.dash);
+      final invalid = throwsA(isA<DownloadError>().having(
+        (error) => error.code, 'code', IpcErrorCode.invalidParams));
+      const raw = {'url': 'https://media.example/feed', 'destination': '/tmp/stream'};
+      for (final params in [raw, {...raw, 'streamKind': 'other'}, {...raw, 'streamKind': 1},
+        {...raw, 'streamKind': 'hls', 'cookie': 'ignored'}]) {
+        await expectLater(client.request('stream.create', params), invalid);
+      }
+      for (final method in ['download.create', 'handoff.create']) {
+        await expectLater(client.request(method, {...raw, 'streamKind': 'hls'}), invalid);
+      }
+      await expectLater(client.createDownloadOnce('no-downgrade', request), invalid);
+      expect(engine.createdRequests, hasLength(1));
+    });
+
+    test('typed stream IPC rejects unsupported options without creating a job', () async {
+      final client = await connectClient();
+      const request = CreateDownloadRequest(url: 'https://media.example/feed',
+        destination: '/tmp/stream', streamKind: StreamKind.hls);
+      final invalid = throwsA(isA<DownloadError>().having(
+        (error) => error.code, 'code', IpcErrorCode.invalidParams));
+      for (final invalidRequest in [
+        request.copyWith(paused: true),
+        request.copyWith(ytDlpFormat: 'best'),
+        request.copyWith(cookie: 'secret-sentinel'),
+        request.copyWith(referrer: 'https://media.example/player'),
+      ]) {
+        await expectLater(client.createDownload(invalidRequest), invalid);
+      }
+      expect(engine.createdRequests, isEmpty);
+    });
+
     test('hello-ok then a sync snapshot, then create + events', () async {
       final client = await connectClient();
       final syncs = <List<DownloadInfo>>[];

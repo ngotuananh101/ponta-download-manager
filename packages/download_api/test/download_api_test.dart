@@ -2,6 +2,13 @@ import 'package:download_api/download_api.dart';
 import 'package:test/test.dart';
 
 void main() {
+  test('create request round-trips explicit HLS and keeps legacy JSON untyped', () {
+    final legacy = {'url': 'https://media.example/feed', 'destination': 'stream'};
+    expect(CreateDownloadRequest.fromJson(legacy).streamKind, isNull);
+    final typed = CreateDownloadRequest.fromJson({...legacy, 'streamKind': 'hls'});
+    expect(typed.streamKind, StreamKind.hls);
+    expect(typed.toJson()['streamKind'], 'hls');
+  });
   group('DownloadInfo', () {
     test('round-trips through JSON', () {
       const info = DownloadInfo(

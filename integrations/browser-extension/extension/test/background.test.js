@@ -59,6 +59,7 @@ function fakeChrome() {
     message: [],
     tabRemoved: [],
     tabUpdated: [],
+    tabActivated: [],
   };
   const ports = [];
   const cookies = [];
@@ -122,6 +123,7 @@ function fakeChrome() {
     tabs: {
       onRemoved: {addListener: (fn) => listeners.tabRemoved.push(fn)},
       onUpdated: {addListener: (fn) => listeners.tabUpdated.push(fn)},
+      onActivated: {addListener: (fn) => listeners.tabActivated.push(fn)},
       query: (queryInfo, cb) => {
         cb([{id: activeTabId, url: activeTabUrl}]);
       },
@@ -273,6 +275,7 @@ function fakeChrome() {
     emitDownloadErased: erasedState,
     setActiveTabId: (id) => {
       activeTabId = id;
+      listeners.tabActivated.forEach((fn) => fn({tabId: id, windowId: 1}));
     },
     setActiveTabUrl: (url) => {
       activeTabUrl = url;
@@ -292,15 +295,198 @@ function emitMessage(listeners, message, sender = {}) {
   assert.equal(listeners.message.length, 1);
   let response;
   let async = false;
+  let settle;
+  const completed = new Promise((resolve) => { settle = resolve; });
   const sendResponse = (value) => {
     response = value;
+    settle(value);
   };
   const result = listeners.message[0](message, sender, sendResponse);
   if (result === true) {
     async = true;
   }
-  return {response: () => response, async};
+  return {response: () => response, async, completed};
 }
+
+function withPlaylistCapture({download} = {}) {
+  const f = fakeChrome();
+  const {chromeApi, sessionValues} = f;
+  let granted = true;
+  const event = () => ({addListener() {}});
+  chromeApi.permissions = {contains: (_, cb) => cb(granted)};
+  chromeApi.tabs.get = (id, cb) => cb({id, incognito: false});
+  chromeApi.webNavigation = Object.fromEntries(['onBeforeNavigate', 'onCommitted',
+    'onHistoryStateUpdated', 'onReferenceFragmentUpdated', 'onErrorOccurred'].map((key) => [key, event()]));
+  chromeApi.webRequest = Object.fromEntries(['onBeforeRequest', 'onHeadersReceived',
+    'onCompleted', 'onErrorOccurred'].map((key) => [key, event()]));
+  chromeApi.storage.session.remove = (keys, cb) => {
+    for (const key of [].concat(keys)) delete sessionValues[key];
+    cb();
+  };
+  const url = 'https://cdn.example.com/get?b=2&sig=secret-sentinel&a=1';
+  sessionValues['pdmPlaylists:1'] = {epoch: 'doc', timeStamp: 0, items: [
+    {id: 'pick-1', url, streamKind: 'hls', lastSeenAt: Date.now()},
+  ]};
+  setupExtension(chromeApi, {timers: f.fakeTimers, playlistDownloadsEnabled: download});
+  return {...f, url, revoke: () => { granted = false; }};
+}
+
+const drainBrowserCallbacks = () => new Promise((resolve) => setImmediate(resolve));
+
+test('network rows merge with fresh DOM scans without exposing the captured URL', async () => {
+  const f = withPlaylistCapture({download: false});
+  const update = (items) => emitMessage(f.listeners, {type: 'media.found', items}, {tab: {id: 1}});
+  update([{type: 'video', url: 'https://example.com/old.mp4'}]);
+  update([{type: 'video', url: f.url + '#player'}, {type: 'video', url: 'https://example.com/new.mp4'}]);
+  const reply = emitMessage(f.listeners, {type: 'media.list'});
+  await reply.completed;
+  assert.deepEqual(reply.response().items, [
+    {source: 'network', candidateId: 'pick-1', streamKind: 'hls',
+      expiresAt: f.sessionValues['pdmPlaylists:1'].items[0].lastSeenAt + 600000,
+      domId: reply.response().items[0].domId},
+    {type: 'video', url: 'https://example.com/new.mp4'},
+  ]);
+  assert.equal(f.ports.length, 0);
+
+  update([{type: 'video', url: f.url.replace('secret-sentinel', 'other')}]);
+  const separate = emitMessage(f.listeners, {type: 'media.list'});
+  await drainBrowserCallbacks();
+  assert.equal(separate.response().items.length, 2);
+});
+
+test('an opaque DOM download still works after network permission revocation', async () => {
+  const f = withPlaylistCapture();
+  const url = f.url + '#player';
+  emitMessage(f.listeners, {type: 'media.found', items: [{url, type: 'video'}]}, {tab: {id: 1}});
+  const list = emitMessage(f.listeners, {type: 'media.list'});
+  const {items: [{domId}]} = await list.completed;
+  assert.equal(typeof domId, 'string');
+  assert.ok(!JSON.stringify(list.response().items).includes('secret-sentinel'));
+  f.revoke();
+  const connect = f.chromeApi.runtime.connectNative;
+  let connected;
+  const opened = new Promise((resolve) => { connected = resolve; });
+  f.chromeApi.runtime.connectNative = (name) => {
+    const port = connect(name);
+    connected(port);
+    return port;
+  };
+  const reply = emitMessage(f.listeners, {type: 'media.download', domId});
+  const port = await Promise.race([opened, reply.completed.then(() => null)]);
+  assert.ok(port, JSON.stringify(reply.response()));
+  assert.equal(port.posted[0].url, url);
+  assert.equal(port.posted[0].type, 'download.create');
+  port._emitMessage({id: port.posted[0].id, ok: true});
+  assert.equal(reply.response().ok, true);
+});
+
+test('turning off capture removes existing candidates and prevents a stale download', async () => {
+  const f = withPlaylistCapture();
+  const change = emitMessage(f.listeners, {type: 'playlist.capture.set', enabled: false});
+  assert.equal(change.async, true);
+  assert.deepEqual(await change.completed, {enabled: false});
+  const list = emitMessage(f.listeners, {type: 'media.list'});
+  const click = emitMessage(f.listeners, {type: 'playlist.download', candidateId: 'pick-1'});
+  assert.deepEqual(await list.completed, {items: []});
+  assert.equal((await click.completed).code, 'stream-candidate-unavailable');
+  assert.equal(f.ports.length, 0);
+});
+
+test('disabling playlist downloads prevents advertising and dispatch', async () => {
+  const f = withPlaylistCapture({download: false});
+  const reply = emitMessage(f.listeners, {type: 'playlist.download', candidateId: 'pick-1'});
+  const list = emitMessage(f.listeners, {type: 'media.list'});
+  await drainBrowserCallbacks();
+  assert.equal(reply.response()?.code, 'stream-download-disabled');
+  assert.equal(list.response().items[0].downloadAvailable, undefined);
+  assert.equal(f.ports.length, 0);
+});
+
+test('default setup advertises and sends a selected playlist without browser credentials', async () => {
+  const f = withPlaylistCapture();
+  const list = emitMessage(f.listeners, {type: 'media.list'});
+  const {items: [candidate]} = await list.completed;
+  assert.equal(candidate.downloadAvailable, true);
+  assert.equal(f.ports.length, 0);
+  const reply = emitMessage(f.listeners, {type: 'playlist.download', candidateId: candidate.candidateId});
+  await drainBrowserCallbacks();
+  assert.equal(f.ports.length, 1);
+  const port = f.ports[0];
+  const [sent] = port.posted;
+  assert.deepEqual(sent, {id: sent.id, type: 'stream.download', url: f.url, streamKind: 'hls'});
+  assert.deepEqual(f.cookieRequests, []);
+  assert.equal(reply.response(), undefined);
+  port._emitMessage({id: 'other', ok: true});
+  assert.equal(reply.response(), undefined);
+  port._emitMessage({id: sent.id, ok: true, downloadId: 'yt-1'});
+  assert.deepEqual(reply.response(), {ok: true});
+  assert.equal(port.disconnected, true);
+});
+
+test('a stale, revoked, expired, or cross-tab candidate opens no port', async () => {
+  for (const invalidate of [
+    (f) => delete f.sessionValues['pdmPlaylists:1'],
+    (f) => f.revoke(),
+    (f) => { f.sessionValues['pdmPlaylists:1'].items[0].lastSeenAt -= 600001; },
+    (f) => f.setActiveTabId(2),
+  ]) {
+    const f = withPlaylistCapture({download: true});
+invalidate(f);
+    const reply = emitMessage(f.listeners, {type: 'playlist.download', candidateId: 'pick-1'});
+    await drainBrowserCallbacks();
+    assert.equal(reply.response()?.code, 'stream-candidate-unavailable');
+    assert.equal(f.ports.length, 0);
+  }
+});
+
+test('switching tabs during the last candidate read prevents native dispatch', async () => {
+  const f = withPlaylistCapture({download: true});
+  const store = f.chromeApi.storage.session;
+  const get = store.get;
+  let reads = 0;
+  store.get = (key, cb) => get(key, (values) => {
+    if (key === 'pdmPlaylists:1' && ++reads === 2) f.setActiveTabId(2);
+    cb(values);
+  });
+  const reply = emitMessage(f.listeners, {type: 'playlist.download', candidateId: 'pick-1'});
+  await drainBrowserCallbacks();
+  assert.equal(reply.response()?.code, 'stream-candidate-unavailable');
+  assert.equal(f.ports.length, 0);
+});
+
+test('an old desktop peer requires an update without retry or leaking diagnostics', async () => {
+  for (const code of ['invalid-message', 'stream-upgrade-required']) {
+    const f = withPlaylistCapture({download: true});
+const reply = emitMessage(f.listeners, {type: 'playlist.download', candidateId: 'pick-1'});
+    await drainBrowserCallbacks();
+    const [port] = f.ports;
+    port._emitMessage({id: port.posted[0].id, ok: false, code, message: f.url});
+    assert.deepEqual(reply.response(), {ok: false, code: 'stream-upgrade-required',
+      message: 'Update PDM and its browser host to download detected streams.'});
+    assert.equal(f.ports.length, 1);
+    assert.equal(port.posted.length, 1);
+    assert.ok(!JSON.stringify(f.notifications).includes('secret-sentinel'));
+  }
+});
+
+test('typed stream unconfirmed outcomes are not reported as failures or retried', async () => {
+  for (const reason of ['timeout', 'connection-closed', 'native-ack']) {
+    const f = withPlaylistCapture({download: true});
+    const reply = emitMessage(f.listeners, {type: 'playlist.download', candidateId: 'pick-1'});
+    await drainBrowserCallbacks();
+    const [port] = f.ports;
+    if (reason === 'timeout') f.fireTimer();
+    else if (reason === 'connection-closed') port._emitDisconnect();
+    else port._emitMessage({id: port.posted[0].id, ok: false, code: 'stream-outcome-unknown',
+      message: f.url});
+    assert.deepEqual(reply.response(), {ok: false, code: 'stream-outcome-unknown',
+      message: 'PDM did not confirm whether the stream was added.'});
+    assert.equal(f.ports.length, 1);
+    assert.equal(port.posted.length, 1);
+    assert.ok(!JSON.stringify(f.notifications).includes('PDM download failed'));
+    assert.ok(!JSON.stringify(f.notifications).includes('secret-sentinel'));
+  }
+});
 
 function emitDownloadCreated(listeners, item) {
   assert.equal(listeners.created.length, 1);

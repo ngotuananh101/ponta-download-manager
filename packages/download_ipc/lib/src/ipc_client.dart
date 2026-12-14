@@ -137,6 +137,9 @@ class IpcClient {
   }
 
   Future<String> createDownloadOnce(String id, CreateDownloadRequest request) async {
+    if (request.streamKind != null) {
+      throw const DownloadError(IpcErrorCode.invalidParams, 'Typed streams need stream.create');
+    }
     final result = await this.request('handoff.create', {
       ..._createParams(request), 'handoffId': id,
     });
@@ -144,7 +147,23 @@ class IpcClient {
   }
 
   Future<DownloadInfo> createDownload(CreateDownloadRequest request) async {
-    final result = await this.request('download.create', _createParams(request));
+    final kind = request.streamKind;
+    if (kind != null && (request.paused || request.ytDlpFormat != null ||
+        request.cookie != null || request.referrer != null)) {
+      throw const DownloadError(IpcErrorCode.invalidParams,
+        'stream.create does not accept paused, format, cookie, or referrer options');
+    }
+    final result = await this.request(
+      kind == null ? 'download.create' : 'stream.create',
+      kind == null ? _createParams(request) : {
+        'url': request.url,
+        'destination': request.destination,
+        'streamKind': kind.name,
+        'maxConnections': ?request.maxConnections,
+        'priority': ?request.priority,
+        'conflictPolicy': ?request.conflictPolicy?.name,
+      },
+    );
     return downloadInfoFromJson(result);
   }
 

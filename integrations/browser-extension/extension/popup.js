@@ -8,10 +8,15 @@ const probeHelpers =
     ? require('./popup_probe.js')
     : globalThis;
 
-function initPopup(doc, chromeApi) {
+function initPopup(doc, chromeApi, {
+  now = Date.now, setTimer = setTimeout, clearTimer = clearTimeout,
+} = {}) {
   const listEl = doc.getElementById('list');
   const emptyEl = doc.getElementById('empty');
   const toggleEl = doc.getElementById('intercept');
+  const captureToggle = doc.getElementById('playlist-capture');
+  const captureHint = doc.getElementById('playlist-hint');
+  let captureJustEnabled = false;
 
   // The two sources render into the same list. Page media is known as
   // soon as storage answers; the yt-dlp formats arrive later, after the
@@ -21,20 +26,32 @@ function initPopup(doc, chromeApi) {
   // then page media, never two half-lists side by side.
   let mediaItems = [];
   let formatRows = [];
+  // Probe responses rebuild rows; retain each stream button's send state.
+  const streamButtons = new Map();
   // Whether the probe has answered (or will never run). Until then the
   // page scan's empty list proves nothing about the page.
   let probeSettled = false;
 
   function renderMediaRow(item) {
     const row = doc.createElement('li');
+    const network = item.source === 'network';
     const badge = doc.createElement('span');
-    badge.className = 'badge ' + item.type;
-    badge.textContent = item.type;
+    badge.className = network ? 'badge' : 'badge ' + item.type;
+    badge.textContent = network ? item.streamKind.toUpperCase() : item.type;
     const name = doc.createElement('span');
     name.className = 'name';
-    name.textContent = item.fileName || item.url;
-    name.title = item.url;
+    name.textContent = network ? (item.streamKind === 'dash' ? 'DASH manifest' : 'HLS playlist')
+      : item.fileName || item.url;
+    if (!network) name.title = item.url;
+    row.append(badge, name);
+    if (network && !item.downloadAvailable && !item.domId) return row;
+    const stream = network && item.downloadAvailable;
+    if (stream && streamButtons.has(item.candidateId)) {
+      row.append(streamButtons.get(item.candidateId));
+      return row;
+    }
     const button = doc.createElement('button');
+    if (stream) streamButtons.set(item.candidateId, button);
     button.textContent = 'Download';
     button.addEventListener('click', () => {
       button.disabled = true;
@@ -42,19 +59,33 @@ function initPopup(doc, chromeApi) {
       // The background answers with PDM's own result, so the button
       // reports what happened instead of assuming it worked.
       chromeApi.runtime.sendMessage(
-        {
+        stream ? {type: 'playlist.download', candidateId: item.candidateId}
+          : network ? {type: 'media.download', domId: item.domId} : {
           type: 'media.download',
           url: item.url,
           fileName: item.fileName,
           referrer: item.referrer,
         },
         (reply) => {
+          const disconnected = chromeApi.runtime.lastError;
+          if (stream && (disconnected || !reply || reply.code === 'stream-outcome-unknown')) {
+            button.textContent = 'Not confirmed';
+            button.title = 'Check PDM before trying to add this stream again.';
+            return;
+          }
           probeHelpers.markDownloadButton(button, reply);
         },
       );
     });
-    row.append(badge, name, button);
+    row.append(button);
     return row;
+  }
+
+  function renderCaptureHint() {
+    if (!captureToggle || !captureHint) return;
+    captureHint.hidden = captureToggle.disabled || !captureToggle.checked || !captureJustEnabled ||
+      mediaItems.some(({source}) => source === 'network');
+    if (!captureHint.hidden) captureHint.textContent = 'Reload this tab to detect stream playlists.';
   }
 
   // The empty message speaks for both sources: it may only claim
@@ -71,7 +102,29 @@ function initPopup(doc, chromeApi) {
     }
     emptyEl.hidden =
       formatRows.length > 0 || mediaItems.length > 0 || !probeSettled;
+    renderCaptureHint();
   }
+
+  let mediaVersion = 0;
+  let expiryTimer;
+  function refreshMedia() {
+    const version = ++mediaVersion;
+    clearTimer(expiryTimer);
+    chromeApi.runtime.sendMessage({type: 'media.list'}, (reply) => {
+      const error = chromeApi.runtime.lastError;
+      if (version !== mediaVersion) return;
+      const current = now();
+      mediaItems = error ? [] : (reply?.items || []).filter((item) =>
+        item.source !== 'network' || item.expiresAt == null || item.expiresAt > current);
+      const next = Math.min(...mediaItems.filter((item) => item.source === 'network')
+        .map(({expiresAt}) => expiresAt ?? Infinity));
+      if (Number.isFinite(next)) expiryTimer = setTimer(refreshMedia, next - current);
+      render();
+    });
+  }
+  chromeApi.runtime.onMessage?.addListener((message) => {
+    if (message?.type === 'media.changed') refreshMedia();
+  });
 
   chromeApi.runtime.sendMessage({type: 'intercept.get'}, (reply) => {
     toggleEl.checked = !reply || reply.enabled !== false;
@@ -82,10 +135,30 @@ function initPopup(doc, chromeApi) {
       enabled: toggleEl.checked,
     });
   });
-  chromeApi.runtime.sendMessage({type: 'media.list'}, (reply) => {
-    mediaItems = (reply && reply.items) || [];
-    render();
-  });
+  if (captureToggle) {
+    let captureEnabled = false;
+    chromeApi.runtime.sendMessage({type: 'playlist.capture.status'}, (reply) => {
+      if (chromeApi.runtime.lastError || typeof reply?.enabled !== 'boolean') return;
+      captureToggle.checked = captureEnabled = reply.enabled;
+      captureToggle.disabled = false;
+      renderCaptureHint();
+    });
+    captureToggle.addEventListener('change', () => {
+      captureToggle.disabled = true;
+      renderCaptureHint();
+      chromeApi.runtime.sendMessage({type: 'playlist.capture.set', enabled: captureToggle.checked}, (reply) => {
+        if (!chromeApi.runtime.lastError && typeof reply?.enabled === 'boolean') {
+          captureJustEnabled = !captureEnabled && reply.enabled;
+          captureEnabled = reply.enabled;
+        }
+        captureToggle.checked = captureEnabled;
+        captureToggle.disabled = false;
+        refreshMedia();
+        renderCaptureHint();
+      });
+    });
+  }
+  refreshMedia();
 
   // yt-dlp probe: resolve the active tab first — its URL is the video
   // URL the ytdlp.download message needs, and the page the video came

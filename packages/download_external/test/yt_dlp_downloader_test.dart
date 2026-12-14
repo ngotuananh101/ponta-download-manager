@@ -256,6 +256,61 @@ void main() {
     expect(failed.message, contains('unable to download video data'));
   });
 
+  test('direct playlists select the generic extractor and hide signed diagnostics', () async {
+    const url = 'https://media.example/watch?sig=secret-sentinel';
+    for (final direct in [true, false]) {
+      final fake = _FakeProcess()
+        ..addStderr('ERROR: $url: HTTP Error 403')
+        ..closeStreams()
+        ..completeExit(1);
+      late List<String> argv;
+      final downloader = YtDlpDownloader(
+        ytDlpPath: 'yt-dlp', ffmpegDir: tmp.path,
+        processStarter: (_, args) async { argv = args; return fake; },
+      );
+      final failed = await downloader.start(
+        downloadId: 'yt-1', url: url,
+        outputTemplate: p.join(tmp.path, 'stream.%(ext)s'), directPlaylist: direct,
+      ).where((e) => e is DownloadFailed).cast<DownloadFailed>().first;
+      expect(argv.contains('--force-generic-extractor'), direct);
+      expect(failed.code, 'yt-dlp-failed');
+      expect(failed.message, direct
+          ? 'Could not download this stream. The URL may have expired or require browser access.'
+          : contains('secret-sentinel'));
+    }
+  });
+
+  test('direct playlists ignore local yt-dlp config and supplied credentials', () async {
+    final fake = _FakeProcess()..closeStreams()..completeExit(1);
+    late List<String> argv;
+    final downloader = YtDlpDownloader(
+      ytDlpPath: 'yt-dlp', ffmpegDir: tmp.path,
+      processStarter: (_, args) async { argv = args; return fake; },
+    );
+    await downloader.start(
+      downloadId: 'yt-1', url: 'https://media.example/watch',
+      outputTemplate: p.join(tmp.path, 'stream.%(ext)s'), directPlaylist: true,
+      cookie: 'session=secret-sentinel', referrer: 'https://media.example/player',
+    ).toList();
+    expect(argv, contains('--ignore-config'));
+    expect(argv, isNot(contains('--cookies')));
+    expect(argv, isNot(contains('--referer')));
+  });
+
+  test('direct playlist spawn errors do not include command-line values', () async {
+    final downloader = YtDlpDownloader(
+      ytDlpPath: 'yt-dlp', ffmpegDir: tmp.path,
+      processStarter: (_, _) async => throw StateError('secret-sentinel'),
+    );
+    final events = await downloader.start(
+      downloadId: 'yt-1', url: 'https://media.example/watch',
+      outputTemplate: p.join(tmp.path, 'stream.%(ext)s'), directPlaylist: true,
+    ).toList();
+    final failed = events.single as DownloadFailed;
+    expect(failed.code, 'yt-dlp-spawn-failed');
+    expect(failed.message, isNot(contains('secret-sentinel')));
+  });
+
   test('a missing binary emits failed with a spawn error', () async {
     final downloader = YtDlpDownloader(
       ytDlpPath: p.join(tmp.path, 'no-such-yt-dlp'),

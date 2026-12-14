@@ -238,6 +238,7 @@ class _ScriptedDownloader extends YtDlpDownloader {
     required String url,
     required String outputTemplate,
     bool reportFinishedOnStop = false,
+    bool directPlaylist = false,
     String? format,
     String? cookie,
     String? referrer,
@@ -281,6 +282,7 @@ class _UrlLoggingDownloader extends YtDlpDownloader {
     required String url,
     required String outputTemplate,
     bool reportFinishedOnStop = false,
+    bool directPlaylist = false,
     String? format,
     String? cookie,
     String? referrer,
@@ -291,6 +293,7 @@ class _UrlLoggingDownloader extends YtDlpDownloader {
       url: url,
       outputTemplate: outputTemplate,
       reportFinishedOnStop: reportFinishedOnStop,
+      directPlaylist: directPlaylist,
       format: format,
       cookie: cookie,
       referrer: referrer,
@@ -318,6 +321,7 @@ class _LoggingStartDownloader extends YtDlpDownloader {
     required String url,
     required String outputTemplate,
     bool reportFinishedOnStop = false,
+    bool directPlaylist = false,
     String? format,
     String? cookie,
     String? referrer,
@@ -329,6 +333,7 @@ class _LoggingStartDownloader extends YtDlpDownloader {
       url: url,
       outputTemplate: outputTemplate,
       reportFinishedOnStop: reportFinishedOnStop,
+      directPlaylist: directPlaylist,
       format: format,
       cookie: cookie,
       referrer: referrer,
@@ -354,6 +359,19 @@ class _SlowStopProcess implements Process {
 
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+class _StoppableMediaProcess extends _SlowStopProcess {
+  @override
+  Stream<List<int>> get stdout => Stream.value(
+    '[download] 10.0% of 100.00MiB at 1.00MiB/s ETA 01:30\n'.codeUnits,
+  );
+
+  @override
+  bool kill([ProcessSignal signal = ProcessSignal.sigterm]) {
+    if (!super.exit.isCompleted) super.exit.complete(1);
+    return true;
+  }
 }
 
 // Places a competing file between the name check and the atomic move,
@@ -496,6 +514,141 @@ void main() {
       );
       await server.start();
       addTearDown(server.close);
+    }
+
+    test('an extensionless paused HLS job recovers and publishes through yt-dlp', () async {
+      const url = 'https://media.example/watch?stream=1';
+      final argsLog = p.join(tempDir.path, 'argv.txt');
+      final fake = await makeFakeYtDlp('''#!/bin/sh
+printf '%s\\n' "\$@" > '$argsLog'
+while [ "\$1" != '-o' ]; do shift; done
+output="\$(dirname "\$2")/media.mp4"
+printf 'synthetic media' > "\$output"
+printf '%s\\n' "\$output"
+''');
+      PdmEngine open() => openEngine(ytDlpDownloader: YtDlpDownloader(
+        ytDlpPath: fake, ffmpegDir: tempDir.path,
+      ));
+      final first = open();
+      late String id;
+      try {
+        final info = await first.createDownload(CreateDownloadRequest(
+          url: url, destination: p.join(tempDir.path, 'stream'),
+          paused: true, streamKind: StreamKind.hls,
+        ));
+        id = info.id;
+        expect(id, startsWith('yt-'));
+        expect(info.status, DownloadStatus.paused);
+      } finally {
+        await first.dispose();
+      }
+      final recovered = open();
+      addTearDown(recovered.dispose);
+      expect(File(argsLog).existsSync(), isFalse);
+      final finished = recovered.events.where((e) => e is DownloadCompleted)
+          .cast<DownloadCompleted>().first.timeout(const Duration(seconds: 5));
+      await recovered.resumeDownload(id);
+      final done = await finished;
+      expect(done.downloadId, id);
+      expect(done.filePath, p.join(tempDir.path, 'stream.mp4'));
+      expect(File(done.filePath).readAsStringSync(), 'synthetic media');
+      final argv = File(argsLog).readAsLinesSync();
+      expect(argv.where((arg) => arg == '--force-generic-extractor'), hasLength(1));
+      expect(argv.last, url);
+    }, skip: Platform.isWindows);
+
+    for (final kind in StreamKind.values) {
+      test('an active ${kind.name} job can pause, resume, and cancel', () async {
+        const url = 'https://media.example/manifest?stream=1';
+        final destination = p.join(tempDir.path, 'stream');
+        final runs = <List<String>>[];
+        final downloader = YtDlpDownloader(
+          ytDlpPath: 'unused',
+          ffmpegDir: tempDir.path,
+          processStarter: (_, args) async {
+            runs.add(args);
+            final template = args[args.indexOf('-o') + 1];
+            File('$template.part').writeAsStringSync('incomplete media');
+            return _StoppableMediaProcess();
+          },
+        );
+        final engine = openEngine(ytDlpDownloader: downloader);
+        addTearDown(engine.dispose);
+        final seen = <DownloadEvent>[];
+        final subscription = engine.events.listen(seen.add);
+        addTearDown(subscription.cancel);
+
+        final info = await engine.createDownload(CreateDownloadRequest(
+          url: url, destination: destination, streamKind: kind,
+        ));
+        expect(info.id, startsWith('yt-'));
+        await waitForInfo(engine, info.id, (d) => d.status == DownloadStatus.downloading);
+        expect(runs, hasLength(1));
+        final template = runs.single[runs.single.indexOf('-o') + 1];
+        final partial = File('$template.part');
+        await engine.pauseDownload(info.id);
+        await waitForInfo(engine, info.id, (d) => d.status == DownloadStatus.paused);
+        expect(partial.existsSync(), isTrue);
+
+        await engine.resumeDownload(info.id);
+        await waitForInfo(engine, info.id, (d) => d.status == DownloadStatus.downloading);
+        expect(runs, hasLength(2));
+        for (final args in runs) {
+          expect(args, contains('--force-generic-extractor'));
+          expect(args.last, url);
+        }
+        expect(runs.last[runs.last.indexOf('-o') + 1], template);
+
+        await engine.cancelDownload(info.id);
+        await waitForInfo(engine, info.id, (d) => d.status == DownloadStatus.cancelled);
+        await waitFor(() => seen.whereType<DownloadStateChanged>().any(
+          (e) => e.downloadId == info.id && e.status == DownloadStatus.cancelled,
+        ));
+        expect(
+          seen.whereType<DownloadStateChanged>()
+              .where((e) => e.downloadId == info.id).map((e) => e.status),
+          containsAllInOrder([
+            DownloadStatus.paused, DownloadStatus.queued, DownloadStatus.cancelled,
+          ]),
+        );
+        expect(seen.whereType<DownloadCompleted>(), isEmpty);
+        expect(partial.parent.existsSync(), isFalse);
+        expect(Directory(tempDir.path).listSync().where(
+          (e) => p.basename(e.path).startsWith('stream'),
+        ), isEmpty);
+      });
+    }
+
+    for (final changeUrl in [false, true]) {
+      test('keeps direct playlist mode on ${changeUrl ? 'URL change' : 'retry'}', () async {
+        const url = 'https://media.example/manifest?sig=old';
+        const replacement = 'https://media.example/manifest?sig=new';
+        final argsLog = p.join(tempDir.path, 'argv.txt');
+        final fake = await makeFakeYtDlp('''#!/bin/sh
+printf '%s\\n' "\$@" > '$argsLog'
+exit 1
+''');
+        final engine = openEngine(ytDlpDownloader: YtDlpDownloader(
+          ytDlpPath: fake, ffmpegDir: tempDir.path,
+        ));
+        addTearDown(engine.dispose);
+        final info = await engine.createDownload(CreateDownloadRequest(
+          url: url, destination: p.join(tempDir.path, 'stream'),
+          paused: true, streamKind: StreamKind.dash,
+        ));
+        final failed = engine.events.where((e) => e is DownloadFailed)
+            .first.timeout(const Duration(seconds: 5));
+        if (changeUrl) {
+          await engine.changeUrl(info.id, replacement);
+          await engine.resumeDownload(info.id);
+        } else {
+          await engine.retryDownload(info.id);
+        }
+        await failed;
+        final argv = File(argsLog).readAsLinesSync();
+        expect(argv, contains('--force-generic-extractor'));
+        expect(argv.last, changeUrl ? replacement : url);
+      }, skip: Platform.isWindows);
     }
 
     test('downloads a file end to end', () async {

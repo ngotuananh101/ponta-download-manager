@@ -126,6 +126,56 @@ void main() {
       );
     }
 
+    const streamMessage = {'type': 'stream.download', 'id': 'r1',
+      'url': 'https://media.example/feed?sig=secret-sentinel', 'streamKind': 'dash'};
+
+    test('typed native stream creates a credential-free rename job', () async {
+      when(() => client.createDownload(any())).thenAnswer((_) async => info(id: 'yt-1'));
+      final replies = await runWith(host(), [streamMessage]);
+      expect(replies.single, {'id': 'r1', 'ok': true, 'downloadId': 'yt-1'});
+      final request = verify(() => client.createDownload(captureAny())).captured.single
+          as CreateDownloadRequest;
+      expect(request.streamKind, StreamKind.dash);
+      expect(request.url, streamMessage['url']);
+      expect(request.destination, '/tmp/dl/stream');
+      expect(request.cookie, isNull);
+      expect(request.referrer, isNull);
+      expect(request.conflictPolicy, FileConflictPolicy.rename);
+    });
+
+    test('typed native command rejects bad kinds, URL userinfo, and credential fields', () async {
+      final replies = await runWith(host(), [
+        {...streamMessage, 'streamKind': null}, {...streamMessage, 'streamKind': 'other'},
+        {...streamMessage, 'streamKind': 1}, {...streamMessage, 'cookie': 'unexpected'},
+        {...streamMessage, 'url': 'https://user@media.example/feed'},
+      ]);
+      expect(replies, hasLength(5));
+      expect(replies.map((r) => r['code']), everyElement(IpcErrorCode.invalidParams));
+      verifyNever(() => client.createDownload(any()));
+    });
+
+    test('old IPC engine is reported without falling back to plain create', () async {
+      when(() => client.createDownload(any())).thenThrow(
+        const DownloadError(IpcErrorCode.unknownMethod, 'Unknown method'));
+      final replies = await runWith(host(), [streamMessage]);
+      expect(replies.single['code'], 'stream-upgrade-required');
+      expect(replies.single['message'], 'Update PDM and its browser host to download detected streams.');
+      verify(() => client.createDownload(any())).called(1);
+    });
+
+    for (final code in [IpcErrorCode.timeout, IpcErrorCode.connectionClosed]) {
+      test('typed create $code reports an unknown outcome without retry', () async {
+        when(() => client.createDownload(any())).thenThrow(
+          DownloadError(code, 'secret-sentinel'));
+        final replies = await runWith(host(), [streamMessage]);
+        expect(replies.single, {
+          'id': 'r1', 'ok': false, 'code': 'stream-outcome-unknown',
+          'message': 'PDM did not confirm whether the stream was added.',
+        });
+        verify(() => client.createDownload(any())).called(1);
+      });
+    }
+
     test('a valid download.create calls createDownload and replies ok',
         () async {
       when(
