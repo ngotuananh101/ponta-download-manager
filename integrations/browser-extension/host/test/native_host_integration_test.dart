@@ -12,6 +12,7 @@ class FakeEngine implements DownloadEngine {
   final _events = StreamController<DownloadEvent>.broadcast();
   final infos = <String, DownloadInfo>{};
   final calls = <String>[];
+  final requests = <CreateDownloadRequest>[];
   var _counter = 0;
 
   @override
@@ -20,6 +21,7 @@ class FakeEngine implements DownloadEngine {
   @override
   Future<DownloadInfo> createDownload(CreateDownloadRequest request) async {
     calls.add('create:${request.url}');
+    requests.add(request);
     final id = 'dl-${++_counter}';
     final info = DownloadInfo(
       id: id,
@@ -138,7 +140,8 @@ class FakeEngine implements DownloadEngine {
 }
 
 void main() {
-  test('one framed download.create reaches a real engine over IPC', () async {
+  for (final typed in [false, true]) {
+  test('one framed ${typed ? 'stream.download' : 'download.create'} reaches the IPC engine', () async {
     final engine = FakeEngine();
     final connections = StreamController<IpcChannel>();
     final server = IpcServer(
@@ -173,9 +176,10 @@ void main() {
     final run = host.run(input.stream, output.sink);
     input.add(
       NativeMessageCodec.encode({
-        'type': 'download.create',
+        'type': typed ? 'stream.download' : 'download.create',
         'id': 'r1',
-        'url': 'http://127.0.0.1:9/f.bin',
+        'url': typed ? 'https://media.example/feed' : 'http://127.0.0.1:9/f.bin',
+        if (typed) 'streamKind': 'dash',
       }),
     );
     await Future<void>.delayed(const Duration(milliseconds: 200));
@@ -185,12 +189,14 @@ void main() {
     await replySub.cancel();
     await output.close();
 
-    expect(engine.calls, ['create:http://127.0.0.1:9/f.bin']);
+    expect(engine.calls, [typed ? 'create:https://media.example/feed' : 'create:http://127.0.0.1:9/f.bin']);
+    expect(engine.requests.single.streamKind, typed ? StreamKind.dash : null);
     expect(replies, hasLength(1));
     expect(replies.single['id'], 'r1');
     expect(replies.single['ok'], isTrue);
     expect(replies.single['downloadId'], 'dl-1');
   });
+  }
 
   test('one framed ytdlp.probe reaches a real engine over IPC', () async {
     final engine = FakeEngine();

@@ -24,6 +24,7 @@ class DownloadRecord {
     String? partialPath,
     this.overwrite = false,
     this.renameDestination = false,
+    this.streamKind,
     DateTime? createdAt,
     DateTime? updatedAt,
   })  : _ownedPartialPath = partialPath,
@@ -63,6 +64,7 @@ class DownloadRecord {
   String get partialPath => _ownedPartialPath ?? '$destinationPath.partial';
   final bool overwrite;
   final bool renameDestination;
+  final StreamKind? streamKind;
 
   DownloadRecord copyWith({
     String? id,
@@ -86,6 +88,7 @@ class DownloadRecord {
     String? partialPath,
     bool? overwrite,
     bool? renameDestination,
+    StreamKind? streamKind,
     DateTime? createdAt,
     DateTime? updatedAt,
   }) {
@@ -110,6 +113,7 @@ class DownloadRecord {
       partialPath: partialPath ?? _ownedPartialPath,
       overwrite: overwrite ?? this.overwrite,
       renameDestination: renameDestination ?? this.renameDestination,
+      streamKind: streamKind ?? this.streamKind,
       createdAt: createdAt ?? this.createdAt,
       updatedAt: updatedAt ?? this.updatedAt,
     );
@@ -136,6 +140,7 @@ class DownloadRecord {
         other._ownedPartialPath == _ownedPartialPath &&
         other.overwrite == overwrite &&
         other.renameDestination == renameDestination &&
+        other.streamKind == streamKind &&
         _sameList(other.mirrors, mirrors) &&
         _sameList(other.tags, tags);
   }
@@ -168,7 +173,7 @@ class DownloadRecord {
         _ownedPartialPath,
         overwrite,
         renameDestination,
-        Object.hashAll(mirrors),
+        Object.hash(streamKind, Object.hashAll(mirrors)),
         Object.hashAll(tags),
       );
 }

@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:download_api/download_api.dart';
 import 'package:download_ipc/download_ipc.dart';
+import 'package:download_external/download_external.dart';
 import 'package:pdm_engine/pdm_engine.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
@@ -17,6 +18,36 @@ void main() {
         ? 'Unix domain sockets only'
         : null,
     () {
+      test('typed IPC sends an extensionless playlist to the real engine media lane', () async {
+        final temp = await Directory.systemTemp.createTemp('pdm-stream-ipc-');
+        addTearDown(() => temp.delete(recursive: true));
+        final processArgs = Completer<List<String>>();
+        final engine = PdmEngine.open(
+          config: EngineConfig(downloadDirectory: temp.path),
+          databasePath: p.join(temp.path, 'downloads.db'),
+          ytDlpDownloader: YtDlpDownloader(ytDlpPath: 'unused', ffmpegDir: temp.path,
+            processStarter: (_, args) async {
+              processArgs.complete(args);
+              throw StateError('test process is not executed');
+            }),
+        );
+        addTearDown(engine.dispose);
+        final socket = UnixSocketTransport(socketPath: p.join(temp.path, 'engine.sock'));
+        final server = IpcServer(engine: engine, connections: await socket.listen(), token: 'test');
+        addTearDown(socket.close);
+        addTearDown(server.close);
+        final client = await IpcClient.connect(channelFactory: socket.connect, token: 'test');
+        addTearDown(client.close);
+        const url = 'https://media.example/playlist?kind=hls';
+        final job = await client.createDownload(CreateDownloadRequest(
+          url: url, destination: p.join(temp.path, 'stream'), streamKind: StreamKind.hls,
+        ));
+        expect(job.id, startsWith('yt-'));
+        final args = await processArgs.future.timeout(const Duration(seconds: 3));
+        expect(args, contains('--force-generic-extractor'));
+        expect(args.last, url);
+      });
+
       test('a client creates a download over IPC and the file lands exact',
           () async {
         final data = bytesOf(65536);

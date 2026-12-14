@@ -66,6 +66,20 @@ supported automatically.
   active tab (including `.m3u8`/`.mpd` streams); each row has a
   Download button that reports PDM's answer (Sent, or Failed with the
   reason) instead of assuming the download started.
+- **Detect stream playlists** is on by default. It lists HLS and DASH
+  candidates observed after navigation in the top-level document, even if the
+  player's source is a `blob:` URL. On installation or upgrade the browser may
+  ask you to approve the extension's required `webRequest` and `webNavigation`
+  permissions. Reload an already open tab to start detecting playlists. Turn
+  the switch off in the popup to stop capture and discard candidates. The
+  setting is saved across restarts. Capture does not inspect response bodies,
+  collect credentials, or modify browser requests. Candidates are tab-scoped
+  and expire after 10 minutes.
+- Click **Download** on a detected HLS or DASH candidate to send it to PDM
+  for download via yt-dlp. This requires an up-to-date PDM and native host.
+  The action sends no browser credentials; a candidate may not be independently
+  downloadable. **Sent** means the engine accepted a job, not that the transfer
+  finished.
 - Opening the popup also probes the active tab with yt-dlp: if the
   site is supported, the popup lists the video's formats (resolution,
   size, video-only/audio-only markers) and the chosen one downloads
@@ -75,9 +89,34 @@ supported automatically.
   starts it and waits up to 15 s for the IPC endpoint. Only when it
   cannot be started does the extension report "Engine is not running".
 
+## Isolated playlist verification
+
+Run the opt-in smoke test in a disposable container with the locked Dart
+workspace, the packaged yt-dlp and FFmpeg, and a private network without
+published ports. From `apps/engine` inside that container:
+
+```sh
+PDM_NETWORK_PLAYLIST_SMOKE=1 \
+PDM_TEST_YT_DLP=/test-tools/yt-dlp \
+PDM_TEST_FFMPEG=/test-tools/ffmpeg \
+dart test --reporter expanded test/network_playlist_smoke_test.dart
+```
+
+The test generates its own short, unencrypted media and serves it on an
+isolated loopback socket. To verify the browser handoff separately, check
+playlist detection, a single accepted click, and a playable output in
+disposable Chromium and Firefox profiles. Do not install the extension or
+native host into a real profile for this check.
+
 ## Known limitations
 
-- Cookies and the referrer are sent with every download the extension hands over — the cookies the browser would send for that URL, plus the page the download came from — so login-walled links work. They live in memory only: after an app restart they are gone, and a login-walled download must be re-added from the browser. Cookies and the referrer are also passed to yt-dlp for the probe and the download (via a temporary Netscape-format file that is deleted right after use), so login-walled pages probe as supported. The chosen format id is in-memory only too: after a restart, a resumed yt-dlp download falls back to yt-dlp's default format. Other request headers are still not sent.
+- Network detection covers successful HTTP(S) GET responses attributable to
+  the top-level document after navigation. If you enable capture again in the
+  popup, reload the tab to begin observing the current page.
+- Network detection does not replace `blob:` links, inspect private tabs or
+  iframes, or bypass DRM or access controls.
+
+- On the existing browser download and page-probe paths, the extension sends the cookies the browser would send for the URL plus the page referrer, so login-walled links can work. The separate network playlist action does not send either. They live in memory only: after an app restart they are gone, and a login-walled download must be re-added from the browser. Cookies and the referrer are also passed to yt-dlp for the probe and the download (via a temporary Netscape-format file that is deleted right after use), so login-walled pages probe as supported. The chosen format id is in-memory only too: after a restart, a resumed yt-dlp download falls back to yt-dlp's default format. Other request headers are still not sent.
 - The file name comes from the URL (or the link target); a server
   `Content-Disposition` filename does not rename the file, because
   the destination is fixed before the engine probes the URL.

@@ -6,6 +6,7 @@ export 'src/models/download_info.dart';
 export 'src/models/download_segment.dart';
 export 'src/models/file_conflict_policy.dart';
 export 'src/models/probe_result.dart';
+export 'src/models/stream_kind.dart';
 export 'src/models/update_check_result.dart';
 export 'src/models/integrity_result.dart';
 export 'src/models/yt_dlp_probe_result.dart';

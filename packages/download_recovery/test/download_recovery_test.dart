@@ -137,6 +137,55 @@ DownloadRecord makeRecord({
 
 void main() {
   group('DownloadStore', () {
+    for (final hasStreamKind in [false, true]) {
+      test('migrates v4 download records (stream_kind exists: $hasStreamKind)', () async {
+        final temp = await Directory.systemTemp.createTemp('pdm-stream-record-');
+        addTearDown(() => temp.delete(recursive: true));
+        final path = p.join(temp.path, 'pdm.db');
+        final initial = DownloadStore.open(path);
+        initial.upsertDownload(makeRecord(directory: temp.path));
+        initial.close();
+        final db = sqlite3.open(path);
+        try {
+          if (!hasStreamKind) db.execute('ALTER TABLE downloads DROP COLUMN stream_kind');
+          db.userVersion = 4;
+        } finally {
+          db.close();
+        }
+        final migrated = DownloadStore.open(path);
+        try {
+          expect(migrated.getDownload('dl-1'), makeRecord(directory: temp.path));
+          final record = DownloadRecord(
+            id: 'yt-1', url: 'https://media.example/manifest', fileName: 'stream',
+            directory: temp.path, streamKind: StreamKind.dash,
+          );
+          migrated.upsertDownload(record.copyWith(status: DownloadStatus.paused));
+        } finally {
+          migrated.close();
+        }
+        final reopened = DownloadStore.open(path);
+        addTearDown(reopened.close);
+        expect(reopened.getDownload('yt-1')!.streamKind, StreamKind.dash);
+        expect(reopened.getDownload('yt-1')!.status, DownloadStatus.paused);
+      });
+    }
+
+    test('reads a download record with an unknown stream kind', () async {
+      final temp = await Directory.systemTemp.createTemp('pdm-stream-record-');
+      addTearDown(() => temp.delete(recursive: true));
+      final path = p.join(temp.path, 'pdm.db');
+      final record = makeRecord(directory: temp.path);
+      DownloadStore.open(path)..upsertDownload(record)..close();
+      final db = sqlite3.open(path);
+      try {
+        db.execute('UPDATE downloads SET stream_kind = ? WHERE id = ?', ['future', record.id]);
+      } finally {
+        db.close();
+      }
+      final reopened = DownloadStore.open(path);
+      addTearDown(reopened.close);
+      expect(reopened.getDownload(record.id), record);
+    });
     test('stores and reads back a download and its segments', () {
       final store = DownloadStore.inMemory();
       addTearDown(store.close);
@@ -296,7 +345,7 @@ void main() {
         }
         final migrated = sqlite3.open(path);
         try {
-          expect(migrated.userVersion, 4);
+          expect(migrated.userVersion, 5);
         } finally {
           migrated.close();
         }

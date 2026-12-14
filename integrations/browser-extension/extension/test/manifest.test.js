@@ -13,7 +13,21 @@ test('the manifest declares a background script for Firefox as well as a service
   // The same file serves both: it only registers listeners at the
   // top level and uses no service-worker-only globals.
   assert.equal(manifest.background.service_worker, 'background.js');
-  assert.deepEqual(manifest.background.scripts, ['background.js']);
+  assert.deepEqual(manifest.background.scripts, [
+    'network_playlist.js', 'playlist_capture.js', 'background.js',
+  ]);
+});
+
+test('automatic playlist capture has its observational permissions at load', () => {
+  for (const permission of ['webRequest', 'webNavigation']) {
+    assert.ok(manifest.permissions.includes(permission));
+  }
+  const optional = manifest.optional_permissions ?? [];
+  for (const permission of ['webRequest', 'webNavigation', 'webRequestBlocking']) {
+    assert.ok(!optional.includes(permission));
+  }
+  assert.ok(!manifest.permissions.includes('webRequestBlocking'));
+  assert.deepEqual(manifest.host_permissions, ['<all_urls>']);
 });
 
 test('the manifest keeps the Firefox extension id', () => {

@@ -17,7 +17,9 @@
     "downloads",
     "storage",
     "tabs",
-    "cookies"
+    "cookies",
+    "webRequest",
+    "webNavigation"
   ],
   "host_permissions": [
     "<all_urls>"
@@ -25,6 +27,8 @@
   "background": {
     "service_worker": "background.js",
     "scripts": [
+      "network_playlist.js",
+      "playlist_capture.js",
       "background.js"
     ]
   },

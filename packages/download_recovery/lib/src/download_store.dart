@@ -106,6 +106,20 @@ class DownloadStore {
         rethrow;
       }
     }
+    if (version < 5) {
+      _db.execute('BEGIN IMMEDIATE;');
+      try {
+        final columns = _db.select('PRAGMA table_info(downloads);');
+        if (!columns.any((row) => row['name'] == 'stream_kind')) {
+          _db.execute('ALTER TABLE downloads ADD COLUMN stream_kind TEXT;');
+        }
+        _db.userVersion = 5;
+        _db.execute('COMMIT;');
+      } catch (_) {
+        _db.execute('ROLLBACK;');
+        rethrow;
+      }
+    }
     _db.execute('''
       CREATE TABLE IF NOT EXISTS browser_handoffs (
         id TEXT PRIMARY KEY,
@@ -163,8 +177,8 @@ class DownloadStore {
         directory, total_bytes, downloaded_bytes, etag, last_modified,
         supports_range, status, priority, max_connections, error_code,
         error_message, mirrors, tags, created_at, updated_at,
-        owns_partial, overwrite_destination, rename_destination
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        owns_partial, overwrite_destination, rename_destination, stream_kind
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(id) DO UPDATE SET
         url = excluded.url,
         final_url = excluded.final_url,
@@ -187,7 +201,8 @@ class DownloadStore {
         updated_at = excluded.updated_at,
         owns_partial = excluded.owns_partial,
         overwrite_destination = excluded.overwrite_destination,
-        rename_destination = excluded.rename_destination;
+        rename_destination = excluded.rename_destination,
+        stream_kind = excluded.stream_kind;
       ''',
       [
         record.id,
@@ -216,6 +231,7 @@ class DownloadStore {
         record.hasOwnedPartialPath ? 1 : 0,
         record.overwrite ? 1 : 0,
         record.renameDestination ? 1 : 0,
+        record.streamKind?.name,
       ],
     );
   }
@@ -459,6 +475,11 @@ class DownloadStore {
       partialPath: row['owns_partial'] == 1 ? row['partial_path'] as String : null,
       overwrite: row['overwrite_destination'] == 1,
       renameDestination: row['rename_destination'] == 1,
+      streamKind: switch (row['stream_kind']) {
+        'hls' => StreamKind.hls,
+        'dash' => StreamKind.dash,
+        _ => null,
+      },
       createdAt: DateTime.fromMillisecondsSinceEpoch(
         row['created_at'] as int,
       ),
