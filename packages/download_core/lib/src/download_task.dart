@@ -175,14 +175,14 @@ class DownloadTask {
       }
       _total = info.contentLength ?? -1;
       _fileName = info.fileName;
-      final tag = info.eTag;
+      var tag = info.eTag;
       _eTag = tag != null && _strongETag.hasMatch(tag) ? tag : null;
       _finalUrl = info.finalUrl;
       var segmented = false;
-      // Without a strong validator, separate requests can serve different
-      // representations even if their lengths and range bounds agree.
+      // Fresh ranges can share a run without a validator. Only a strong
+      // ETag permits reusing saved bytes or sending If-Range.
       final segmentBlockers = [
-        if (_eTag == null) 'no-strong-etag',
+        if (_eTag == null && maxConnections == 1) 'single-connection',
         if (!info.supportsRange) 'range-not-advertised',
         if (_total <= 0) 'no-positive-content-length',
       ];
@@ -195,8 +195,19 @@ class DownloadTask {
         if (validation == null || _cancelled) {
           return _finish(DownloadStatus.cancelled);
         }
-        segmented = validation.valid;
-        if (!segmented) segmentBlockers.add('range-validation-failed');
+        final rangeTag = validation.eTag;
+        if (!validation.valid) {
+          segmentBlockers.add('range-validation-failed');
+        } else if (validation.finalUrl != null && validation.finalUrl != _finalUrl) {
+          segmentBlockers.add('range-url-changed');
+        } else if (rangeTag != null && _eTag != null && rangeTag != _eTag) {
+          segmentBlockers.add('range-etag-changed');
+        } else {
+          segmented = true;
+          if (rangeTag != null && _strongETag.hasMatch(rangeTag)) {
+            tag = _eTag = rangeTag;
+          }
+        }
         if (segmented &&
             validation.totalBytes != null &&
             validation.totalBytes != _total) {
@@ -415,7 +426,7 @@ class DownloadTask {
   }
 
   void _resetTransferProgress() {
-    _downloaded = 0;
+    _downloaded = _segmentStates.fold(0, (sum, s) => sum + s.downloaded);
     _speedWindowStart = null;
     _speedWindowBytes = 0;
     _bytesPerSecond = 0;
@@ -483,8 +494,8 @@ class DownloadTask {
           continue;
         }
         if (_eTag == null && state.downloaded > 0) {
-          // These bytes came from a full GET without a validator tied to
-          // its body. A retry or resume must overwrite them from byte zero.
+          // Without If-Range, restart this segment from its own first byte.
+          // Keep bytes already written by other segments in the total.
           state.downloaded = 0;
           _resetTransferProgress();
         }
@@ -650,9 +661,9 @@ class DownloadTask {
       start: start == 0 && segment.end == null ? null : start,
       end: segment.end,
       ifRange: _eTag,
-      expectedFinalUrl: _eTag == null ? null : _finalUrl,
-      expectedTotalBytes: _eTag == null ? null : _total,
-      onFullResponse: _eTag != null
+      expectedFinalUrl: segment.end != null ? _finalUrl : null,
+      expectedTotalBytes: segment.end != null ? _total : null,
+      onFullResponse: segment.end != null
           ? null
           : (length) {
               if (!interrupted.isCompleted) {

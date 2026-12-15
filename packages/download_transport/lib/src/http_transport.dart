@@ -83,6 +83,9 @@ class HttpTransport implements DownloadTransport {
             'Server ignored Range and returned 200; use single-stream mode',
           );
         }
+        if (response.statusCode == HttpStatus.requestedRangeNotSatisfiable) {
+          return const RangeValidation.invalid('Server rejected Range with 416');
+        }
         if (response.statusCode != HttpStatus.partialContent) {
           _throwForStatus(
             url,
@@ -90,7 +93,10 @@ class HttpTransport implements DownloadTransport {
             retryAfterHeader: response.headers.value('retry-after'),
           );
         }
-        final contentRange = response.headers.value('content-range');
+        final ranges = response.headers['content-range'];
+        final contentRange = ranges != null && ranges.length == 1
+            ? ranges.single
+            : null;
         final parsed = _parseContentRange(contentRange);
         if (parsed == null) {
           return const RangeValidation.invalid(
@@ -112,7 +118,18 @@ class HttpTransport implements DownloadTransport {
             'length $expectedLength',
           );
         }
-        return RangeValidation.valid(totalBytes: total);
+        if (total != null && total <= rangeEnd) {
+          return const RangeValidation.invalid('Invalid Content-Range total');
+        }
+        final tags = response.headers['etag'];
+        if (tags != null && tags.length != 1) {
+          return const RangeValidation.invalid('Ambiguous range ETag');
+        }
+        return RangeValidation.valid(
+          totalBytes: total,
+          finalUrl: _finalUrl(url, response),
+          eTag: tags?.single,
+        );
       } finally {
         await response.listen(null).cancel();
       }
@@ -194,6 +211,10 @@ class HttpTransport implements DownloadTransport {
       final length = response.headers.contentLength;
       onFullResponse?.call(length >= 0 ? length : null);
       yield* _withNetworkErrors(response);
+    } else if (start != null &&
+        response.statusCode == HttpStatus.requestedRangeNotSatisfiable) {
+      await _discard(response);
+      throw const DownloadError('range-ignored', 'Server rejected Range with 416');
     } else {
       final retryAfterHeader = response.headers.value('retry-after');
       await _discard(response);

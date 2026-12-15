@@ -13,12 +13,10 @@ import 'memory_sink.dart';
 class _RepresentationTransport implements DownloadTransport {
   _RepresentationTransport({
     this.supportsRange = false,
-    this.eTag,
     required this.bodyFor,
   });
 
   final bool supportsRange;
-  final String? eTag;
   final Stream<List<int>> Function(int? start, int? end, int request) bodyFor;
   final ranges = <(int?, int?)>[];
 
@@ -29,7 +27,7 @@ class _RepresentationTransport implements DownloadTransport {
         statusCode: 200,
         contentLength: 4,
         supportsRange: supportsRange,
-        eTag: eTag,
+        eTag: null,
         lastModified: null,
         contentDisposition: null,
         contentType: null,
@@ -270,7 +268,13 @@ void main() {
           if (path != '/no-range') {
             response.headers.set('accept-ranges', 'bytes');
           }
-          response.headers.set('etag', '"v1"');
+          if (path == '/weak-tag') {
+            response.headers.set('etag', 'W/"opaque-validator"');
+          } else if (path == '/invalid-tag') {
+            response.headers.set('etag', 'invalid-opaque-validator');
+          } else if (!path.startsWith('/untagged')) {
+            response.headers.set('etag', '"v1"');
+          }
           response.headers.contentType = ContentType(
             'application',
             'octet-stream',
@@ -314,7 +318,29 @@ void main() {
         }
         final range = request.headers.value('range');
         requestedRanges.add(range ?? 'full');
-        if (range != null && path != '/no-range') {
+        ifRangeHeaders.add(request.headers.value('if-range'));
+        if (path == '/untagged-bad-total' && range == 'bytes=0-0') {
+          response.statusCode = HttpStatus.partialContent;
+          response.headers.set('content-range', 'bytes 0-0/0');
+          response.add([0]);
+          await response.close();
+          return;
+        }
+        if (path == '/untagged-redirect' && range == 'bytes=0-0') {
+          await response.redirect(Uri.parse('/file'));
+          return;
+        }
+        if (path == '/untagged-get-tag' && range != null) {
+          response.headers.set('etag', '"from-get"');
+        }
+        if ((path == '/untagged-416' ||
+                (path == '/untagged-late-416' && range != 'bytes=0-0')) &&
+            range != null) {
+          response.statusCode = 416;
+          await response.close();
+          return;
+        }
+        if (range != null && path != '/no-range' && path != '/untagged-200') {
           final match = RegExp(r'bytes=(\d+)-(\d*)').firstMatch(range);
           if (match != null) {
             final start = int.parse(match.group(1)!);
@@ -424,12 +450,12 @@ void main() {
   group('representation consistency', () {
     final url = Uri.parse('https://example.test/file');
 
-    for (final (tag, validator) in [
-      (null, 'missing'),
-      ('W/"opaque-validator"', 'weak'),
-      ('invalid-opaque-validator', 'invalid'),
+    for (final (path, validator) in [
+      ('/untagged', 'missing'),
+      ('/weak-tag', 'weak'),
+      ('/invalid-tag', 'invalid'),
     ]) {
-      test('does not split a resource when the validator is $validator', () async {
+      test('splits fresh ranges without reusing $validator ETag bytes', () async {
         final previous = Logger.root.level;
         Logger.root.level = Level.FINE;
         final messages = <String>[];
@@ -441,38 +467,110 @@ void main() {
           Logger.root.level = previous;
         });
         final sink = MemorySink();
-        final transport = _RepresentationTransport(
-          supportsRange: true,
-          eTag: tag,
-          bodyFor: (start, end, _) async* {
-            if (start == null) {
-              yield [2, 2, 2, 2];
-            } else {
-              yield List.filled(end! - start + 1, start == 0 ? 1 : 2);
-            }
-          },
-        );
-        final result = await DownloadTask(
+        final transport = HttpTransport();
+        addTearDown(transport.close);
+        final task = DownloadTask(
           transport: transport,
           sink: sink,
-          url: url,
+          url: base.resolve(path),
           id: 'unvalidated',
           maxConnections: 2,
-        ).run();
+          resumeFrom: const [
+            SegmentProgress(segmentId: 0, start: 0, end: 511, downloaded: 256),
+          ],
+        );
+        final result = await task.run();
         expect(result.status, DownloadStatus.completed);
-        expect(sink.bytes, [2, 2, 2, 2]);
-        expect(transport.ranges, [(null, null)]);
+        expect(sink.bytes, body);
+        expect(requestedRanges.first, 'bytes=0-0');
+        expect(requestedRanges.skip(1), unorderedEquals([
+          'bytes=0-511', 'bytes=512-1023',
+        ]));
+        expect(ifRangeHeaders, everyElement(isNull));
+        expect(task.eTag, isNull);
         final log = messages.join('\n');
-        expect(log, contains('segmented=false'));
+        expect(log, contains('segmented=true'));
         expect(log, contains('validator=$validator'));
-        expect(log, contains('segmentBlockers=no-strong-etag'));
+        expect(log, contains('segmentBlockers=none'));
         expect(log, isNot(contains('opaque-validator')));
       });
     }
 
-    for (final changedTarget in [true, false]) {
+    test('uses a strong ETag found only on the range probe', () async {
+      final sink = MemorySink();
+      final task = taskFor('/untagged-get-tag', sink: sink, maxConnections: 2);
+      await task.run();
+      expect(task.eTag, '"from-get"');
+      expect(ifRangeHeaders, [null, '"from-get"', '"from-get"']);
+      expect(sink.bytes, body);
+    });
+
+    for (final issue in ['bad-total', 'redirect']) {
+      test('rejects inconsistent range probe: $issue', () async {
+        final sink = MemorySink();
+        await taskFor('/untagged-$issue', sink: sink).run();
+        expect(requestedRanges.first, 'bytes=0-0');
+        expect(requestedRanges.last, 'full');
+        expect(requestedRanges, everyElement(isIn(['bytes=0-0', 'full'])));
+        expect(sink.bytes, body);
+      });
+    }
+
+    for (final status in [200, 416]) {
+      test('restarts with a full GET on $status during range probe', () async {
+        final sink = MemorySink();
+        await taskFor('/untagged-$status', sink: sink).run();
+        expect(requestedRanges, ['bytes=0-0', 'full']);
+        expect(sink.bytes, body);
+      });
+    }
+
+    test('falls back to a full GET if a segment returns 416', () async {
+      final sink = MemorySink();
+      await taskFor('/untagged-late-416', sink: sink, maxConnections: 2).run();
+      expect(requestedRanges.first, 'bytes=0-0');
+      expect(requestedRanges, contains('bytes=0-511'));
+      expect(requestedRanges.last, 'full');
+      expect(sink.bytes, body);
+    });
+
+    test('retry without ETag restarts only the interrupted segment', () async {
+      final sink = MemorySink();
+      var interrupted = false;
+      final transport = _RepresentationTransport(
+        supportsRange: true,
+        bodyFor: (start, end, _) async* {
+          if (start == null) {
+            yield [1, 2, 3, 4];
+          } else if (start == 0) {
+            yield [1, 2];
+          } else if (!interrupted) {
+            interrupted = true;
+            yield [9];
+            throw const DownloadError('network', 'Body interrupted');
+          } else {
+            yield [3, 4];
+          }
+        },
+      );
+      final result = await DownloadTask(
+        transport: transport,
+        sink: sink,
+        url: url,
+        id: 'retry',
+        maxConnections: 2,
+        retryDelay: Duration.zero,
+      ).run();
+      expect(transport.ranges, unorderedEquals([(0, 1), (2, 3), (2, 3)]));
+      expect(result.downloadedBytes, 4);
+      expect(sink.bytes, [1, 2, 3, 4]);
+    });
+
+    for (final (changedTarget, hasTag) in [
+      (true, true), (false, true), (true, false), (false, false),
+    ]) {
       test(
-        'rejects a ranged response with a changed ${changedTarget ? 'target' : 'total'}',
+        'rejects a ranged response with a changed ${changedTarget ? 'target' : 'total'} (ETag: $hasTag)',
         () async {
           final fixture = await HttpServer.bind(
             InternetAddress.loopbackIPv4,
@@ -480,16 +578,18 @@ void main() {
           );
           addTearDown(() => fixture.close(force: true));
           final source = Uri.parse('http://127.0.0.1:${fixture.port}/file');
+          var requestedSecondSegment = false;
           fixture.listen((request) async {
             final response = request.response;
             final range = request.headers.value('range');
+            if (range == 'bytes=2-3') requestedSecondSegment = true;
             if (changedTarget && request.uri.path == '/file') {
               await response.redirect(
                 Uri.parse(range == 'bytes=2-3' ? '/b' : '/a'),
               );
               return;
             }
-            response.headers.set('etag', '"v1"');
+            if (hasTag) response.headers.set('etag', '"v1"');
             if (request.method == 'HEAD') {
               response.headers.set('accept-ranges', 'bytes');
               response.headers.contentLength = 4;
@@ -522,6 +622,7 @@ void main() {
           );
           final result = await task.run();
           expect(result.status, DownloadStatus.completed);
+          expect(requestedSecondSegment, isTrue);
           expect(result.totalBytes, changedTarget ? 4 : 5);
           expect(sink.bytes, changedTarget ? [3, 3, 3, 3] : [3, 3, 3, 3, 3]);
         },

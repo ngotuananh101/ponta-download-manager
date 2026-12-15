@@ -4,13 +4,22 @@ class RangeValidation {
     required this.valid,
     required this.reason,
     required this.totalBytes,
+    this.finalUrl,
+    this.eTag,
   });
 
-  const RangeValidation.valid({required this.totalBytes})
+  const RangeValidation.valid({required this.totalBytes, this.finalUrl, this.eTag})
     : valid = true,
       reason = null;
 
-  const RangeValidation.invalid(this.reason, {this.totalBytes}) : valid = false;
+  const RangeValidation.invalid(this.reason, {this.totalBytes})
+    : valid = false,
+      finalUrl = null,
+      eTag = null;
+
+  /// Resource identity from the range GET, which may differ from HEAD.
+  final Uri? finalUrl;
+  final String? eTag;
 
   /// True when the server returned 206 with a Content-Range matching the
   /// requested interval and a consistent total length.
