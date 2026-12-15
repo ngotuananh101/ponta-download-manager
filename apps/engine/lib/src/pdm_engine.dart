@@ -27,11 +27,7 @@ String defaultDatabasePath() {
     final localAppData = Platform.environment['LOCALAPPDATA'];
     final base =
         localAppData ??
-        p.join(
-          Platform.environment['USERPROFILE'] ?? '.',
-          'AppData',
-          'Local',
-        );
+        p.join(Platform.environment['USERPROFILE'] ?? '.', 'AppData', 'Local');
     return p.join(base, 'pdm', 'pdm.db');
   }
   final xdg = Platform.environment['XDG_DATA_HOME'];
@@ -42,11 +38,7 @@ String defaultDatabasePath() {
 
 /// Browser headers captured for one download at creation, with the
 /// origin they were captured for.
-typedef _RequestHeaders = ({
-  String? cookie,
-  String? referrer,
-  String origin,
-});
+typedef _RequestHeaders = ({String? cookie, String? referrer, String origin});
 
 /// Cache key for a yt-dlp probe: the URL plus whether cookies were
 /// supplied, so a login-state change re-probes instead of reusing a
@@ -64,7 +56,8 @@ class _CachedProbe {
 /// The standalone download engine: the §16 DownloadEngine backed by
 /// the scheduler, the SQLite checkpoint store and the bandwidth
 /// limiter. Created with [PdmEngine.open]; shut down with [dispose].
-class PdmEngine implements DownloadEngine, DownloadHandoffEngine {
+class PdmEngine
+    implements DownloadEngine, DownloadHandoffEngine, StreamProbeEngine {
   PdmEngine._({
     required EngineConfig config,
     required DownloadStore store,
@@ -76,16 +69,16 @@ class PdmEngine implements DownloadEngine, DownloadHandoffEngine {
     ExternalTools? externalTools,
     Future<ExternalTools> Function()? resolveExternalTools,
     YtDlpDownloader? ytDlpDownloader,
-  })  : _config = config,
-        _store = store,
-        _databaseOwnership = databaseOwnership,
-        _scheduler = scheduler,
-        _writer = writer,
-        _limiter = limiter,
-        _transport = transport,
-        _externalTools = externalTools,
-        _resolveExternalTools = resolveExternalTools ?? ExternalTools.resolve,
-        _ytDlp = ytDlpDownloader;
+  }) : _config = config,
+       _store = store,
+       _databaseOwnership = databaseOwnership,
+       _scheduler = scheduler,
+       _writer = writer,
+       _limiter = limiter,
+       _transport = transport,
+       _externalTools = externalTools,
+       _resolveExternalTools = resolveExternalTools ?? ExternalTools.resolve,
+       _ytDlp = ytDlpDownloader;
 
   factory PdmEngine.open({
     EngineConfig config = const EngineConfig(),
@@ -96,7 +89,9 @@ class PdmEngine implements DownloadEngine, DownloadHandoffEngine {
     YtDlpDownloader? ytDlpDownloader,
   }) {
     final dbPath = databasePath ?? defaultDatabasePath();
-    final ownership = dbPath == ':memory:' ? null : DatabaseOwnership.acquire(dbPath);
+    final ownership = dbPath == ':memory:'
+        ? null
+        : DatabaseOwnership.acquire(dbPath);
     try {
       return _openOwned(
         config: config,
@@ -157,13 +152,17 @@ class PdmEngine implements DownloadEngine, DownloadHandoffEngine {
   /// Existing records retain their destination and connection count.
   void updateConfig(EngineConfig value) {
     _throwIfDisposed();
-    if (value.maxConcurrentDownloads < 1 || value.maxConnectionsPerDownload < 1 ||
+    if (value.maxConcurrentDownloads < 1 ||
+        value.maxConnectionsPerDownload < 1 ||
         value.downloadDirectory.trim().isEmpty) {
-      throw ArgumentError('Engine defaults require positive limits and a directory');
+      throw ArgumentError(
+        'Engine defaults require positive limits and a directory',
+      );
     }
     _scheduler.setMaxConcurrent(value.maxConcurrentDownloads);
     _config = value;
   }
+
   final DownloadStore _store;
   final DatabaseOwnership? _databaseOwnership;
   final DownloadScheduler _scheduler;
@@ -198,12 +197,18 @@ class PdmEngine implements DownloadEngine, DownloadHandoffEngine {
   var _externalOperations = 0;
   var _toolsMaintenance = false;
 
-  bool get isExternalToolsBusy => _toolsMaintenance || _externalOperations > 0 ||
-      _ytDlpSubs.isNotEmpty || (_ytDlp?.isRunning ?? false);
+  bool get isExternalToolsBusy =>
+      _toolsMaintenance ||
+      _externalOperations > 0 ||
+      _ytDlpSubs.isNotEmpty ||
+      (_ytDlp?.isRunning ?? false);
 
   Stream<bool> get externalToolsBusyChanges => Stream<bool>.multi((sink) {
-    final subscription = _toolsBusyEvents.stream.listen(sink.add,
-      onError: sink.addError, onDone: sink.close);
+    final subscription = _toolsBusyEvents.stream.listen(
+      sink.add,
+      onError: sink.addError,
+      onDone: sink.close,
+    );
     sink.add(isExternalToolsBusy);
     sink.onCancel = subscription.cancel;
   });
@@ -215,8 +220,10 @@ class PdmEngine implements DownloadEngine, DownloadHandoffEngine {
   Future<T> _withExternalOperation<T>(Future<T> Function() action) async {
     _throwIfDisposed();
     if (_toolsMaintenance) {
-      throw const DownloadError('external-tools-updating',
-        'External tools are being updated. Try again after the update finishes.');
+      throw const DownloadError(
+        'external-tools-updating',
+        'External tools are being updated. Try again after the update finishes.',
+      );
     }
     _externalOperations++;
     _notifyToolsBusy();
@@ -231,7 +238,8 @@ class PdmEngine implements DownloadEngine, DownloadHandoffEngine {
   /// The scoped refresh capability is valid only while this action owns the
   /// maintenance gate. No await separates the busy check from acquisition.
   Future<T> withExternalToolsMaintenance<T>(
-      Future<T> Function(Future<void> Function() refresh) action) async {
+    Future<T> Function(Future<void> Function() refresh) action,
+  ) async {
     _throwIfDisposed();
     if (isExternalToolsBusy) throw StateError('External tools are busy');
     _toolsMaintenance = true;
@@ -249,7 +257,8 @@ class PdmEngine implements DownloadEngine, DownloadHandoffEngine {
     }
   }
 
-  Future<void> refreshExternalTools() => withExternalToolsMaintenance((refresh) => refresh());
+  Future<void> refreshExternalTools() =>
+      withExternalToolsMaintenance((refresh) => refresh());
 
   Future<void> _refreshExternalTools() async {
     await _ytDlp?.shutdown();
@@ -325,8 +334,10 @@ class PdmEngine implements DownloadEngine, DownloadHandoffEngine {
     return path.endsWith('.m3u8') || path.endsWith('.mpd');
   }
 
-  bool _usesYtDlp(CreateDownloadRequest request) => request.streamKind != null ||
-      _isStreamingPlaylist(request.url) || request.ytDlpFormat != null;
+  bool _usesYtDlp(CreateDownloadRequest request) =>
+      request.streamKind != null ||
+      _isStreamingPlaylist(request.url) ||
+      request.ytDlpFormat != null;
 
   /// True for downloads the yt-dlp branch owns: streaming playlists,
   /// or any download created with a chosen yt-dlp format. The `yt-`
@@ -334,7 +345,9 @@ class PdmEngine implements DownloadEngine, DownloadHandoffEngine {
   /// creates `yt-N` ids while the scheduler creates `dl-N` — so this
   /// also holds after a restart, when the in-memory format map is gone.
   bool _isYtDlpDownload(DownloadRecord record) =>
-      record.streamKind != null || _isStreamingPlaylist(record.url) || record.id.startsWith('yt-');
+      record.streamKind != null ||
+      _isStreamingPlaylist(record.url) ||
+      record.id.startsWith('yt-');
 
   /// True when the download reached an end state of its own, so no
   /// user action may move it again (pause/cancel/resume are no-ops).
@@ -392,12 +405,14 @@ class PdmEngine implements DownloadEngine, DownloadHandoffEngine {
   DownloadRecord _withYtDlpWorkDirectory(DownloadRecord record) {
     if (_hasYtDlpWorkDirectory(record)) {
       final type = FileSystemEntity.typeSync(
-        record.partialPath, followLinks: false,
+        record.partialPath,
+        followLinks: false,
       );
       if (type == FileSystemEntityType.directory) return record;
       if (type != FileSystemEntityType.notFound) {
         throw const DownloadError(
-          'yt-dlp-work-dir', 'Media work path is not a directory',
+          'yt-dlp-work-dir',
+          'Media work path is not a directory',
         );
       }
     }
@@ -412,7 +427,10 @@ class PdmEngine implements DownloadEngine, DownloadHandoffEngine {
   bool _hasYtDlpWorkDirectory(DownloadRecord record) =>
       record.hasOwnedPartialPath &&
       p.basename(record.partialPath).startsWith('.pdm-media-') &&
-      p.equals(p.dirname(record.partialPath), p.normalize(p.absolute(record.directory)));
+      p.equals(
+        p.dirname(record.partialPath),
+        p.normalize(p.absolute(record.directory)),
+      );
 
   void _deleteYtDlpWorkDirectory(DownloadRecord record) {
     if (!_hasYtDlpWorkDirectory(record)) return;
@@ -423,7 +441,10 @@ class PdmEngine implements DownloadEngine, DownloadHandoffEngine {
         Directory(path).deleteSync(recursive: true);
       }
     } on FileSystemException catch (e) {
-      _log.warning('Could not remove the media work directory for ${record.id}', e);
+      _log.warning(
+        'Could not remove the media work directory for ${record.id}',
+        e,
+      );
     }
   }
 
@@ -455,6 +476,10 @@ class PdmEngine implements DownloadEngine, DownloadHandoffEngine {
   /// passed verbatim. Null when no format was chosen, so yt-dlp picks
   /// its default format.
   String? _formatArgFor(DownloadRecord record) {
+    if (record.streamKind != null) {
+      final height = record.streamHeight;
+      return height == null ? null : streamSelector(height);
+    }
     final formatId = _ytDlpFormats[record.id];
     if (formatId == null) return null;
     final cookie = _headersFor(record.id, record.url)?.cookie;
@@ -505,7 +530,8 @@ class PdmEngine implements DownloadEngine, DownloadHandoffEngine {
       // Use a fixed basename so yt-dlp never interprets a user file
       // name as an output-template expression.
       final template = p.join(
-        staged.partialPath.replaceAll('%', '%%'), 'media.%(ext)s',
+        staged.partialPath.replaceAll('%', '%%'),
+        'media.%(ext)s',
       );
       final sub = downloader
           .start(
@@ -518,24 +544,35 @@ class PdmEngine implements DownloadEngine, DownloadHandoffEngine {
             cookie: headers?.cookie,
             referrer: headers?.referrer,
           )
-          .listen((event) => _onYtDlpEvent(staged, event), onDone: () {
-            // Shutdown can stop the process without emitting a terminal event.
-            if (_ytDlpDeleting.containsKey(staged.id)) _finishYtDlpDelete(staged);
-          });
+          .listen(
+            (event) => _onYtDlpEvent(staged, event),
+            onDone: () {
+              // Shutdown can stop the process without emitting a terminal event.
+              if (_ytDlpDeleting.containsKey(staged.id)) {
+                _finishYtDlpDelete(staged);
+              }
+            },
+          );
       _ytDlpSubs[staged.id] = sub;
       _notifyToolsBusy();
     } on FileSystemException catch (e) {
-      _onYtDlpEvent(record, DownloadEvent.failed(
-        downloadId: record.id,
-        code: 'yt-dlp-work-dir',
-        message: e.message,
-      ));
+      _onYtDlpEvent(
+        record,
+        DownloadEvent.failed(
+          downloadId: record.id,
+          code: 'yt-dlp-work-dir',
+          message: e.message,
+        ),
+      );
     } on DownloadError catch (e) {
-      _onYtDlpEvent(record, DownloadEvent.failed(
-        downloadId: record.id,
-        code: e.code,
-        message: e.message,
-      ));
+      _onYtDlpEvent(
+        record,
+        DownloadEvent.failed(
+          downloadId: record.id,
+          code: e.code,
+          message: e.message,
+        ),
+      );
     }
   }
 
@@ -550,8 +587,10 @@ class PdmEngine implements DownloadEngine, DownloadHandoffEngine {
     // instead of failing: the failed event is swallowed and the
     // download restarts from the mirror URL.
     final failedOver = event.maybeWhen(
-      failed: (downloadId, code, _) => !_disposed &&
-          code != 'file-exists' && code != 'retry-after-too-long' &&
+      failed: (downloadId, code, _) =>
+          !_disposed &&
+          code != 'file-exists' &&
+          code != 'retry-after-too-long' &&
           _tryFailOver(downloadId),
       orElse: () => false,
     );
@@ -660,7 +699,9 @@ class PdmEngine implements DownloadEngine, DownloadHandoffEngine {
     if (_storeClosed) {
       // Only a pending delete may still be subscribed. It can settle
       // the owned work directory without reopening the database.
-      if (_ytDlpDeleting.containsKey(staged.id)) _onDeletedMediaEvent(staged, event);
+      if (_ytDlpDeleting.containsKey(staged.id)) {
+        _onDeletedMediaEvent(staged, event);
+      }
       return;
     }
     final current = _storedRecord(staged.id);
@@ -762,19 +803,32 @@ class PdmEngine implements DownloadEngine, DownloadHandoffEngine {
       var destination = p.join(record.directory, name);
       void retainWitness() {
         if (journal) {
-          _savePublicationWitness(record.id, source.path, destination, source.lengthSync());
+          _savePublicationWitness(
+            record.id,
+            source.path,
+            destination,
+            source.lengthSync(),
+          );
         }
       }
-      if (!_storeClosed && record.overwrite && p.equals(destination, record.destinationPath)) {
+
+      if (!_storeClosed &&
+          record.overwrite &&
+          p.equals(destination, record.destinationPath)) {
         retainWitness();
         source.renameSync(destination);
       } else if (record.renameDestination) {
         final conflicts = <String>{};
         while (true) {
-          destination = resolveUniquePath(destination, isTaken: (path) =>
-              conflicts.contains(path) || (_storeClosed
-                  ? FileSystemEntity.typeSync(path, followLinks: false) != FileSystemEntityType.notFound
-                  : _isDestinationTaken(path, exceptId: record.id)));
+          destination = resolveUniquePath(
+            destination,
+            isTaken: (path) =>
+                conflicts.contains(path) ||
+                (_storeClosed
+                    ? FileSystemEntity.typeSync(path, followLinks: false) !=
+                          FileSystemEntityType.notFound
+                    : _isDestinationTaken(path, exceptId: record.id)),
+          );
           retainWitness();
           try {
             publishWithoutReplacing(source, destination);
@@ -797,11 +851,15 @@ class PdmEngine implements DownloadEngine, DownloadHandoffEngine {
       );
     } on DownloadError catch (e) {
       return DownloadEvent.failed(
-        downloadId: record.id, code: e.code, message: e.message,
+        downloadId: record.id,
+        code: e.code,
+        message: e.message,
       );
     } on FileSystemException catch (e) {
       return DownloadEvent.failed(
-        downloadId: record.id, code: 'finish-failed', message: e.message,
+        downloadId: record.id,
+        code: 'finish-failed',
+        message: e.message,
       );
     }
   }
@@ -846,27 +904,42 @@ class PdmEngine implements DownloadEngine, DownloadHandoffEngine {
 
   void _preparePublication(String id, FileChunkSink sink, int length) {
     final record = _storedRecord(id);
-    if (record == null || record.partialPath != sink.partialPath ||
+    if (record == null ||
+        record.partialPath != sink.partialPath ||
         record.destinationPath != sink.filePath ||
         record.status == DownloadStatus.cancelled) {
-      throw const DownloadError('finish-superseded', 'Download was stopped or replaced');
+      throw const DownloadError(
+        'finish-superseded',
+        'Download was stopped or replaced',
+      );
     }
     if (record.hasOwnedPartialPath) {
       _savePublicationWitness(id, sink.partialPath, sink.filePath, length);
     }
   }
 
-  void _savePublicationWitness(String id, String source, String destination, int length) {
+  void _savePublicationWitness(
+    String id,
+    String source,
+    String destination,
+    int length,
+  ) {
     // A previous attempt may have finished even though its witness
     // could not be removed. Free the active slot without losing it.
     _discardPublicationWitness(id);
-    final witnessDirectory = Directory(p.dirname(destination))
-        .createTempSync('.pdm-publish-');
+    final witnessDirectory = Directory(
+      p.dirname(destination),
+    ).createTempSync('.pdm-publish-');
     final witness = p.join(witnessDirectory.path, 'file');
     try {
       // Journal first: a crash cannot leave a full untracked hard link.
-      _store.savePublication(id, partialPath: source, witnessPath: witness,
-          destinationPath: destination, length: length);
+      _store.savePublication(
+        id,
+        partialPath: source,
+        witnessPath: witness,
+        destinationPath: destination,
+        length: length,
+      );
     } catch (_) {
       _deletePublicationWitnessFile(witness, destination);
       rethrow;
@@ -881,7 +954,10 @@ class PdmEngine implements DownloadEngine, DownloadHandoffEngine {
   void _discardPublicationWitness(String id) {
     final publication = _store.getPublication(id);
     if (publication == null) return;
-    if (_deletePublicationWitnessFile(publication.witnessPath, publication.destinationPath)) {
+    if (_deletePublicationWitnessFile(
+      publication.witnessPath,
+      publication.destinationPath,
+    )) {
       _store.deletePublication(id);
     } else {
       _store.retirePublication(id);
@@ -903,7 +979,8 @@ class PdmEngine implements DownloadEngine, DownloadHandoffEngine {
       final parent = Directory(p.dirname(path));
       final type = FileSystemEntity.typeSync(parent.path, followLinks: false);
       if (type != FileSystemEntityType.directory) {
-        return type == FileSystemEntityType.notFound && parent.parent.existsSync();
+        return type == FileSystemEntityType.notFound &&
+            parent.parent.existsSync();
       }
       if (FileSystemEntity.typeSync(path, followLinks: false) ==
           FileSystemEntityType.file) {
@@ -919,7 +996,10 @@ class PdmEngine implements DownloadEngine, DownloadHandoffEngine {
 
   void _recoverPublications() {
     for (final cleanup in _store.listPublicationCleanup()) {
-      if (_deletePublicationWitnessFile(cleanup.witnessPath, cleanup.destinationPath)) {
+      if (_deletePublicationWitnessFile(
+        cleanup.witnessPath,
+        cleanup.destinationPath,
+      )) {
         _store.deletePublicationCleanup(cleanup.witnessPath);
       }
     }
@@ -933,30 +1013,50 @@ class PdmEngine implements DownloadEngine, DownloadHandoffEngine {
       }
       final target = File(publication.destinationPath);
       try {
-        final media = _isYtDlpDownload(record) && _hasYtDlpWorkDirectory(record);
+        final media =
+            _isYtDlpDownload(record) && _hasYtDlpWorkDirectory(record);
         final pathsMatch = media
-            ? p.equals(p.dirname(publication.partialPath), record.partialPath) &&
-                p.equals(p.dirname(target.path), record.directory)
+            ? p.equals(
+                    p.dirname(publication.partialPath),
+                    record.partialPath,
+                  ) &&
+                  p.equals(p.dirname(target.path), record.directory)
             : record.hasOwnedPartialPath &&
-                record.partialPath == publication.partialPath &&
-                record.destinationPath == target.path;
-        final finalMatches = pathsMatch &&
+                  record.partialPath == publication.partialPath &&
+                  record.destinationPath == target.path;
+        final finalMatches =
+            pathsMatch &&
             _isPublicationWitnessPath(publication.witnessPath, target.path) &&
-            FileSystemEntity.typeSync(publication.witnessPath, followLinks: false) ==
+            FileSystemEntity.typeSync(
+                  publication.witnessPath,
+                  followLinks: false,
+                ) ==
                 FileSystemEntityType.file &&
             FileSystemEntity.typeSync(target.path, followLinks: false) ==
                 FileSystemEntityType.file &&
-            FileSystemEntity.identicalSync(publication.witnessPath, target.path) &&
+            FileSystemEntity.identicalSync(
+              publication.witnessPath,
+              target.path,
+            ) &&
             target.lengthSync() == publication.length;
-        if (finalMatches && (record.status == DownloadStatus.queued ||
-            record.status == DownloadStatus.downloading ||
-            record.status == DownloadStatus.paused)) {
-          _store.upsertDownload(record.copyWith(status: DownloadStatus.completed,
+        if (finalMatches &&
+            (record.status == DownloadStatus.queued ||
+                record.status == DownloadStatus.downloading ||
+                record.status == DownloadStatus.paused)) {
+          _store.upsertDownload(
+            record.copyWith(
+              status: DownloadStatus.completed,
               fileName: p.basename(target.path),
-              downloadedBytes: publication.length, totalBytes: publication.length));
+              downloadedBytes: publication.length,
+              totalBytes: publication.length,
+            ),
+          );
           if (media) {
             _deleteYtDlpWorkDirectory(record);
-          } else if (FileSystemEntity.typeSync(record.partialPath, followLinks: false) ==
+          } else if (FileSystemEntity.typeSync(
+                    record.partialPath,
+                    followLinks: false,
+                  ) ==
                   FileSystemEntityType.file &&
               FileSystemEntity.identicalSync(record.partialPath, target.path)) {
             File(record.partialPath).deleteSync();
@@ -974,7 +1074,8 @@ class PdmEngine implements DownloadEngine, DownloadHandoffEngine {
   String _newPartialPath(String directory) {
     final random = Random.secure();
     final token = List.generate(
-      16, (_) => random.nextInt(256).toRadixString(16).padLeft(2, '0'),
+      16,
+      (_) => random.nextInt(256).toRadixString(16).padLeft(2, '0'),
     ).join();
     return p.join(directory, '.pdm-$token.partial');
   }
@@ -995,15 +1096,17 @@ class PdmEngine implements DownloadEngine, DownloadHandoffEngine {
         FileSystemEntityType.notFound) {
       return true;
     }
-    return _store.listDownloads().any((r) =>
-        r.id != exceptId && p.equals(r.destinationPath, path));
+    return _store.listDownloads().any(
+      (r) => r.id != exceptId && p.equals(r.destinationPath, path),
+    );
   }
 
   @override
   Future<ProbeResult> probeUrl(String url) async {
     _throwIfDisposed();
     final uri = Uri.tryParse(url);
-    if (uri == null || uri.host.isEmpty ||
+    if (uri == null ||
+        uri.host.isEmpty ||
         !(uri.scheme == 'http' || uri.scheme == 'https')) {
       throw const DownloadError(
         'invalid-url',
@@ -1028,16 +1131,45 @@ class PdmEngine implements DownloadEngine, DownloadHandoffEngine {
   }
 
   @override
+  Future<List<int>> probeStreamHeights(
+    String url,
+  ) => _withExternalOperation(() async {
+    _throwIfDisposed();
+    final downloader = await _ytDlpDownloader();
+    if (downloader == null) return <int>[];
+    // A page probe may use a site extractor or browser context. Never reuse it here.
+    final result = await downloader.probePlaylist(url);
+    final heights = <int>{};
+    for (final format in result.formats) {
+      final height = format.height;
+      if (format.vcodec != 'none' &&
+          height != null &&
+          height > 0 &&
+          height <= 16384) {
+        heights.add(height);
+      }
+    }
+    return heights.toList()..sort((a, b) => b.compareTo(a));
+  });
+
+  @override
   Future<YtDlpProbeResult> probeYtDlp(
     String url, {
     String? cookie,
     String? referrer,
-  }) => _withExternalOperation(() => _probeYtDlp(url, cookie: cookie, referrer: referrer));
+  }) => _withExternalOperation(
+    () => _probeYtDlp(url, cookie: cookie, referrer: referrer),
+  );
 
-  Future<YtDlpProbeResult> _probeYtDlp(String url, {String? cookie, String? referrer}) async {
+  Future<YtDlpProbeResult> _probeYtDlp(
+    String url, {
+    String? cookie,
+    String? referrer,
+  }) async {
     _throwIfDisposed();
     final uri = Uri.tryParse(url);
-    if (uri == null || uri.host.isEmpty ||
+    if (uri == null ||
+        uri.host.isEmpty ||
         !(uri.scheme == 'http' || uri.scheme == 'https')) {
       throw const DownloadError(
         'invalid-url',
@@ -1060,7 +1192,7 @@ class PdmEngine implements DownloadEngine, DownloadHandoffEngine {
       throw const DownloadError(
         'external-tools-missing',
         'ffmpeg and yt-dlp are required to probe this page. '
-        'They are bundled with PDM; check the app bundle.',
+            'They are bundled with PDM; check the app bundle.',
       );
     }
     final result = await downloader.probe(
@@ -1082,17 +1214,21 @@ class PdmEngine implements DownloadEngine, DownloadHandoffEngine {
   @override
   Future<DownloadInfo> createDownload(CreateDownloadRequest request) =>
       _usesYtDlp(request)
-          ? _withExternalOperation(() => _createDownload(request))
-          : _createDownload(request);
+      ? _withExternalOperation(() => _createDownload(request))
+      : _createDownload(request);
 
   @override
-  Future<String> createDownloadOnce(String handoffId, CreateDownloadRequest request) async {
+  Future<String> createDownloadOnce(
+    String handoffId,
+    CreateDownloadRequest request,
+  ) async {
     _throwIfDisposed();
     final existing = _acceptedHandoff(handoffId);
     if (existing != null) return existing;
     // The media path can await tool resolution. Recheck the durable
     // decision immediately before allocating or starting a job.
-    Future<DownloadInfo> create() => _createDownload(request, handoffId: handoffId);
+    Future<DownloadInfo> create() =>
+        _createDownload(request, handoffId: handoffId);
     try {
       final info = await (_usesYtDlp(request)
           ? _withExternalOperation(create)
@@ -1113,8 +1249,12 @@ class PdmEngine implements DownloadEngine, DownloadHandoffEngine {
 
   void _pruneHandoffs(int now) {
     final last = _lastHandoffPrune;
-    if (last != null && now - last < _handoffPruneInterval.inMilliseconds) return;
-    _handoffFloor = _store.pruneExpiredHandoffs(now - _handoffRetention.inMilliseconds);
+    if (last != null && now - last < _handoffPruneInterval.inMilliseconds) {
+      return;
+    }
+    _handoffFloor = _store.pruneExpiredHandoffs(
+      now - _handoffRetention.inMilliseconds,
+    );
     _lastHandoffPrune = now;
   }
 
@@ -1127,12 +1267,18 @@ class PdmEngine implements DownloadEngine, DownloadHandoffEngine {
     final match = _timedHandoffId.firstMatch(id);
     final issued = match == null ? null : int.parse(match[1]!);
     if (issued == null || issued > now + _handoffClockSkew.inMilliseconds) {
-      throw const DownloadError('invalid-handoff-id', 'Invalid browser handoff ID');
+      throw const DownloadError(
+        'invalid-handoff-id',
+        'Invalid browser handoff ID',
+      );
     }
     if (issued < max(_handoffFloor, now - _handoffRetention.inMilliseconds)) {
       // An absent receipt after expiry says nothing about whether the
       // original create ran. Never let the browser infer a release.
-      throw const DownloadError('handoff-expired', 'Could not confirm an expired browser handoff');
+      throw const DownloadError(
+        'handoff-expired',
+        'Could not confirm an expired browser handoff',
+      );
     }
   }
 
@@ -1148,13 +1294,20 @@ class PdmEngine implements DownloadEngine, DownloadHandoffEngine {
     final receipt = _store.getHandoff(id);
     if (receipt == null) return null;
     return receipt.downloadId ??
-        (throw const DownloadError('handoff-released', 'The browser kept this download'));
+        (throw const DownloadError(
+          'handoff-released',
+          'The browser kept this download',
+        ));
   }
 
-  Future<DownloadInfo> _createDownload(CreateDownloadRequest request, {String? handoffId}) async {
+  Future<DownloadInfo> _createDownload(
+    CreateDownloadRequest request, {
+    String? handoffId,
+  }) async {
     _throwIfDisposed();
     final uri = Uri.tryParse(request.url);
-    if (uri == null || uri.host.isEmpty ||
+    if (uri == null ||
+        uri.host.isEmpty ||
         !(uri.scheme == 'http' || uri.scheme == 'https')) {
       throw const DownloadError(
         'invalid-url',
@@ -1202,7 +1355,7 @@ class PdmEngine implements DownloadEngine, DownloadHandoffEngine {
         throw const DownloadError(
           'external-tools-missing',
           'ffmpeg and yt-dlp are required to download streams. '
-          'They are bundled with PDM; check the app bundle.',
+              'They are bundled with PDM; check the app bundle.',
         );
       }
       _throwIfDisposed();
@@ -1223,9 +1376,10 @@ class PdmEngine implements DownloadEngine, DownloadHandoffEngine {
         overwrite: request.conflictPolicy == FileConflictPolicy.overwrite,
         renameDestination: request.conflictPolicy == FileConflictPolicy.rename,
         streamKind: request.streamKind,
-        status: request.paused
-            ? DownloadStatus.paused
-            : DownloadStatus.queued,
+        streamHeight: request.streamKind == null
+            ? null
+            : selectedStreamHeight(request.ytDlpFormat),
+        status: request.paused ? DownloadStatus.paused : DownloadStatus.queued,
         priority: request.priority ?? 0,
         maxConnections:
             request.maxConnections ?? config.maxConnectionsPerDownload,
@@ -1249,7 +1403,7 @@ class PdmEngine implements DownloadEngine, DownloadHandoffEngine {
           origin: uri.origin,
         );
       }
-      if (request.ytDlpFormat != null) {
+      if (request.streamKind == null && request.ytDlpFormat != null) {
         _ytDlpFormats[id] = request.ytDlpFormat!;
       }
       // A paused playlist is stored paused and starts only on resume
@@ -1276,9 +1430,7 @@ class PdmEngine implements DownloadEngine, DownloadHandoffEngine {
       directory: directory,
       partialPath: partialPath,
       overwrite: overwrite,
-      status: request.paused
-          ? DownloadStatus.paused
-          : DownloadStatus.queued,
+      status: request.paused ? DownloadStatus.paused : DownloadStatus.queued,
       priority: request.priority ?? 0,
       maxConnections:
           request.maxConnections ?? config.maxConnectionsPerDownload,
@@ -1596,9 +1748,11 @@ class PdmEngine implements DownloadEngine, DownloadHandoffEngine {
         priority: current.priority,
         maxConnections: current.maxConnections,
         streamKind: current.streamKind,
+        streamHeight: current.streamHeight,
         mirrors: current.mirrors,
         tags: current.tags,
-        overwrite: current.overwrite || current.status == DownloadStatus.completed,
+        overwrite:
+            current.overwrite || current.status == DownloadStatus.completed,
         renameDestination: current.renameDestination,
         createdAt: current.createdAt,
       );
@@ -1676,11 +1830,16 @@ class PdmEngine implements DownloadEngine, DownloadHandoffEngine {
   Future<void> deleteDownload(String downloadId, {bool deleteFile = false}) {
     final record = _store.getDownload(downloadId);
     return record != null && _isYtDlpDownload(record)
-        ? _withExternalOperation(() => _deleteDownload(downloadId, deleteFile: deleteFile))
+        ? _withExternalOperation(
+            () => _deleteDownload(downloadId, deleteFile: deleteFile),
+          )
         : _deleteDownload(downloadId, deleteFile: deleteFile);
   }
 
-  Future<void> _deleteDownload(String downloadId, {bool deleteFile = false}) async {
+  Future<void> _deleteDownload(
+    String downloadId, {
+    bool deleteFile = false,
+  }) async {
     _requestHeaders.remove(downloadId);
     _ytDlpFormats.remove(downloadId);
     final record = _store.getDownload(downloadId);
@@ -1712,7 +1871,10 @@ class PdmEngine implements DownloadEngine, DownloadHandoffEngine {
         }
         // Deleting the row succeeded. Do not make the UI keep the row or
         // remove the staging directory while the process can still write.
-        _log.warning('Media cleanup for $downloadId is waiting for yt-dlp to exit', e);
+        _log.warning(
+          'Media cleanup for $downloadId is waiting for yt-dlp to exit',
+          e,
+        );
       }
     } else {
       // Stop the download if it is running or queued. The scheduler
@@ -1804,10 +1966,7 @@ class PdmEngine implements DownloadEngine, DownloadHandoffEngine {
     }
     final target = p.join(record.directory, newFileName);
     if (_isDestinationTaken(target)) {
-      throw DownloadError(
-        'file-exists',
-        'Destination already exists: $target',
-      );
+      throw DownloadError('file-exists', 'Destination already exists: $target');
     }
     try {
       publishWithoutReplacing(File(record.destinationPath), target);
@@ -1831,16 +1990,14 @@ class PdmEngine implements DownloadEngine, DownloadHandoffEngine {
     }
     final target = p.join(directory, record.fileName);
     if (_isDestinationTaken(target)) {
-      throw DownloadError(
-        'file-exists',
-        'Destination already exists: $target',
-      );
+      throw DownloadError('file-exists', 'Destination already exists: $target');
     }
     final source = File(record.destinationPath);
     try {
       publishWithoutReplacing(source, target);
     } on FileSystemException catch (e) {
-      final crossDevice = e.osError?.errorCode == (Platform.isWindows ? 17 : 18);
+      final crossDevice =
+          e.osError?.errorCode == (Platform.isWindows ? 17 : 18);
       if (!crossDevice) throw DownloadError('move-failed', e.message);
       // Never copy to the final name: an external process might claim it
       // during the copy. Only our private staging directory is disposable.
@@ -1849,12 +2006,19 @@ class PdmEngine implements DownloadEngine, DownloadHandoffEngine {
         staging = await Directory(directory).createTemp('.pdm-move-');
         final copy = await source.copy(p.join(staging.path, 'file'));
         final current = _liveRecord(downloadId);
-        if (current == null || current.destinationPath != source.path ||
+        if (current == null ||
+            current.destinationPath != source.path ||
             current.status != record.status) {
-          throw const DownloadError('move-failed', 'The download changed during the move');
+          throw const DownloadError(
+            'move-failed',
+            'The download changed during the move',
+          );
         }
         if (_isDestinationTaken(target)) {
-          throw DownloadError('file-exists', 'Destination already exists: $target');
+          throw DownloadError(
+            'file-exists',
+            'Destination already exists: $target',
+          );
         }
         publishWithoutReplacing(copy, target);
         source.deleteSync();
@@ -1876,7 +2040,8 @@ class PdmEngine implements DownloadEngine, DownloadHandoffEngine {
   @override
   Future<void> changeUrl(String downloadId, String url) async {
     final uri = Uri.tryParse(url);
-    if (uri == null || uri.host.isEmpty ||
+    if (uri == null ||
+        uri.host.isEmpty ||
         !(uri.scheme == 'http' || uri.scheme == 'https')) {
       throw const DownloadError(
         'invalid-url',
@@ -1905,6 +2070,7 @@ class PdmEngine implements DownloadEngine, DownloadHandoffEngine {
         priority: record.priority,
         maxConnections: record.maxConnections,
         streamKind: record.streamKind,
+        streamHeight: record.streamHeight,
         mirrors: record.mirrors,
         tags: record.tags,
         createdAt: record.createdAt,
@@ -1915,7 +2081,8 @@ class PdmEngine implements DownloadEngine, DownloadHandoffEngine {
   @override
   Future<void> addMirror(String downloadId, String url) async {
     final uri = Uri.tryParse(url);
-    if (uri == null || uri.host.isEmpty ||
+    if (uri == null ||
+        uri.host.isEmpty ||
         !(uri.scheme == 'http' || uri.scheme == 'https')) {
       throw const DownloadError(
         'invalid-url',
@@ -1925,9 +2092,7 @@ class PdmEngine implements DownloadEngine, DownloadHandoffEngine {
     final record = _store.getDownload(downloadId);
     if (record == null) return;
     if (record.mirrors.contains(url)) return;
-    _store.upsertDownload(
-      record.copyWith(mirrors: [...record.mirrors, url]),
-    );
+    _store.upsertDownload(record.copyWith(mirrors: [...record.mirrors, url]));
   }
 
   @override
@@ -1939,9 +2104,7 @@ class PdmEngine implements DownloadEngine, DownloadHandoffEngine {
     final record = _store.getDownload(downloadId);
     if (record == null) return;
     if (record.tags.contains(trimmed)) return;
-    _store.upsertDownload(
-      record.copyWith(tags: [...record.tags, trimmed]),
-    );
+    _store.upsertDownload(record.copyWith(tags: [...record.tags, trimmed]));
   }
 
   @override
@@ -1954,9 +2117,7 @@ class PdmEngine implements DownloadEngine, DownloadHandoffEngine {
     if (record == null) return;
     if (!record.tags.contains(trimmed)) return;
     _store.upsertDownload(
-      record.copyWith(
-        tags: record.tags.where((t) => t != trimmed).toList(),
-      ),
+      record.copyWith(tags: record.tags.where((t) => t != trimmed).toList()),
     );
   }
 
@@ -1976,19 +2137,24 @@ class PdmEngine implements DownloadEngine, DownloadHandoffEngine {
       );
     }
     final headers = _headersFor(record.id, record.url);
-    final info = await _transport.probe(Uri.parse(record.url), headers: {
-      'Cookie': ?headers?.cookie,
-      'Referer': ?headers?.referrer,
-    });
+    final info = await _transport.probe(
+      Uri.parse(record.url),
+      headers: {'Cookie': ?headers?.cookie, 'Referer': ?headers?.referrer},
+    );
     final newSize = info.contentLength;
     final oldTag = record.eTag?.trim();
     final newTag = info.eTag?.trim();
     final strongTag = RegExp(r'^"[\x21\x23-\x7e\x80-\xff]*"$');
-    final comparableTags = record.status == DownloadStatus.completed &&
+    final comparableTags =
+        record.status == DownloadStatus.completed &&
         record.finalUrl == info.finalUrl.toString() &&
-        oldTag != null && newTag != null &&
-        strongTag.hasMatch(oldTag) && strongTag.hasMatch(newTag);
-    final sizeChanged = newSize != null && record.totalBytes >= 0 &&
+        oldTag != null &&
+        newTag != null &&
+        strongTag.hasMatch(oldTag) &&
+        strongTag.hasMatch(newTag);
+    final sizeChanged =
+        newSize != null &&
+        record.totalBytes >= 0 &&
         newSize != record.totalBytes;
     return UpdateCheckResult(
       hasUpdate: sizeChanged || (comparableTags && oldTag != newTag),
@@ -2181,13 +2347,18 @@ class PdmEngine implements DownloadEngine, DownloadHandoffEngine {
         // that over the row — a cancelled download came back as queued,
         // and the next startup downloaded it again.
         onAbandoned: () => _writer.untrack(job.id, task: task),
-        publish: ({required expectedLength, required beforePublish, afterPublish}) async {
-          await sink.finish(
-            expectedLength: expectedLength,
-            beforePublish: beforePublish,
-            afterPublish: afterPublish,
-          );
-        },
+        publish:
+            ({
+              required expectedLength,
+              required beforePublish,
+              afterPublish,
+            }) async {
+              await sink.finish(
+                expectedLength: expectedLength,
+                beforePublish: beforePublish,
+                afterPublish: afterPublish,
+              );
+            },
         beforePublish: (length) => _preparePublication(job.id, sink, length),
         afterPublish: () => _writer.complete(job.id),
       );
@@ -2276,8 +2447,7 @@ class PdmEngine implements DownloadEngine, DownloadHandoffEngine {
         record.copyWith(
           status: DownloadStatus.failed,
           errorCode: 'external-tools-missing',
-          errorMessage:
-              'ffmpeg and yt-dlp are required to download streams.',
+          errorMessage: 'ffmpeg and yt-dlp are required to download streams.',
         ),
       );
       // The UI learns state only from events, and the initial snapshot
@@ -2317,9 +2487,9 @@ class PdmEngine implements DownloadEngine, DownloadHandoffEngine {
     // (yt-dlp resumes from its partial when present). Terminal
     // records are left alone.
     final ytDlpRecords = _store.listNonTerminal().where(_isYtDlpDownload);
-    final nativeDecisions = Recovery(_store).reconcile(
-      include: (record) => !_isYtDlpDownload(record),
-    );
+    final nativeDecisions = Recovery(
+      _store,
+    ).reconcile(include: (record) => !_isYtDlpDownload(record));
     for (final record in ytDlpRecords) {
       final paused = record.status == DownloadStatus.paused;
       if (record.status == DownloadStatus.completed ||
@@ -2346,7 +2516,8 @@ class PdmEngine implements DownloadEngine, DownloadHandoffEngine {
       final paused = record.status == DownloadStatus.paused;
       // Legacy destination-derived partials have no reliable ownership.
       // Leave those files untouched and start a new owned partial.
-      final action = decision.action == RecoveryAction.resume &&
+      final action =
+          decision.action == RecoveryAction.resume &&
               !record.hasOwnedPartialPath
           ? RecoveryAction.restart
           : decision.action;
@@ -2389,15 +2560,22 @@ class PdmEngine implements DownloadEngine, DownloadHandoffEngine {
           // A blocking destination does not give us permission to
           // delete either file. Keep paused jobs parked; active jobs
           // report the conflict without starting a transfer.
-          final blocked = !record.overwrite &&
-              FileSystemEntity.typeSync(record.destinationPath, followLinks: false) !=
+          final blocked =
+              !record.overwrite &&
+              FileSystemEntity.typeSync(
+                    record.destinationPath,
+                    followLinks: false,
+                  ) !=
                   FileSystemEntityType.notFound;
           if (blocked && !paused) {
-            _store.upsertDownload(record.copyWith(
-              status: DownloadStatus.failed,
-              errorCode: 'file-exists',
-              errorMessage: 'Destination already exists: ${record.destinationPath}',
-            ));
+            _store.upsertDownload(
+              record.copyWith(
+                status: DownloadStatus.failed,
+                errorCode: 'file-exists',
+                errorMessage:
+                    'Destination already exists: ${record.destinationPath}',
+              ),
+            );
             break;
           }
           if (!blocked) _deleteOwnedPartial(record);

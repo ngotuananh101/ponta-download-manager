@@ -56,10 +56,10 @@ class TokenReservation {
 /// bandwidth instead of setting a zero rate.
 class TokenBucket {
   TokenBucket({int? rateBytesPerSecond, int? burstBytes})
-      : _rate = _normalizeRate(rateBytesPerSecond),
-        // An unlimited bucket has no default burst to accumulate; a later
-        // setRate starts from the new rate's burst.
-        _burst = burstBytes ?? _normalizeRate(rateBytesPerSecond) ?? 0 {
+    : _rate = _normalizeRate(rateBytesPerSecond),
+      // An unlimited bucket has no default burst to accumulate; a later
+      // setRate starts from the new rate's burst.
+      _burst = burstBytes ?? _normalizeRate(rateBytesPerSecond) ?? 0 {
     _tokens = _burst.toDouble();
     _stopwatch.start();
   }
@@ -133,8 +133,10 @@ class TokenBucket {
         request.completer.complete(false);
       } else if (request.charged && _rate != null) {
         _refill();
-        _tokens = min(max(_capacity, request.bytes.toDouble()),
-            _tokens + request.bytes);
+        _tokens = min(
+          max(_capacity, request.bytes.toDouble()),
+          _tokens + request.bytes,
+        );
       }
       _pump();
     });
@@ -146,9 +148,7 @@ class TokenBucket {
     final pending = _pending.toList();
     _pending.clear();
     for (final request in pending) {
-      request.completer.completeError(
-        StateError('TokenBucket disposed'),
-      );
+      request.completer.completeError(StateError('TokenBucket disposed'));
     }
   }
 
@@ -213,9 +213,7 @@ class TokenBucket {
       // the first remaining request's deficit.
       final first = _pending.first;
       final deficit = first.bytes - _tokens;
-      final wait = Duration(
-        microseconds: (deficit / _rate! * 1000000).ceil(),
-      );
+      final wait = Duration(microseconds: (deficit / _rate! * 1000000).ceil());
       _timer?.cancel();
       _timer = Timer(wait, _pump);
       return;

@@ -12,11 +12,20 @@ import 'package:pdm_engine/pdm_engine.dart';
 
 void main() {
   test('Settings and Downloads do not import each other', () {
-    for (final (source, other) in [('downloads', 'settings'), ('settings', 'downloads')]) {
-      final files = Directory('lib/features/$source').listSync(recursive: true).whereType<File>();
+    for (final (source, other) in [
+      ('downloads', 'settings'),
+      ('settings', 'downloads'),
+    ]) {
+      final files = Directory('lib/features/$source')
+          .listSync(recursive: true)
+          .whereType<File>();
       final import = RegExp('(?:import|export)\\s+[\'"][^\'"]*/$other/');
       for (final file in files.where((file) => file.path.endsWith('.dart'))) {
-        expect(import.hasMatch(file.readAsStringSync()), isFalse, reason: file.path);
+        expect(
+          import.hasMatch(file.readAsStringSync()),
+          isFalse,
+          reason: file.path,
+        );
       }
     }
   });
@@ -26,23 +35,30 @@ void main() {
     addTearDown(() => dir.deleteSync(recursive: true));
     final socketPath = '${dir.path}/ipc';
     var engines = 0;
-    final container = ProviderContainer(overrides: [
-      ...featureBindings(),
-      settingsFilePathProvider.overrideWithValue('${dir.path}/settings.json'),
-      engineIpcSocketPathProvider.overrideWithValue(socketPath),
-      engineFactoryProvider.overrideWithValue((config) {
-        engines++;
-        return PdmEngine.open(config: config, databasePath: '${dir.path}/engine.db');
-      }),
-    ]);
+    final container = ProviderContainer(
+      overrides: [
+        ...featureBindings(),
+        settingsFilePathProvider.overrideWithValue('${dir.path}/settings.json'),
+        engineIpcSocketPathProvider.overrideWithValue(socketPath),
+        engineFactoryProvider.overrideWithValue((config) {
+          engines++;
+          return PdmEngine.open(
+            config: config,
+            databasePath: '${dir.path}/engine.db',
+          );
+        }),
+      ],
+    );
     try {
       final datasource = container.read(downloadDatasourceProvider);
       final host = await container.read(engineIpcHostProvider.future);
       expect(File('$socketPath.token').existsSync(), isTrue);
       final stop = container.read(stopEngineRuntimeProvider);
-      await container.read(appSettingsProvider.notifier).save(AppSettings(
-        maxConcurrentDownloads: 5, downloadDirectory: dir.path,
-      ));
+      await container
+          .read(appSettingsProvider.notifier)
+          .save(
+            AppSettings(maxConcurrentDownloads: 5, downloadDirectory: dir.path),
+          );
       expect(container.read(downloadDatasourceProvider), same(datasource));
       expect(await container.read(engineIpcHostProvider.future), same(host));
       expect(datasource.engine.config.maxConcurrentDownloads, 5);
@@ -58,15 +74,29 @@ void main() {
     }
   });
 
-  test('reading download preferences needs neither Settings state nor engine', () {
-    final dir = Directory.systemTemp.createTempSync('pdm-download-prefs-');
-    addTearDown(() => dir.deleteSync(recursive: true));
-    final container = ProviderContainer.test(overrides: [
-      ...featureBindings(),
-      settingsFilePathProvider.overrideWithValue('${dir.path}/settings.json'),
-      appSettingsProvider.overrideWith(() => throw StateError('must not build settings')),
-      engineFactoryProvider.overrideWithValue((_) => throw StateError('must not open engine')),
-    ]);
-    expect(container.read(downloadPreferencesProvider).loadRecentDirectories(), isEmpty);
-  });
+  test(
+    'reading download preferences needs neither Settings state nor engine',
+    () {
+      final dir = Directory.systemTemp.createTempSync('pdm-download-prefs-');
+      addTearDown(() => dir.deleteSync(recursive: true));
+      final container = ProviderContainer.test(
+        overrides: [
+          ...featureBindings(),
+          settingsFilePathProvider.overrideWithValue(
+            '${dir.path}/settings.json',
+          ),
+          appSettingsProvider.overrideWith(
+            () => throw StateError('must not build settings'),
+          ),
+          engineFactoryProvider.overrideWithValue(
+            (_) => throw StateError('must not open engine'),
+          ),
+        ],
+      );
+      expect(
+        container.read(downloadPreferencesProvider).loadRecentDirectories(),
+        isEmpty,
+      );
+    },
+  );
 }

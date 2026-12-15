@@ -29,16 +29,42 @@ void main() {
         }),
       );
       final settings = JsonSettingsRepository(filePath: settingsPath);
-      final decoded = jsonDecode(settings.exportJson())
-          as Map<String, Object?>;
+      final decoded = jsonDecode(settings.exportJson()) as Map<String, Object?>;
       expect(decoded['fileConflictPolicy'], 'rename');
       expect(decoded['recentSaveDirectories'], ['/tmp/a', '/tmp/b']);
     });
 
+    test('excluded sites import and export only unique valid hostnames', () {
+      final settings = JsonSettingsRepository(filePath: settingsPath);
+      expect(
+        importSettings(
+          settings,
+          jsonEncode({
+            'excludedSites': [
+              'https://EXAMPLE.com/files',
+              'example.com',
+              null,
+              'bad host',
+              4,
+              'cdn.example.org',
+            ],
+          }),
+        ),
+        isTrue,
+      );
+      const expected = ['example.com', 'cdn.example.org'];
+      expect(
+        jsonDecode(File(settingsPath).readAsStringSync())['excludedSites'],
+        expected,
+      );
+      expect(jsonDecode(settings.exportJson())['excludedSites'], expected);
+      File(settingsPath).writeAsStringSync('{"excludedSites":42}');
+      expect(jsonDecode(settings.exportJson())['excludedSites'], isEmpty);
+    });
+
     test('exportJson with no settings file exports empty values', () {
       final settings = JsonSettingsRepository(filePath: settingsPath);
-      final decoded = jsonDecode(settings.exportJson())
-          as Map<String, Object?>;
+      final decoded = jsonDecode(settings.exportJson()) as Map<String, Object?>;
       expect(decoded['fileConflictPolicy'], isNull);
       expect(decoded['recentSaveDirectories'], isEmpty);
     });
@@ -55,12 +81,14 @@ void main() {
         ),
         isTrue,
       );
-      expect(settings.loadSettings().fileConflictPolicy, FileConflictPolicy.overwrite);
+      expect(
+        settings.loadSettings().fileConflictPolicy,
+        FileConflictPolicy.overwrite,
+      );
       expect(settings.loadRecentDirectories(), ['/tmp/x']);
     });
 
-    test('importJson drops an unknown policy value but keeps the rest',
-        () {
+    test('importJson drops an unknown policy value but keeps the rest', () {
       final settings = JsonSettingsRepository(filePath: settingsPath);
       expect(
         importSettings(

@@ -12,21 +12,27 @@ void main() {
   test('settings repository merges legacy preferences without exporting unknown keys', () {
     final temp = Directory.systemTemp.createTempSync('pdm-settings-');
     addTearDown(() => temp.deleteSync(recursive: true));
-    final file = File('${temp.path}/settings.json')..writeAsStringSync(jsonEncode({
-      'fileConflictPolicy': 'rename',
-      'maxConcurrentDownloads': 6,
-      'maxConnectionsPerDownload': 12,
-      'recentSaveDirectories': ['/old'],
-      'futurePreference': {'enabled': true},
-    }));
-    final container = ProviderContainer(overrides: [
-      settingsFilePathProvider.overrideWithValue(file.path),
-    ]);
+    final file = File('${temp.path}/settings.json')
+      ..writeAsStringSync(
+        jsonEncode({
+          'fileConflictPolicy': 'rename',
+          'maxConcurrentDownloads': 6,
+          'maxConnectionsPerDownload': 12,
+          'recentSaveDirectories': ['/old'],
+          'futurePreference': {'enabled': true},
+        }),
+      );
+    final container = ProviderContainer(
+      overrides: [settingsFilePathProvider.overrideWithValue(file.path)],
+    );
     addTearDown(container.dispose);
     final repository = container.read(settingsRepositoryProvider);
 
     expect(container.read(settingsDirectoryProvider), temp.path);
-    expect(repository.loadSettings().fileConflictPolicy, FileConflictPolicy.rename);
+    expect(
+      repository.loadSettings().fileConflictPolicy,
+      FileConflictPolicy.rename,
+    );
     expect(repository.loadSettings().maxConcurrentDownloads, 6);
     expect(repository.loadSettings().maxConnectionsPerDownload, 12);
     expect(repository.loadRecentDirectories(), ['/old']);
@@ -36,7 +42,8 @@ void main() {
     expect(repository.loadSettings().fileConflictPolicy, isNull);
     expect(repository.loadSettings().maxConnectionsPerDownload, 12);
     repository.saveSettings(const AppSettings(maxConcurrentDownloads: 7));
-    final persisted = jsonDecode(file.readAsStringSync()) as Map<String, dynamic>;
+    final persisted =
+        jsonDecode(file.readAsStringSync()) as Map<String, dynamic>;
     expect(persisted['futurePreference'], {'enabled': true});
     expect(persisted['recentSaveDirectories'], ['/new']);
     expect(persisted['maxConcurrentDownloads'], 7);

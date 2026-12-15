@@ -65,8 +65,7 @@ void main() {
     test('the default button theme is rounded like FDM', () {
       final style = AppTheme.dark.elevatedButtonTheme.style;
       final borderRadius =
-          (style?.shape?.resolve({}) as RoundedRectangleBorder?)
-                  ?.borderRadius
+          (style?.shape?.resolve({}) as RoundedRectangleBorder?)?.borderRadius
               as BorderRadius?;
       expect(borderRadius?.topLeft.x, 8);
     });

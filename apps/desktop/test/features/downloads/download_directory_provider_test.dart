@@ -27,10 +27,12 @@ void main() {
   });
 
   test('the default resolver is the shared platform helper', () {
-    final container = ProviderContainer.test(overrides: [
-      ...featureBindings(),
-      settingsRepositoryProvider.overrideWithValue(_EmptyRepository()),
-    ]);
+    final container = ProviderContainer.test(
+      overrides: [
+        ...featureBindings(),
+        settingsRepositoryProvider.overrideWithValue(_EmptyRepository()),
+      ],
+    );
     expect(
       container.read(downloadDirectoryProvider),
       defaultDownloadDirectory(),

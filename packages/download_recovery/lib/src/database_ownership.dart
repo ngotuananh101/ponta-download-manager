@@ -19,8 +19,12 @@ class DatabaseOwnership {
     final absolute = p.absolute(path);
     final directory = Directory(p.dirname(absolute));
     if (!directory.existsSync()) directory.createSync(recursive: true);
-    final candidate = p.join(directory.resolveSymbolicLinksSync(), p.basename(absolute));
-    final databasePath = FileSystemEntity.typeSync(candidate, followLinks: false) ==
+    final candidate = p.join(
+      directory.resolveSymbolicLinksSync(),
+      p.basename(absolute),
+    );
+    final databasePath =
+        FileSystemEntity.typeSync(candidate, followLinks: false) ==
             FileSystemEntityType.link
         ? File(candidate).resolveSymbolicLinksSync()
         : candidate;
@@ -31,8 +35,10 @@ class DatabaseOwnership {
     } on SqliteException catch (error) {
       lock.close();
       if (error.resultCode == 5 || error.resultCode == 6) {
-        throw DownloadError('database-in-use',
-            'Another PDM engine is using this database: $databasePath');
+        throw DownloadError(
+          'database-in-use',
+          'Another PDM engine is using this database: $databasePath',
+        );
       }
       rethrow;
     }

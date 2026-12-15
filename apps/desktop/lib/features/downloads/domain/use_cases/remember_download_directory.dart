@@ -9,7 +9,9 @@ class RememberDownloadDirectory {
     if (chosen == defaultDirectory) return;
     final recent = [
       chosen,
-      ..._preferences.loadRecentDirectories().where((directory) => directory != chosen),
+      ..._preferences.loadRecentDirectories().where(
+        (directory) => directory != chosen,
+      ),
     ].take(5).toList();
     _preferences.saveRecentDirectories(recent);
   }

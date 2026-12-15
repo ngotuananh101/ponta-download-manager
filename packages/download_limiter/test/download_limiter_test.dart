@@ -99,25 +99,33 @@ Future<void> waitFor(
 }
 
 void main() {
-  test('refunding a grant larger than the burst keeps the earned quota', () async {
-    final bucket = TokenBucket(rateBytesPerSecond: 1024);
-    addTearDown(bucket.dispose);
-    final large = bucket.reserve(2048);
-    expect(await large.ready, isTrue);
-    large.cancel();
-    await bucket.acquire(2048).timeout(const Duration(milliseconds: 200));
-  });
+  test(
+    'refunding a grant larger than the burst keeps the earned quota',
+    () async {
+      final bucket = TokenBucket(rateBytesPerSecond: 1024);
+      addTearDown(bucket.dispose);
+      final large = bucket.reserve(2048);
+      expect(await large.ready, isTrue);
+      large.cancel();
+      await bucket.acquire(2048).timeout(const Duration(milliseconds: 200));
+    },
+  );
 
-  test('a cancelled acquisition refunds the bucket that already granted it', () async {
-    final limiter = BandwidthLimiter(globalBytesPerSecond: 1024);
-    addTearDown(limiter.dispose);
-    limiter.setDownloadLimit('blocked', 1);
-    final reservation = limiter.reserve('blocked', 1024);
-    reservation.cancel();
-    expect(await reservation.ready, isFalse);
-    // Without the refund this must wait a second for the global quota.
-    await limiter.acquire('other', 1024).timeout(const Duration(milliseconds: 200));
-  });
+  test(
+    'a cancelled acquisition refunds the bucket that already granted it',
+    () async {
+      final limiter = BandwidthLimiter(globalBytesPerSecond: 1024);
+      addTearDown(limiter.dispose);
+      limiter.setDownloadLimit('blocked', 1);
+      final reservation = limiter.reserve('blocked', 1024);
+      reservation.cancel();
+      expect(await reservation.ready, isFalse);
+      // Without the refund this must wait a second for the global quota.
+      await limiter
+          .acquire('other', 1024)
+          .timeout(const Duration(milliseconds: 200));
+    },
+  );
 
   group('TokenBucket', () {
     test('unlimited passes immediately', () async {
@@ -154,23 +162,18 @@ void main() {
       addTearDown(bucket.dispose);
       await bucket.acquire(1024);
       final order = <String>[];
-      final low = bucket.acquire(
-        1024,
-        priority: 0,
-      ).then((_) => order.add('low'));
-      final high = bucket.acquire(
-        1024,
-        priority: 10,
-      ).then((_) => order.add('high'));
+      final low = bucket
+          .acquire(1024, priority: 0)
+          .then((_) => order.add('low'));
+      final high = bucket
+          .acquire(1024, priority: 10)
+          .then((_) => order.add('high'));
       await Future.wait([low, high]);
       expect(order, ['high', 'low']);
     });
 
     test('burst allows an initial burst', () async {
-      final bucket = TokenBucket(
-        rateBytesPerSecond: 1024,
-        burstBytes: 2048,
-      );
+      final bucket = TokenBucket(rateBytesPerSecond: 1024, burstBytes: 2048);
       addTearDown(bucket.dispose);
       final first = Stopwatch()..start();
       await bucket.acquire(2048);
@@ -180,33 +183,37 @@ void main() {
       expect(second.elapsedMilliseconds, greaterThanOrEqualTo(800));
     });
 
-    test('lowering the rate also lowers the burst and the stored tokens',
-        () async {
-      final bucket = TokenBucket(rateBytesPerSecond: 8192);
-      addTearDown(bucket.dispose);
-      bucket.setRate(1024);
-      expect(bucket.burstBytes, 1024);
-      // The pre-lowering tokens (8192) are gone: acquiring more than
-      // the new burst must wait for the refill instead of passing on
-      // the old burst.
-      final stopwatch = Stopwatch()..start();
-      await bucket.acquire(2048);
-      expect(stopwatch.elapsedMilliseconds, greaterThanOrEqualTo(800));
-    });
+    test(
+      'lowering the rate also lowers the burst and the stored tokens',
+      () async {
+        final bucket = TokenBucket(rateBytesPerSecond: 8192);
+        addTearDown(bucket.dispose);
+        bucket.setRate(1024);
+        expect(bucket.burstBytes, 1024);
+        // The pre-lowering tokens (8192) are gone: acquiring more than
+        // the new burst must wait for the refill instead of passing on
+        // the old burst.
+        final stopwatch = Stopwatch()..start();
+        await bucket.acquire(2048);
+        expect(stopwatch.elapsedMilliseconds, greaterThanOrEqualTo(800));
+      },
+    );
 
-    test('a small request skips ahead of a large one that does not fit',
-        () async {
-      final bucket = TokenBucket(rateBytesPerSecond: 1024);
-      addTearDown(bucket.dispose);
-      // The large request needs ~3 s of refill (burst 1024, deficit
-      // 3072 at rate 1024); the small one fits the tokens on hand.
-      final large = bucket.acquire(4096);
-      final stopwatch = Stopwatch()..start();
-      await bucket.acquire(512);
-      expect(stopwatch.elapsedMilliseconds, lessThan(500));
-      // The large request still completes once the refill covers it.
-      await large;
-    });
+    test(
+      'a small request skips ahead of a large one that does not fit',
+      () async {
+        final bucket = TokenBucket(rateBytesPerSecond: 1024);
+        addTearDown(bucket.dispose);
+        // The large request needs ~3 s of refill (burst 1024, deficit
+        // 3072 at rate 1024); the small one fits the tokens on hand.
+        final large = bucket.acquire(4096);
+        final stopwatch = Stopwatch()..start();
+        await bucket.acquire(512);
+        expect(stopwatch.elapsedMilliseconds, lessThan(500));
+        // The large request still completes once the refill covers it.
+        await large;
+      },
+    );
 
     test('a zero rate is unlimited rather than a crash', () async {
       // The CLI `--limit 0` and the IPC `bytesPerSecond: 0` are accepted

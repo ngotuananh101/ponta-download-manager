@@ -47,8 +47,9 @@ Future<void> openDialog(
 }
 
 void main() {
-  testWidgets('shows the probed file name, size and free disk space',
-      (tester) async {
+  testWidgets('shows the probed file name, size and free disk space', (
+    tester,
+  ) async {
     NewDownloadDecision? decision;
     await openDialog(
       tester,
@@ -59,15 +60,13 @@ void main() {
     expect(find.text('New download'), findsOneWidget);
     expect(find.text('f.bin'), findsOneWidget);
     expect(find.text('/tmp/downloads'), findsOneWidget);
-    expect(
-      find.text('Size: 1000 B (Disk space: 140.0 GiB)'),
-      findsOneWidget,
-    );
+    expect(find.text('Size: 1000 B (Disk space: 140.0 GiB)'), findsOneWidget);
     expect(decision, isNull);
   });
 
-  testWidgets('the size line gets the full remaining row width',
-      (tester) async {
+  testWidgets('the size line gets the full remaining row width', (
+    tester,
+  ) async {
     NewDownloadDecision? decision;
     await openDialog(
       tester,
@@ -131,8 +130,9 @@ void main() {
     expect(decision, isNull);
   });
 
-  testWidgets('DOWNLOAD returns the directory, name and paused false',
-      (tester) async {
+  testWidgets('DOWNLOAD returns the directory, name and paused false', (
+    tester,
+  ) async {
     NewDownloadDecision? decision;
     await openDialog(
       tester,
@@ -149,8 +149,9 @@ void main() {
     expect(decision!.paused, isFalse);
   });
 
-  testWidgets('Scheduler checked makes DOWNLOAD return paused true',
-      (tester) async {
+  testWidgets('Scheduler checked makes DOWNLOAD return paused true', (
+    tester,
+  ) async {
     NewDownloadDecision? decision;
     await openDialog(
       tester,
@@ -180,8 +181,9 @@ void main() {
     expect(decision!.paused, isTrue);
   });
 
-  testWidgets('an empty file name disables both action buttons',
-      (tester) async {
+  testWidgets('an empty file name disables both action buttons', (
+    tester,
+  ) async {
     NewDownloadDecision? decision;
     await openDialog(
       tester,

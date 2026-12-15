@@ -15,15 +15,18 @@ final _log = Logger('DownloadScheduler');
 /// then must call `beforePublish` exactly once immediately before publication
 /// and `afterPublish` synchronously after success, without yielding in between.
 /// If the fence throws, the adapter must not publish.
-typedef PublishDownload = Future<void> Function({
-  required int expectedLength,
-  required void Function() beforePublish,
-  void Function()? afterPublish,
-});
+typedef PublishDownload =
+    Future<void> Function({
+      required int expectedLength,
+      required void Function() beforePublish,
+      void Function()? afterPublish,
+    });
 
 /// A started task, its sink, and an optional publication adapter.
 class ScheduledTask {
-  const ScheduledTask(this.task, this.sink, {
+  const ScheduledTask(
+    this.task,
+    this.sink, {
     this.onAbandoned,
     this.publish,
     this.beforePublish,
@@ -415,8 +418,7 @@ class DownloadScheduler {
     // resume effective: _start parks the job when the flag is still
     // set, and nothing else would ever start it again.
     final starting = _startingAttempt(id);
-    if (starting != null &&
-        _pausedWhileStarting.remove(starting.sequence)) {
+    if (starting != null && _pausedWhileStarting.remove(starting.sequence)) {
       final info = _infos[id];
       if (info != null) {
         _infos[id] = info.copyWith(status: DownloadStatus.queued);
@@ -524,9 +526,7 @@ class DownloadScheduler {
         queued.paused = true;
         final info = _infos[queued.job.id];
         if (info != null) {
-          _infos[queued.job.id] = info.copyWith(
-            status: DownloadStatus.paused,
-          );
+          _infos[queued.job.id] = info.copyWith(status: DownloadStatus.paused);
         }
         _emit(
           DownloadEvent.stateChanged(
@@ -577,13 +577,15 @@ class DownloadScheduler {
 
   void _trackWork(Future<void> work) {
     _inFlight.add(work);
-    unawaited(work.then<void>(
-      (_) => _inFlight.remove(work),
-      onError: (Object error, StackTrace stack) {
-        _inFlight.remove(work);
-        _log.warning('Scheduler work did not settle cleanly', error, stack);
-      },
-    ));
+    unawaited(
+      work.then<void>(
+        (_) => _inFlight.remove(work),
+        onError: (Object error, StackTrace stack) {
+          _inFlight.remove(work);
+          _log.warning('Scheduler work did not settle cleanly', error, stack);
+        },
+      ),
+    );
   }
 
   /// Cancels work and waits for file operations to settle before closing.
@@ -592,10 +594,7 @@ class DownloadScheduler {
       return;
     }
     _disposed = true;
-    final jobs = <_RunningJob>[
-      ..._running.values,
-      ..._pausedRunning.values,
-    ];
+    final jobs = <_RunningJob>[..._running.values, ..._pausedRunning.values];
     final pendingStarted = _pending.where((q) => q.started != null).toList();
     _running.clear();
     _pausedRunning.clear();
@@ -623,9 +622,11 @@ class DownloadScheduler {
       }
     }
     // _trackWork has already attached error reporting to each future.
-    await Future.wait(_inFlight.toList().map(
-      (work) => work.catchError((Object _, StackTrace _) {}),
-    ));
+    await Future.wait(
+      _inFlight.toList().map(
+        (work) => work.catchError((Object _, StackTrace _) {}),
+      ),
+    );
     await _events.close();
   }
 
@@ -867,25 +868,17 @@ class DownloadScheduler {
     final ownsEntry =
         !superseded && entry != null && entry.job.sequence == job.sequence;
     if (ownsEntry) {
-      (_running.containsKey(job.id) ? _running : _pausedRunning)
-          .remove(job.id);
+      (_running.containsKey(job.id) ? _running : _pausedRunning).remove(job.id);
       unawaited(
-        Future<void>.delayed(
-          Duration.zero,
-          () => entry.subscription.cancel(),
-        ),
+        Future<void>.delayed(Duration.zero, () => entry.subscription.cancel()),
       );
     } else if (entry != null && entry.job.sequence == job.sequence) {
       // Superseded, but the entry is still this attempt's own: drop it
       // so the replacement's start can take the slot, without settling
       // the row.
-      (_running.containsKey(job.id) ? _running : _pausedRunning)
-          .remove(job.id);
+      (_running.containsKey(job.id) ? _running : _pausedRunning).remove(job.id);
       unawaited(
-        Future<void>.delayed(
-          Duration.zero,
-          () => entry.subscription.cancel(),
-        ),
+        Future<void>.delayed(Duration.zero, () => entry.subscription.cancel()),
       );
     }
     if (!ownsEntry) {
@@ -906,8 +899,12 @@ class DownloadScheduler {
             beforePublish: () {
               // Filesystem work above this fence can yield to cancel or
               // retry. From here to publication the sink is synchronous.
-              if (_superseded(job) || _finalizing.remove(job.sequence) == null) {
-                throw const DownloadError('finish-superseded', 'Download was stopped or replaced');
+              if (_superseded(job) ||
+                  _finalizing.remove(job.sequence) == null) {
+                throw const DownloadError(
+                  'finish-superseded',
+                  'Download was stopped or replaced',
+                );
               }
               publicationStarted = true;
               entry.started.beforePublish?.call(info.downloadedBytes);
@@ -949,14 +946,18 @@ class DownloadScheduler {
       // Publication may have begun just before Quit. The event stream
       // stays open until in-flight work settles, so its owner can persist
       // this result instead of treating the published file as unrelated.
-      _events.add(DownloadEvent.stateChanged(
-        downloadId: job.id,
-        status: DownloadStatus.completed,
-      ));
-      _events.add(DownloadEvent.completed(
-        downloadId: job.id,
-        filePath: sink.filePath ?? '',
-      ));
+      _events.add(
+        DownloadEvent.stateChanged(
+          downloadId: job.id,
+          status: DownloadStatus.completed,
+        ),
+      );
+      _events.add(
+        DownloadEvent.completed(
+          downloadId: job.id,
+          filePath: sink.filePath ?? '',
+        ),
+      );
     } else {
       _infos[job.id] = info.copyWith(fileName: job.fileName);
     }
@@ -981,13 +982,9 @@ class DownloadScheduler {
     final entry = _running[job.id] ?? _pausedRunning[job.id];
     final ownsEntry = entry != null && entry.job.sequence == job.sequence;
     if (ownsEntry) {
-      (_running.containsKey(job.id) ? _running : _pausedRunning)
-          .remove(job.id);
+      (_running.containsKey(job.id) ? _running : _pausedRunning).remove(job.id);
       unawaited(
-        Future<void>.delayed(
-          Duration.zero,
-          () => entry.subscription.cancel(),
-        ),
+        Future<void>.delayed(Duration.zero, () => entry.subscription.cancel()),
       );
     }
     if (!_superseded(job)) {

@@ -22,6 +22,11 @@ function initPopup(doc, chromeApi, {
   const siteAdd = doc.getElementById('excluded-add');
   const siteList = doc.getElementById('excluded-list');
   const siteStatus = doc.getElementById('excluded-status');
+  const siteSync = doc.getElementById('excluded-sync');
+  function showSync(reply) {
+    siteSync.hidden = !reply.syncPending;
+    siteSync.textContent = reply.syncPending ? 'Desktop sync pending. Local rules apply.' : '';
+  }
   let excludedSites = [];
   let exclusionsReady = false;
   let exclusionSaving = false;
@@ -36,7 +41,56 @@ function initPopup(doc, chromeApi, {
   let mediaItems = [];
   let formatRows = [];
   // Probe responses rebuild rows; retain each stream button's send state.
-  const streamButtons = new Map();
+  const buttons = new Map();
+  const qualities = new Map();
+  const rowKey = (item) => item.source === 'network' ? `stream:${item.candidateId}` : item.url;
+  let lazyProbes = 0;
+  let probing = 0;
+  const waiting = [];
+
+  function runQualityProbes() {
+    while (probing < 2 && waiting.length) {
+      const {candidateId, select} = waiting.shift();
+      if (qualities.get(candidateId) !== select) continue;
+      probing++;
+      chromeApi.runtime.sendMessage({type: 'playlist.probe', candidateId}, (reply) => {
+        const error = chromeApi.runtime.lastError;
+        probing--;
+        if (qualities.get(candidateId) === select) {
+          probeHelpers.setQualityOptions(doc, select, !error && reply?.ok ? reply.heights : []);
+        }
+        runQualityProbes();
+      });
+    }
+  }
+
+  function qualitySelector(item) {
+    const {candidateId} = item;
+    if (qualities.has(candidateId)) return qualities.get(candidateId);
+    const select = doc.createElement('select');
+    qualities.set(candidateId, select);
+    select.className = 'quality';
+    select.setAttribute?.('aria-label', `${item.streamKind.toUpperCase()} video quality`);
+    probeHelpers.setQualityOptions(doc, select, []);
+    let requested = false;
+    const probe = () => {
+      if (requested) return;
+      requested = true;
+      select.disabled = true;
+      select.children[0].textContent = 'Loading…';
+      select.title = 'Checking video qualities…';
+      waiting.push({candidateId, select});
+      runQualityProbes();
+    };
+    // Never automatically start a probe for every playlist on a busy page.
+    if (lazyProbes++ < 2) probe();
+    else {
+      select.disabled = false;
+      select.title = 'Focus to check available qualities';
+      select.addEventListener('focus', probe);
+    }
+    return select;
+  }
   // Whether the probe has answered (or will never run). Until then the
   // page scan's empty list proves nothing about the page.
   let probeSettled = false;
@@ -55,12 +109,21 @@ function initPopup(doc, chromeApi, {
     row.append(badge, name);
     if (network && !item.downloadAvailable && !item.domId) return row;
     const stream = network && item.downloadAvailable;
-    if (stream && streamButtons.has(item.candidateId)) {
-      row.append(streamButtons.get(item.candidateId));
+    const quality = stream ? qualitySelector(item) : null;
+    if (quality) row.append(quality);
+    if (!network && item.type === 'video' && Number.isInteger(item.height) && item.height > 0) {
+      const label = doc.createElement('span');
+      label.className = 'resolution';
+      label.textContent = `${item.height}p`;
+      row.append(label);
+    }
+    const key = rowKey(item);
+    if (buttons.has(key)) {
+      row.append(buttons.get(key));
       return row;
     }
     const button = doc.createElement('button');
-    if (stream) streamButtons.set(item.candidateId, button);
+    buttons.set(key, button);
     button.textContent = 'Download';
     button.addEventListener('click', () => {
       button.disabled = true;
@@ -68,7 +131,8 @@ function initPopup(doc, chromeApi, {
       // The background answers with PDM's own result, so the button
       // reports what happened instead of assuming it worked.
       chromeApi.runtime.sendMessage(
-        stream ? {type: 'playlist.download', candidateId: item.candidateId}
+        stream ? {type: 'playlist.download', candidateId: item.candidateId,
+          ...(quality.value && {height: Number(quality.value)})}
           : network ? {type: 'media.download', domId: item.domId} : {
           type: 'media.download',
           url: item.url,
@@ -139,6 +203,7 @@ function initPopup(doc, chromeApi, {
       exclusionSaving = false;
       if (!error && reply?.ok && Array.isArray(reply.excludedSites)) {
         excludedSites = reply.excludedSites;
+        showSync(reply);
         if (action === 'add') siteInput.value = '';
         showExclusionStatus('');
       } else {
@@ -179,6 +244,9 @@ function initPopup(doc, chromeApi, {
       const current = now();
       mediaItems = error ? [] : (reply?.items || []).filter((item) =>
         item.source !== 'network' || item.expiresAt == null || item.expiresAt > current);
+      const currentKeys = new Set(mediaItems.map(rowKey));
+      for (const key of buttons.keys()) if (!currentKeys.has(key)) buttons.delete(key);
+      for (const id of qualities.keys()) if (!currentKeys.has(`stream:${id}`)) qualities.delete(id);
       const next = Math.min(...mediaItems.filter((item) => item.source === 'network')
         .map(({expiresAt}) => expiresAt ?? Infinity));
       if (Number.isFinite(next)) expiryTimer = setTimer(refreshMedia, next - current);
@@ -187,6 +255,11 @@ function initPopup(doc, chromeApi, {
   }
   chromeApi.runtime.onMessage?.addListener((message) => {
     if (message?.type === 'media.changed') refreshMedia();
+    if (message?.type === 'exclusions.changed' && Array.isArray(message.excludedSites)) {
+      excludedSites = message.excludedSites;
+      showSync(message);
+      renderExclusions();
+    }
   });
 
   chromeApi.runtime.sendMessage({type: 'intercept.get'}, (reply) => {
@@ -198,6 +271,7 @@ function initPopup(doc, chromeApi, {
     } else {
       toggleEl.checked = reply.enabled !== false;
       excludedSites = Array.isArray(reply.excludedSites) ? reply.excludedSites : [];
+      showSync(reply);
       exclusionsReady = true;
     }
     renderExclusions();

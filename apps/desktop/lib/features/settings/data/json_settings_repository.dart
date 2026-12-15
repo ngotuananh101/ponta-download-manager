@@ -22,19 +22,33 @@ class JsonSettingsRepository implements SettingsRepository {
   AppSettings loadSettings() => SettingsJsonCodec.decode(_readJson());
 
   @override
-  List<String> loadRecentDirectories() => SettingsJsonCodec.decodeRecentDirectories(_readJson());
+  List<String> loadRecentDirectories() =>
+      SettingsJsonCodec.decodeRecentDirectories(_readJson());
 
   @override
-  void saveConflictPolicy(FileConflictPolicy? policy) => _write({
-    ..._readJson(),
-    'fileConflictPolicy': policy?.name,
-  });
+  AppSettings syncExclusions(Map<String, bool> edits) {
+    // IPC supplies validated hostnames. Never replace unreadable preferences
+    // with defaults or rewrite unrelated fields during a browser edit.
+    final file = File(_filePath);
+    final existing = file.existsSync()
+        ? SettingsJsonCodec.decodeObject(file.readAsStringSync())
+        : <String, Object?>{};
+    if (existing == null) throw const FormatException('Invalid settings file');
+    final current = SettingsJsonCodec.decode(existing);
+    final sites = current.editedSites(edits);
+    if (current.hasSameExclusions(sites)) return current;
+    final next = {...existing, 'excludedSites': sites};
+    _write(next);
+    return SettingsJsonCodec.decode(next);
+  }
 
   @override
-  void saveRecentDirectories(List<String> directories) => _write({
-    ..._readJson(),
-    'recentSaveDirectories': directories,
-  });
+  void saveConflictPolicy(FileConflictPolicy? policy) =>
+      _write({..._readJson(), 'fileConflictPolicy': policy?.name});
+
+  @override
+  void saveRecentDirectories(List<String> directories) =>
+      _write({..._readJson(), 'recentSaveDirectories': directories});
 
   @override
   void saveSettings(AppSettings settings, {List<String>? recentDirectories}) {
@@ -43,7 +57,9 @@ class JsonSettingsRepository implements SettingsRepository {
     _write({
       ...existing,
       ...SettingsJsonCodec.encode(settings),
-      'recentSaveDirectories': recentDirectories ?? SettingsJsonCodec.decodeRecentDirectories(existing),
+      'recentSaveDirectories':
+          recentDirectories ??
+          SettingsJsonCodec.decodeRecentDirectories(existing),
     });
   }
 
@@ -52,13 +68,18 @@ class JsonSettingsRepository implements SettingsRepository {
     final existing = _readJson();
     return jsonEncode({
       ...SettingsJsonCodec.encode(SettingsJsonCodec.decode(existing)),
-      'recentSaveDirectories': SettingsJsonCodec.decodeRecentDirectories(existing),
+      'recentSaveDirectories': SettingsJsonCodec.decodeRecentDirectories(
+        existing,
+      ),
     });
   }
 
   Map<String, Object?> _readJson() {
     try {
-      return SettingsJsonCodec.decodeObject(File(_filePath).readAsStringSync()) ?? const {};
+      return SettingsJsonCodec.decodeObject(
+            File(_filePath).readAsStringSync(),
+          ) ??
+          const {};
     } catch (_) {
       return const {};
     }

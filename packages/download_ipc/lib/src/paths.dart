@@ -16,11 +16,7 @@ String defaultSocketPath() {
     final localAppData = Platform.environment['LOCALAPPDATA'];
     final base =
         localAppData ??
-        p.join(
-          Platform.environment['USERPROFILE'] ?? '.',
-          'AppData',
-          'Local',
-        );
+        p.join(Platform.environment['USERPROFILE'] ?? '.', 'AppData', 'Local');
     return p.join(base, 'pdm', 'engine.sock');
   }
   final runtime = Platform.environment['XDG_RUNTIME_DIR'];

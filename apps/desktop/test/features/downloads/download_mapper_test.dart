@@ -52,8 +52,7 @@ void main() {
     expect(download.errorMessage, 'Not Found');
   });
 
-  test('downloadFromInfo leaves createdAt null when the info has none',
-      () {
+  test('downloadFromInfo leaves createdAt null when the info has none', () {
     const info = DownloadInfo(
       id: 'dl-1',
       url: 'https://example.com/f.bin',
@@ -66,53 +65,51 @@ void main() {
   });
 
   test(
-      'downloadFromInfo marks a completed download missing when its file is gone',
-      () async {
-    final dir = await Directory.systemTemp.createTemp('pdm-missing-');
-    addTearDown(() => dir.delete(recursive: true));
-    final present = File('${dir.path}/present.bin')
-      ..writeAsBytesSync([1, 2, 3]);
-    final gone = '${dir.path}/gone.bin';
+    'downloadFromInfo marks a completed download missing when its file is gone',
+    () async {
+      final dir = await Directory.systemTemp.createTemp('pdm-missing-');
+      addTearDown(() => dir.delete(recursive: true));
+      final present = File('${dir.path}/present.bin')
+        ..writeAsBytesSync([1, 2, 3]);
+      final gone = '${dir.path}/gone.bin';
 
-    DownloadInfo infoWith({
-      required DownloadStatus status,
-      String? filePath,
-    }) {
-      return DownloadInfo(
-        id: 'dl-1',
-        url: 'https://example.com/f.bin',
-        fileName: 'f.bin',
-        status: status,
-        downloadedBytes: 100,
-        totalBytes: 100,
-        filePath: filePath,
+      DownloadInfo infoWith({
+        required DownloadStatus status,
+        String? filePath,
+      }) {
+        return DownloadInfo(
+          id: 'dl-1',
+          url: 'https://example.com/f.bin',
+          fileName: 'f.bin',
+          status: status,
+          downloadedBytes: 100,
+          totalBytes: 100,
+          filePath: filePath,
+        );
+      }
+
+      expect(
+        downloadFromInfo(
+          infoWith(status: DownloadStatus.completed, filePath: present.path),
+        ).state,
+        DownloadState.completed,
       );
-    }
-
-    expect(
-      downloadFromInfo(
-        infoWith(
-          status: DownloadStatus.completed,
-          filePath: present.path,
-        ),
-      ).state,
-      DownloadState.completed,
-    );
-    expect(
-      downloadFromInfo(
-        infoWith(status: DownloadStatus.completed, filePath: gone),
-      ).state,
-      DownloadState.missing,
-    );
-    expect(
-      downloadFromInfo(infoWith(status: DownloadStatus.completed)).state,
-      DownloadState.completed,
-    );
-    expect(
-      downloadFromInfo(
-        infoWith(status: DownloadStatus.downloading, filePath: gone),
-      ).state,
-      DownloadState.downloading,
-    );
-  });
+      expect(
+        downloadFromInfo(
+          infoWith(status: DownloadStatus.completed, filePath: gone),
+        ).state,
+        DownloadState.missing,
+      );
+      expect(
+        downloadFromInfo(infoWith(status: DownloadStatus.completed)).state,
+        DownloadState.completed,
+      );
+      expect(
+        downloadFromInfo(
+          infoWith(status: DownloadStatus.downloading, filePath: gone),
+        ).state,
+        DownloadState.downloading,
+      );
+    },
+  );
 }

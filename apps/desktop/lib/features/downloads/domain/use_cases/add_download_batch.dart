@@ -11,7 +11,8 @@ class AddDownloadBatch {
 
   Future<({int added, int failed})> call(List<String> urls) async {
     if (urls.isEmpty) return (added: 0, failed: 0);
-    final policy = _preferences.loadConflictPolicy() ?? FileConflictPolicy.rename;
+    final policy =
+        _preferences.loadConflictPolicy() ?? FileConflictPolicy.rename;
     var added = 0;
     var failed = 0;
     for (final url in urls) {

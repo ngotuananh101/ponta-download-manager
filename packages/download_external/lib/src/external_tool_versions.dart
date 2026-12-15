@@ -34,15 +34,22 @@ int compareToolVersions(String a, String b) {
   final left = a.split('.').map(BigInt.parse).toList();
   final right = b.split('.').map(BigInt.parse).toList();
   for (var i = 0; i < left.length || i < right.length; i++) {
-    final comparison = (i < left.length ? left[i] : BigInt.zero)
-        .compareTo(i < right.length ? right[i] : BigInt.zero);
+    final comparison = (i < left.length ? left[i] : BigInt.zero).compareTo(
+      i < right.length ? right[i] : BigInt.zero,
+    );
     if (comparison != 0) return comparison;
   }
   return 0;
 }
 
-bool isToolVersionCompatible(ExternalTool tool, String reported, String expected) {
-  if (tool != ExternalTool.ffmpeg) return compareToolVersions(reported, expected) == 0;
+bool isToolVersionCompatible(
+  ExternalTool tool,
+  String reported,
+  String expected,
+) {
+  if (tool != ExternalTool.ffmpeg) {
+    return compareToolVersions(reported, expected) == 0;
+  }
   final actual = reported.split('.');
   final family = expected.split('.');
   return actual.length >= family.length &&

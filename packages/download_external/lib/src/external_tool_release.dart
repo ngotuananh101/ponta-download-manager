@@ -1,12 +1,19 @@
 import 'external_tool_versions.dart';
 
 enum ExternalToolOrigin { downloaded, bundled, system, missing }
+
 enum ToolArchiveFormat { executable, tarXz, zip }
 
 class ExternalToolRelease {
-  const ExternalToolRelease({required this.tool, required this.version,
-    required this.url, required this.sha256, required this.sizeBytes,
-    required this.archiveFormat, required this.releaseId});
+  const ExternalToolRelease({
+    required this.tool,
+    required this.version,
+    required this.url,
+    required this.sha256,
+    required this.sizeBytes,
+    required this.archiveFormat,
+    required this.releaseId,
+  });
 
   final ExternalTool tool;
   final String version;
@@ -18,9 +25,15 @@ class ExternalToolRelease {
 }
 
 class ExternalToolStatus {
-  const ExternalToolStatus({required this.tool, required this.origin,
-    this.path, this.currentVersion, this.latest, this.checkError,
-    this.hasDownloadedCopy = false});
+  const ExternalToolStatus({
+    required this.tool,
+    required this.origin,
+    this.path,
+    this.currentVersion,
+    this.latest,
+    this.checkError,
+    this.hasDownloadedCopy = false,
+  });
 
   final ExternalTool tool;
   final ExternalToolOrigin origin;
@@ -33,22 +46,29 @@ class ExternalToolStatus {
   bool get hasUpdate {
     final current = currentVersion;
     final release = latest;
-    return current != null && release != null && checkError == null &&
+    return current != null &&
+        release != null &&
+        checkError == null &&
         compareToolVersions(release.version, current) > 0;
   }
 }
 
 class ExternalToolsSnapshot {
   ExternalToolsSnapshot(Iterable<ExternalToolStatus> tools)
-      : tools = List.unmodifiable(tools);
+    : tools = List.unmodifiable(tools);
 
   final List<ExternalToolStatus> tools;
   bool get hasUpdates => tools.any((status) => status.hasUpdate);
-  bool get hasDownloadedUpdates => tools.any((status) => status.hasDownloadedCopy);
+  bool get hasDownloadedUpdates =>
+      tools.any((status) => status.hasDownloadedCopy);
 }
 
 class ToolMutationResult {
-  const ToolMutationResult({required this.tool, required this.changed, this.error});
+  const ToolMutationResult({
+    required this.tool,
+    required this.changed,
+    this.error,
+  });
 
   final ExternalTool tool;
   final bool changed;
@@ -56,8 +76,12 @@ class ToolMutationResult {
 }
 
 class ToolUpdateProgress {
-  const ToolUpdateProgress({required this.tool, required this.receivedBytes,
-    this.totalBytes, required this.phase});
+  const ToolUpdateProgress({
+    required this.tool,
+    required this.receivedBytes,
+    this.totalBytes,
+    required this.phase,
+  });
 
   final ExternalTool tool;
   final int receivedBytes;

@@ -35,11 +35,13 @@ void main() {
   });
 
   test('legacy writes preserve new settings and unknown keys', () {
-    file.writeAsStringSync(jsonEncode({
-      'downloadDirectory': temp.path,
-      'maxConcurrentDownloads': 5,
-      'futureKey': 'keep',
-    }));
+    file.writeAsStringSync(
+      jsonEncode({
+        'downloadDirectory': temp.path,
+        'maxConcurrentDownloads': 5,
+        'futureKey': 'keep',
+      }),
+    );
     store.saveConflictPolicy(FileConflictPolicy.rename);
     store.saveRecentDirectories(['/one', '/two']);
     expect(store.loadSettings().maxConcurrentDownloads, 5);
@@ -63,23 +65,35 @@ void main() {
     final exported = store.exportJson();
     file.deleteSync();
     expect(importSettings(store, exported), isTrue);
-    expect(SettingsJsonCodec.encode(store.loadSettings()), SettingsJsonCodec.encode(settings));
+    expect(
+      SettingsJsonCodec.encode(store.loadSettings()),
+      SettingsJsonCodec.encode(settings),
+    );
     expect(store.loadRecentDirectories(), ['/recent']);
     expect(importSettings(store, '[]'), isFalse);
-    expect(SettingsJsonCodec.encode(store.loadSettings()), SettingsJsonCodec.encode(settings));
+    expect(
+      SettingsJsonCodec.encode(store.loadSettings()),
+      SettingsJsonCodec.encode(settings),
+    );
   });
 
   test('invalid imported values are normalized without throwing', () {
-    expect(importSettings(store, jsonEncode({
-      'downloadDirectory': 'relative',
-      'maxConcurrentDownloads': 33,
-      'maxConnectionsPerDownload': 1.5,
-      'launchAtStartup': 'true',
-      'windowAction': 'unknown',
-      'startupState': 'unknown',
-      'deleteAction': 'unknown',
-      'recentSaveDirectories': ['/good', 7],
-    })), isTrue);
+    expect(
+      importSettings(
+        store,
+        jsonEncode({
+          'downloadDirectory': 'relative',
+          'maxConcurrentDownloads': 33,
+          'maxConnectionsPerDownload': 1.5,
+          'launchAtStartup': 'true',
+          'windowAction': 'unknown',
+          'startupState': 'unknown',
+          'deleteAction': 'unknown',
+          'recentSaveDirectories': ['/good', 7],
+        }),
+      ),
+      isTrue,
+    );
     expect(store.loadSettings().maxConcurrentDownloads, 3);
     expect(store.loadSettings().maxConnectionsPerDownload, 8);
     expect(store.loadSettings().downloadDirectory, isNull);
@@ -89,15 +103,27 @@ void main() {
   });
 
   test('system logging is opt-in and survives persistence and export', () {
-    expect(SettingsJsonCodec.encode(store.loadSettings())['systemLoggingEnabled'], isFalse);
+    expect(
+      SettingsJsonCodec.encode(store.loadSettings())['systemLoggingEnabled'],
+      isFalse,
+    );
     expect(importSettings(store, '{"systemLoggingEnabled":true}'), isTrue);
-    expect(SettingsJsonCodec.encode(store.loadSettings())['systemLoggingEnabled'], isTrue);
+    expect(
+      SettingsJsonCodec.encode(store.loadSettings())['systemLoggingEnabled'],
+      isTrue,
+    );
     final exported = store.exportJson();
     file.deleteSync();
     expect(importSettings(store, exported), isTrue);
-    expect(SettingsJsonCodec.encode(store.loadSettings())['systemLoggingEnabled'], isTrue);
+    expect(
+      SettingsJsonCodec.encode(store.loadSettings())['systemLoggingEnabled'],
+      isTrue,
+    );
     importSettings(store, '{"systemLoggingEnabled":"true"}');
-    expect(SettingsJsonCodec.encode(store.loadSettings())['systemLoggingEnabled'], isFalse);
+    expect(
+      SettingsJsonCodec.encode(store.loadSettings())['systemLoggingEnabled'],
+      isFalse,
+    );
   });
 
   test('invalid saves are rejected before modifying the file', () {

@@ -58,8 +58,7 @@ class Download extends Equatable {
   /// the details panel's GENERAL tab.
   final List<String> tags;
 
-  double get progress =>
-      totalBytes <= 0 ? 0 : downloadedBytes / totalBytes;
+  double get progress => totalBytes <= 0 ? 0 : downloadedBytes / totalBytes;
 
   Download copyWith({
     String? id,
@@ -86,8 +85,9 @@ class Download extends Equatable {
       bytesPerSecond: bytesPerSecond ?? this.bytesPerSecond,
       createdAt: createdAt ?? this.createdAt,
       filePath: filePath ?? this.filePath,
-      errorMessage:
-          clearErrorMessage ? null : errorMessage ?? this.errorMessage,
+      errorMessage: clearErrorMessage
+          ? null
+          : errorMessage ?? this.errorMessage,
       priority: priority ?? this.priority,
       tags: tags ?? this.tags,
     );

@@ -32,7 +32,10 @@ void main() {
 
   test('a missing runner handle reports startup failure instead of waiting forever', () async {
     previousResolver = debugSetCurrentWindowResolver(() => null);
-    await expectLater(initializeRunnerWindow(readHandle: () async => null), throwsStateError);
+    await expectLater(
+      initializeRunnerWindow(readHandle: () async => null),
+      throwsStateError,
+    );
   });
 
   test('runs the callback at once when the window is already known', () {

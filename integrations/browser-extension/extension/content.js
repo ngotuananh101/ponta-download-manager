@@ -58,9 +58,9 @@ function fileNameFromMediaUrl(url) {
 // returns deduped {url, fileName, type} items. Kept pure so node
 // tests can drive it with a fake DOM.
 function collectMedia(doc) {
-  const seen = new Set();
+  const seen = new Map();
   const items = [];
-  const add = (raw, type) => {
+  const add = (raw, type, dimensions = {}) => {
     if (!raw) {
       return;
     }
@@ -73,27 +73,43 @@ function collectMedia(doc) {
     if (!url.startsWith('http://') && !url.startsWith('https://')) {
       return;
     }
-    if (seen.has(url)) {
+    const previous = seen.get(url);
+    if (previous) {
+      if (dimensions.width || (!previous.height && dimensions.height)) {
+        Object.assign(previous, {type}, dimensions);
+      }
       return;
     }
     const resolvedType = type || mediaType(url);
     if (!resolvedType) {
       return;
     }
-    seen.add(url);
-    items.push({
+    const item = {
       url,
       fileName: fileNameFromMediaUrl(url),
       type: resolvedType,
       referrer: doc.baseURI,
-    });
+      ...dimensions,
+    };
+    seen.set(url, item);
+    items.push(item);
   };
   for (const media of doc.querySelectorAll('video, audio')) {
     const tagType =
       media.tagName.toLowerCase() === 'video' ? 'video' : 'audio';
     add(media.getAttribute('src'), tagType);
     for (const source of media.querySelectorAll('source')) {
-      add(source.getAttribute('src'), tagType);
+      const explicit = /^(\d{1,5})p$/i.exec(source.getAttribute('label')?.trim()) ||
+        /^(\d{1,5})$/.exec(source.getAttribute('size')?.trim());
+      const height = Number(explicit?.[1]);
+      add(source.getAttribute('src'), tagType,
+        tagType === 'video' && height > 0 && height <= 16384 ? {height} : {});
+    }
+    if (tagType === 'video') {
+      // currentSrc identifies the selected resource, not the layout box or a sibling.
+      const {videoWidth: width, videoHeight: height} = media;
+      const active = media.currentSrc || media.getAttribute('src');
+      add(active, tagType, width > 0 && height > 0 ? {width, height} : {});
     }
   }
   for (const link of doc.querySelectorAll('a[href]')) {
@@ -102,6 +118,7 @@ function collectMedia(doc) {
   return items;
 }
 
+let lastScan;
 function scanAndSend() {
   // After the extension is reloaded, the content script in an
   // already-open page is orphaned: chrome.runtime still exists but
@@ -113,10 +130,11 @@ function scanAndSend() {
     return;
   }
   try {
-    chrome.runtime.sendMessage({
-      type: 'media.found',
-      items: collectMedia(document),
-    });
+    const items = collectMedia(document);
+    const signature = JSON.stringify(items);
+    if (signature === lastScan) return;
+    chrome.runtime.sendMessage({type: 'media.found', items});
+    lastScan = signature;
   } catch {
     // Orphaned content script; nothing to report to.
   }
@@ -125,6 +143,13 @@ function scanAndSend() {
 // In the real extension, scan once at load and re-scan (debounced)
 // when the DOM changes, so dynamically added media is picked up.
 if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.id) {
+  chrome.runtime.onMessage?.addListener((message, sender) => {
+    if (sender.id !== chrome.runtime.id || message?.type !== 'media.rescan' ||
+        message.url !== document.location.href) return;
+    // The background cleared its list even if this document and its media stayed the same.
+    lastScan = undefined;
+    scanAndSend();
+  });
   scanAndSend();
   let scanTimer = null;
   const scheduleScan = () => {
@@ -136,10 +161,16 @@ if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.id) {
       scanAndSend();
     }, 500);
   };
+  for (const event of ['loadedmetadata', 'resize', 'emptied', 'loadstart']) {
+    document.addEventListener(event, ({target}) => {
+      if (target.tagName === 'VIDEO') scheduleScan();
+    }, true);
+  }
   if (typeof MutationObserver !== 'undefined' && document.body) {
     new MutationObserver(scheduleScan).observe(document.body, {
       childList: true,
       subtree: true,
+      attributeFilter: ['src', 'href', 'label', 'size'],
     });
   }
 }

@@ -13,17 +13,17 @@ import '../engine_ipc_host.dart';
 /// The default download directory. A separate provider so the screen can read
 /// it without opening the engine.
 final effectiveDownloadDirectoryProvider = Provider<String>(
-  (ref) => ref.watch(appSettingsProvider).downloadDirectory ??
+  (ref) =>
+      ref.watch(appSettingsProvider).downloadDirectory ??
       ref.watch(downloadDirectoryResolverProvider)(),
 );
 
 /// Injectable engine construction keeps integration tests on temporary DBs.
-final engineFactoryProvider = Provider<PdmEngine Function(EngineConfig)>(
-  (ref) {
-    final resolve = ref.watch(externalToolsResolverProvider);
-    return (config) => PdmEngine.open(config: config, resolveExternalTools: resolve);
-  },
-);
+final engineFactoryProvider = Provider<PdmEngine Function(EngineConfig)>((ref) {
+  final resolve = ref.watch(externalToolsResolverProvider);
+  return (config) =>
+      PdmEngine.open(config: config, resolveExternalTools: resolve);
+});
 
 /// Listeners update defaults without disposing a live engine or IPC host.
 final downloadDatasourceProvider = Provider<EngineDownloadDatasource>((ref) {
@@ -35,6 +35,7 @@ final downloadDatasourceProvider = Provider<EngineDownloadDatasource>((ref) {
       maxConnectionsPerDownload: settings.maxConnectionsPerDownload,
     );
   }
+
   final initial = config();
   final datasource = EngineDownloadDatasource(
     engine: ref.read(engineFactoryProvider)(initial),
@@ -51,8 +52,16 @@ final engineIpcHostProvider = FutureProvider<EngineIpcHost>((ref) async {
   final host = EngineIpcHost.start(
     engine: ref.watch(downloadDatasourceProvider).engine,
     socketPath: ref.watch(engineIpcSocketPathProvider),
+    syncExclusions: ref.read(appSettingsProvider.notifier).syncExclusions,
   );
-  ref.onDispose(() => unawaited(host.then<void>((value) => value.close(), onError: (Object _, StackTrace _) {})));
+  ref.onDispose(
+    () => unawaited(
+      host.then<void>(
+        (value) => value.close(),
+        onError: (Object _, StackTrace _) {},
+      ),
+    ),
+  );
   return host;
 });
 
@@ -75,5 +84,6 @@ final stopEngineRuntimeProvider = Provider<Future<void> Function()>((ref) {
       log.warning('Failed to close the IPC host on quit: $error');
     }
   }
+
   return () => pending ??= stop();
 });

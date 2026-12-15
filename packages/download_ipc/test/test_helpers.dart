@@ -145,6 +145,7 @@ class FakeEngine implements DownloadEngine {
   @override
   Future<ProbeResult> probeUrl(String url) async =>
       ProbeResult(url: url, fileName: 'f.bin', totalBytes: 1000);
+
   /// The probe result returned by [probeYtDlp], or null to build a
   /// default supported result.
   YtDlpProbeResult? probeResult;

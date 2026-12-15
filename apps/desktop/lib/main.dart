@@ -44,8 +44,12 @@ Future<void> _startApp(List<String> args, ProviderContainer container) async {
   // Optional browser setup cannot prevent the engine/UI from starting.
   try {
     final paths = await BrowserIntegrationService.prepareBundlePaths();
-    await BrowserIntegrationService.ensureNativeHosts(hostBinaryPath: paths.hostPath);
-    await BrowserExtensionInstaller.install(extensionDirectory: paths.extensionPath);
+    await BrowserIntegrationService.ensureNativeHosts(
+      hostBinaryPath: paths.hostPath,
+    );
+    await BrowserExtensionInstaller.install(
+      extensionDirectory: paths.extensionPath,
+    );
   } catch (error) {
     // The integration dialog retries and reports the concrete failure.
     Logger('BrowserIntegration').warning('Browser setup failed: $error');
@@ -68,7 +72,8 @@ Future<void> _startApp(List<String> args, ProviderContainer container) async {
   // The Dart side must also honour --minimized: the runner alone
   // cannot stop this show() from presenting the window on auto-start.
   final isMinimized = shouldStartHidden(
-    container.read(appSettingsProvider), args,
+    container.read(appSettingsProvider),
+    args,
     container.read(windowServiceProvider.notifier).trayAvailable,
   );
   whenCurrentWindow((window) {
@@ -81,8 +86,12 @@ Future<void> _startApp(List<String> args, ProviderContainer container) async {
     window.minimumSize = const Size(950, 650).toNative();
     window.backgroundColor = Colors.transparent.toNative();
     window.center();
-    applyStartupVisibility(hidden: isMinimized,
-      hide: window.hide, show: window.show, focus: window.focus);
+    applyStartupVisibility(
+      hidden: isMinimized,
+      hide: window.hide,
+      show: window.show,
+      focus: window.focus,
+    );
   });
 
   runApp(

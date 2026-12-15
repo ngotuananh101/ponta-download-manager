@@ -86,8 +86,7 @@ void main() {
     expect(tools.available, isFalse);
   });
 
-  test('returns null when neither bundled nor PATH has the tool',
-      () async {
+  test('returns null when neither bundled nor PATH has the tool', () async {
     final tools = await ExternalTools.resolve(
       executableDir: tmp.path,
       pathLookup: (_) async => null,
@@ -98,8 +97,7 @@ void main() {
     expect(tools.available, isFalse);
   });
 
-  test('falls back to PATH when the bundled binary fails --version',
-      () async {
+  test('falls back to PATH when the bundled binary fails --version', () async {
     await makeBundled('ffmpeg');
     final tools = await ExternalTools.resolve(
       executableDir: tmp.path,
@@ -118,8 +116,7 @@ void main() {
     expect(tools.ffmpegPath, isNull);
   });
 
-  test('the default check accepts ffmpeg with its -version flag',
-      () async {
+  test('the default check accepts ffmpeg with its -version flag', () async {
     // Real ffmpeg exits 8 for --version and 0 for -version. The
     // default check must use -version or the bundled ffmpeg never
     // resolves. No versionCheck injection here: this exercises the
@@ -184,8 +181,7 @@ void main() {
   test('qjs falls back to PATH like the other tools', () async {
     final tools = await ExternalTools.resolve(
       executableDir: tmp.path,
-      pathLookup: (name) async =>
-          name == 'qjs' ? '/usr/local/bin/qjs' : null,
+      pathLookup: (name) async => name == 'qjs' ? '/usr/local/bin/qjs' : null,
       versionCheck: (_) async => true,
     );
     expect(tools.qjsPath, '/usr/local/bin/qjs');
@@ -211,44 +207,43 @@ void main() {
     expect(tools.qjsPath, file.path);
   });
 
-  test('yt-dlp runtimes prefer the bundled quickjs and enable node and bun',
-      () async {
-    await makeBundled('ffmpeg');
-    await makeBundled('yt-dlp');
-    final qjs = await makeBundled('qjs');
-    final tools = await ExternalTools.resolve(
-      executableDir: tmp.path,
-      pathLookup: (_) async => null,
-      versionCheck: (_) async => true,
-    );
-    expect(
-      tools.ytDlpJsRuntimeArgs,
-      ['quickjs:$qjs', 'node', 'bun'],
-    );
-  });
+  test(
+    'yt-dlp runtimes prefer the bundled quickjs and enable node and bun',
+    () async {
+      await makeBundled('ffmpeg');
+      await makeBundled('yt-dlp');
+      final qjs = await makeBundled('qjs');
+      final tools = await ExternalTools.resolve(
+        executableDir: tmp.path,
+        pathLookup: (_) async => null,
+        versionCheck: (_) async => true,
+      );
+      expect(tools.ytDlpJsRuntimeArgs, ['quickjs:$qjs', 'node', 'bun']);
+    },
+  );
 
-  test('yt-dlp runtimes enable node and bun even without a bundled qjs',
-      () async {
-    // A dev checkout without the bundled runtime still benefits from
-    // a node or bun the user already has installed.
-    final tools = await ExternalTools.resolve(
-      executableDir: tmp.path,
-      pathLookup: (_) async => null,
-      versionCheck: (_) async => true,
-    );
-    expect(tools.ytDlpJsRuntimeArgs, ['node', 'bun']);
-  });
+  test(
+    'yt-dlp runtimes enable node and bun even without a bundled qjs',
+    () async {
+      // A dev checkout without the bundled runtime still benefits from
+      // a node or bun the user already has installed.
+      final tools = await ExternalTools.resolve(
+        executableDir: tmp.path,
+        pathLookup: (_) async => null,
+        versionCheck: (_) async => true,
+      );
+      expect(tools.ytDlpJsRuntimeArgs, ['node', 'bun']);
+    },
+  );
 
-  test('yt-dlp runtimes are skipped when yt-dlp predates the option',
-      () async {
+  test('yt-dlp runtimes are skipped when yt-dlp predates the option', () async {
     // yt-dlp exits 2 on an unknown option, which would break every
     // probe and download. An older system yt-dlp therefore gets no
     // --js-runtimes at all.
     await makeBundled('qjs');
     final tools = await ExternalTools.resolve(
       executableDir: tmp.path,
-      pathLookup: (name) async =>
-          name == 'yt-dlp' ? '/usr/bin/yt-dlp' : null,
+      pathLookup: (name) async => name == 'yt-dlp' ? '/usr/bin/yt-dlp' : null,
       versionCheck: (_) async => true,
       jsRuntimeSupportCheck: (_) async => false,
     );

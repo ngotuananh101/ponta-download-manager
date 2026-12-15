@@ -83,10 +83,12 @@ class _PdmAppState extends State<PdmApp> {
             : BorderRadius.circular(10),
         child: child,
       ),
-      home: Consumer(builder: (context, ref, _) {
-        ref.watch(externalToolsStartupCheckProvider);
-        return const DownloadsScreen();
-      }),
+      home: Consumer(
+        builder: (context, ref, _) {
+          ref.watch(externalToolsStartupCheckProvider);
+          return const DownloadsScreen();
+        },
+      ),
     );
   }
 }

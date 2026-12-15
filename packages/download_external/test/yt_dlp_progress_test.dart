@@ -13,10 +13,7 @@ void main() {
       expect(p!.percent, 45.2);
       expect(p.totalBytes, (123.45 * 1024 * 1024).round());
       expect(p.bytesPerSecond, (1.23 * 1024 * 1024).round());
-      expect(
-        p.downloadedBytes,
-        (123.45 * 1024 * 1024 * 45.2 / 100).round(),
-      );
+      expect(p.downloadedBytes, (123.45 * 1024 * 1024 * 45.2 / 100).round());
     });
 
     test('parses KiB and GiB units', () {
@@ -95,8 +92,7 @@ void main() {
       expect(u.bytesPerSecond, 0);
     });
 
-    test('falls back to the estimated total when the exact one is unknown',
-        () {
+    test('falls back to the estimated total when the exact one is unknown', () {
       final u = parseYtDlpStreamProgress(
         'PDMPROGRESS|downloading|0|1024|NA|1084384.0|0',
       );
@@ -138,16 +134,18 @@ void main() {
     });
 
     test('ignores lines without the prefix', () {
-      expect(parseYtDlpStreamPlan('PDMPROGRESS|downloading|137|1|2|NA|0'),
-          isNull);
+      expect(
+        parseYtDlpStreamPlan('PDMPROGRESS|downloading|137|1|2|NA|0'),
+        isNull,
+      );
       expect(parseYtDlpStreamPlan('garbage'), isNull);
     });
   });
 
   group('YtDlpProgressTracker', () {
     YtDlpStreamPlan twoStreams() => parseYtDlpStreamPlan(
-          'PDMPLAN|["137", "140"]|[5000000, 1000000]|[]|137+140|NA|6000000',
-        )!;
+      'PDMPLAN|["137", "140"]|[5000000, 1000000]|[]|137+140|NA|6000000',
+    )!;
 
     YtDlpStreamUpdate update(
       String id, {
@@ -155,21 +153,25 @@ void main() {
       required int total,
       bool finished = false,
       int speed = 0,
-    }) =>
-        YtDlpStreamUpdate(
-          formatId: id,
-          finished: finished,
-          downloadedBytes: downloaded,
-          totalBytes: total,
-          bytesPerSecond: speed,
-        );
+    }) => YtDlpStreamUpdate(
+      formatId: id,
+      finished: finished,
+      downloadedBytes: downloaded,
+      totalBytes: total,
+      bytesPerSecond: speed,
+    );
 
     test('aggregates two streams into one monotonic run', () {
       final tracker = YtDlpProgressTracker(plan: twoStreams());
-      final first = tracker.update(update('137', downloaded: 2500000, total: 5000000));
-      final videoDone =
-          tracker.update(update('137', downloaded: 5000000, total: 5000000, finished: true));
-      final audioStart = tracker.update(update('140', downloaded: 100000, total: 1000000));
+      final first = tracker.update(
+        update('137', downloaded: 2500000, total: 5000000),
+      );
+      final videoDone = tracker.update(
+        update('137', downloaded: 5000000, total: 5000000, finished: true),
+      );
+      final audioStart = tracker.update(
+        update('140', downloaded: 100000, total: 1000000),
+      );
 
       expect(first.percent, closeTo(41.7, 0.1));
       expect(videoDone.percent, closeTo(83.3, 0.1));
@@ -179,17 +181,23 @@ void main() {
 
     test('never reaches 100% before the run completes', () {
       final tracker = YtDlpProgressTracker(plan: twoStreams());
-      tracker.update(update('137', downloaded: 5000000, total: 5000000, finished: true));
-      final last =
-          tracker.update(update('140', downloaded: 1000000, total: 1000000, finished: true));
+      tracker.update(
+        update('137', downloaded: 5000000, total: 5000000, finished: true),
+      );
+      final last = tracker.update(
+        update('140', downloaded: 1000000, total: 1000000, finished: true),
+      );
       expect(last.percent, 99);
     });
 
     test('without a plan, a finished stream is held below 100%', () {
       final tracker = YtDlpProgressTracker();
-      final running = tracker.update(update('137', downloaded: 2500000, total: 5000000));
-      final finished =
-          tracker.update(update('137', downloaded: 5000000, total: 5000000, finished: true));
+      final running = tracker.update(
+        update('137', downloaded: 2500000, total: 5000000),
+      );
+      final finished = tracker.update(
+        update('137', downloaded: 5000000, total: 5000000, finished: true),
+      );
       expect(running.percent, closeTo(50, 0.1));
       expect(finished.percent, 99);
     });
@@ -197,8 +205,12 @@ void main() {
     test('without a plan, a second stream turns the run total unknown', () {
       final tracker = YtDlpProgressTracker();
       tracker.update(update('137', downloaded: 2500000, total: 5000000));
-      tracker.update(update('137', downloaded: 5000000, total: 5000000, finished: true));
-      final second = tracker.update(update('140', downloaded: 500000, total: 1000000));
+      tracker.update(
+        update('137', downloaded: 5000000, total: 5000000, finished: true),
+      );
+      final second = tracker.update(
+        update('140', downloaded: 500000, total: 1000000),
+      );
       // Keeping the first stream's bytes would need a total that
       // keeps growing: the reported percent would fall back instead.
       expect(second.percent, 0);
@@ -210,7 +222,9 @@ void main() {
       final tracker = YtDlpProgressTracker(
         plan: parseYtDlpStreamPlan('PDMPLAN|[]|[]|[]|137|5000000|NA'),
       );
-      final p = tracker.update(update('137', downloaded: 2500000, total: 5000000));
+      final p = tracker.update(
+        update('137', downloaded: 2500000, total: 5000000),
+      );
       expect(p.percent, closeTo(50, 0.1));
       expect(p.totalBytes, 5000000);
     });
@@ -223,7 +237,9 @@ void main() {
       // keep counting and the percent must follow the stream instead
       // of resting at 0 for the whole download.
       final tracker = YtDlpProgressTracker(plan: twoStreams());
-      final p = tracker.update(update('136', downloaded: 2500000, total: 5000000));
+      final p = tracker.update(
+        update('136', downloaded: 2500000, total: 5000000),
+      );
       expect(p.totalBytes, 5000000);
       expect(p.downloadedBytes, 2500000);
       expect(p.percent, closeTo(50, 0.1));
@@ -231,9 +247,12 @@ void main() {
 
     test('an out-of-plan stream does not count a skipped plan entry', () {
       final tracker = YtDlpProgressTracker(plan: twoStreams());
-      tracker.update(update('137', downloaded: 5000000, total: 5000000, finished: true));
-      final fallback =
-          tracker.update(update('136', downloaded: 2500000, total: 5000000));
+      tracker.update(
+        update('137', downloaded: 5000000, total: 5000000, finished: true),
+      );
+      final fallback = tracker.update(
+        update('136', downloaded: 2500000, total: 5000000),
+      );
       // The plan cannot size a stream it did not name, so the run total
       // turns unknown (same convention as a run that never got a plan).
       // What must not happen is counting the plan's estimate for the
@@ -244,8 +263,12 @@ void main() {
 
     test('keeps counting a fallback stream when a planned stream follows', () {
       final tracker = YtDlpProgressTracker(plan: twoStreams());
-      tracker.update(update('136', downloaded: 4500000, total: 4500000, finished: true));
-      final audio = tracker.update(update('140', downloaded: 500000, total: 1000000));
+      tracker.update(
+        update('136', downloaded: 4500000, total: 4500000, finished: true),
+      );
+      final audio = tracker.update(
+        update('140', downloaded: 500000, total: 1000000),
+      );
       expect(audio.downloadedBytes, 5000000);
       expect(audio.totalBytes, -1);
     });
@@ -262,7 +285,9 @@ void main() {
       final tracker = YtDlpProgressTracker();
       tracker.update(update('137', downloaded: 1000000, total: 5000000));
       tracker.applyPlan(twoStreams());
-      final p = tracker.update(update('137', downloaded: 2500000, total: 5000000));
+      final p = tracker.update(
+        update('137', downloaded: 2500000, total: 5000000),
+      );
       expect(p.totalBytes, 6000000);
       expect(p.percent, closeTo(41.7, 0.1));
     });
@@ -291,8 +316,9 @@ void main() {
       // stream prints its own 0→100%; replaying the lines must yield a
       // run that only climbs (no restart when the second stream begins)
       // and ends at the bytes really transferred.
-      final lines =
-          File('test/fixtures/yt_dlp_two_stream.txt').readAsLinesSync();
+      final lines = File(
+        'test/fixtures/yt_dlp_two_stream.txt',
+      ).readAsLinesSync();
       final tracker = YtDlpProgressTracker();
       final run = <YtDlpRunProgress>[];
       for (final line in lines) {
@@ -315,9 +341,7 @@ void main() {
       }
       // The video stream finishing is not the run finishing: the audio
       // stream is still ahead, and it is sized from the plan.
-      final videoDone = run.firstWhere(
-        (p) => p.downloadedBytes == 2701791,
-      );
+      final videoDone = run.firstWhere((p) => p.downloadedBytes == 2701791);
       expect(videoDone.totalBytes, 2701791 + 1000000);
       expect(videoDone.percent, lessThan(80));
       final last = run.last;

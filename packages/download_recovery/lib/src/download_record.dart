@@ -25,11 +25,12 @@ class DownloadRecord {
     this.overwrite = false,
     this.renameDestination = false,
     this.streamKind,
+    this.streamHeight,
     DateTime? createdAt,
     DateTime? updatedAt,
-  })  : _ownedPartialPath = partialPath,
-        createdAt = createdAt ?? DateTime.now(),
-        updatedAt = updatedAt ?? DateTime.now();
+  }) : _ownedPartialPath = partialPath,
+       createdAt = createdAt ?? DateTime.now(),
+       updatedAt = updatedAt ?? DateTime.now();
 
   final String id;
   final String url;
@@ -65,6 +66,7 @@ class DownloadRecord {
   final bool overwrite;
   final bool renameDestination;
   final StreamKind? streamKind;
+  final int? streamHeight;
 
   DownloadRecord copyWith({
     String? id,
@@ -89,6 +91,7 @@ class DownloadRecord {
     bool? overwrite,
     bool? renameDestination,
     StreamKind? streamKind,
+    int? streamHeight,
     DateTime? createdAt,
     DateTime? updatedAt,
   }) {
@@ -114,6 +117,7 @@ class DownloadRecord {
       overwrite: overwrite ?? this.overwrite,
       renameDestination: renameDestination ?? this.renameDestination,
       streamKind: streamKind ?? this.streamKind,
+      streamHeight: streamHeight ?? this.streamHeight,
       createdAt: createdAt ?? this.createdAt,
       updatedAt: updatedAt ?? this.updatedAt,
     );
@@ -141,6 +145,7 @@ class DownloadRecord {
         other.overwrite == overwrite &&
         other.renameDestination == renameDestination &&
         other.streamKind == streamKind &&
+        other.streamHeight == streamHeight &&
         _sameList(other.mirrors, mirrors) &&
         _sameList(other.tags, tags);
   }
@@ -155,27 +160,27 @@ class DownloadRecord {
 
   @override
   int get hashCode => Object.hash(
-        id,
-        url,
-        fileName,
-        directory,
-        status,
-        downloadedBytes,
-        totalBytes,
-        eTag,
-        lastModified,
-        finalUrl,
-        supportsRange,
-        priority,
-        maxConnections,
-        errorCode,
-        errorMessage,
-        _ownedPartialPath,
-        overwrite,
-        renameDestination,
-        Object.hash(streamKind, Object.hashAll(mirrors)),
-        Object.hashAll(tags),
-      );
+    id,
+    url,
+    fileName,
+    directory,
+    status,
+    downloadedBytes,
+    totalBytes,
+    eTag,
+    lastModified,
+    finalUrl,
+    supportsRange,
+    priority,
+    maxConnections,
+    errorCode,
+    errorMessage,
+    _ownedPartialPath,
+    overwrite,
+    renameDestination,
+    Object.hash(streamKind, streamHeight, Object.hashAll(mirrors)),
+    Object.hashAll(tags),
+  );
 }
 
 /// Checkpointed progress of one segment.

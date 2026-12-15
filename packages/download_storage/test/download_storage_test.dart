@@ -68,20 +68,22 @@ void main() {
       );
     });
 
-    test('create with overwrite proceeds when the destination exists',
-        () async {
-      final existing = File(p.join(tempDir.path, 'taken.bin'));
-      await existing.writeAsBytes(bytesOf(10));
-      final sink = await FileChunkSink.create(
-        directory: tempDir.path,
-        fileName: 'taken.bin',
-        overwrite: true,
-      );
-      final data = bytesOf(100);
-      await sink.write(0, data);
-      final finalFile = await sink.finish();
-      expect(await finalFile.readAsBytes(), data);
-    });
+    test(
+      'create with overwrite proceeds when the destination exists',
+      () async {
+        final existing = File(p.join(tempDir.path, 'taken.bin'));
+        await existing.writeAsBytes(bytesOf(10));
+        final sink = await FileChunkSink.create(
+          directory: tempDir.path,
+          fileName: 'taken.bin',
+          overwrite: true,
+        );
+        final data = bytesOf(100);
+        await sink.write(0, data);
+        final finalFile = await sink.finish();
+        expect(await finalFile.readAsBytes(), data);
+      },
+    );
 
     test('create fails when a partial file already exists', () async {
       final first = await FileChunkSink.create(
@@ -115,36 +117,47 @@ void main() {
       expect(await File(first.partialPath).readAsBytes(), data);
     });
 
-    test('openExisting refuses an occupied destination without overwrite',
-        () async {
-      final finalFile = await File(p.join(tempDir.path, 'taken.bin'))
-          .writeAsBytes([1]);
-      final partial = await File(p.join(tempDir.path, 'work.partial'))
-          .writeAsBytes([2]);
-      await expectLater(
-        FileChunkSink.openExisting(
-          partialPath: partial.path,
-          filePath: finalFile.path,
-        ),
-        throwsA(isA<DownloadError>().having((e) => e.code, 'code', 'file-exists')),
-      );
-      expect(await finalFile.readAsBytes(), [1]);
-      expect(await partial.readAsBytes(), [2]);
-    });
+    test(
+      'openExisting refuses an occupied destination without overwrite',
+      () async {
+        final finalFile = await File(
+          p.join(tempDir.path, 'taken.bin'),
+        ).writeAsBytes([1]);
+        final partial = await File(
+          p.join(tempDir.path, 'work.partial'),
+        ).writeAsBytes([2]);
+        await expectLater(
+          FileChunkSink.openExisting(
+            partialPath: partial.path,
+            filePath: finalFile.path,
+          ),
+          throwsA(
+            isA<DownloadError>().having((e) => e.code, 'code', 'file-exists'),
+          ),
+        );
+        expect(await finalFile.readAsBytes(), [1]);
+        expect(await partial.readAsBytes(), [2]);
+      },
+    );
 
-    test('openExisting throws partial-missing when the partial file is gone',
-        () async {
-      await expectLater(
-        FileChunkSink.openExisting(
-          partialPath: p.join(tempDir.path, 'missing.bin.partial'),
-          filePath: p.join(tempDir.path, 'missing.bin'),
-        ),
-        throwsA(
-          isA<DownloadError>()
-              .having((e) => e.code, 'code', 'partial-missing'),
-        ),
-      );
-    });
+    test(
+      'openExisting throws partial-missing when the partial file is gone',
+      () async {
+        await expectLater(
+          FileChunkSink.openExisting(
+            partialPath: p.join(tempDir.path, 'missing.bin.partial'),
+            filePath: p.join(tempDir.path, 'missing.bin'),
+          ),
+          throwsA(
+            isA<DownloadError>().having(
+              (e) => e.code,
+              'code',
+              'partial-missing',
+            ),
+          ),
+        );
+      },
+    );
 
     test('finish renames the partial file to the final path', () async {
       final sink = await FileChunkSink.create(
@@ -175,46 +188,53 @@ void main() {
       expect(await finalFile.readAsBytes(), [5, 6]);
     });
 
-    test('finish preserves a destination created after opening the sink', () async {
-      final sink = await FileChunkSink.create(
-        directory: tempDir.path,
-        fileName: 'late.bin',
-      );
-      await sink.write(0, [1]);
-      final destination = await File(sink.filePath).writeAsBytes([2]);
-      await expectLater(
-        sink.finish(),
-        throwsA(isA<DownloadError>().having((e) => e.code, 'code', 'file-exists')),
-      );
-      expect(await destination.readAsBytes(), [2]);
-      expect(await File(sink.partialPath).readAsBytes(), [1]);
-    });
+    test(
+      'finish preserves a destination created after opening the sink',
+      () async {
+        final sink = await FileChunkSink.create(
+          directory: tempDir.path,
+          fileName: 'late.bin',
+        );
+        await sink.write(0, [1]);
+        final destination = await File(sink.filePath).writeAsBytes([2]);
+        await expectLater(
+          sink.finish(),
+          throwsA(
+            isA<DownloadError>().having((e) => e.code, 'code', 'file-exists'),
+          ),
+        );
+        expect(await destination.readAsBytes(), [2]);
+        expect(await File(sink.partialPath).readAsBytes(), [1]);
+      },
+    );
 
-    test('finish logs a warning when it overwrites an existing destination',
-        () async {
-      final records = <LogRecord>[];
-      final sub = Logger.root.onRecord.listen(records.add);
-      addTearDown(sub.cancel);
-      final existing = File(p.join(tempDir.path, 'taken.bin'));
-      await existing.writeAsBytes(bytesOf(10));
-      final sink = await FileChunkSink.create(
-        directory: tempDir.path,
-        fileName: 'taken.bin',
-        overwrite: true,
-      );
-      final data = bytesOf(100);
-      await sink.write(0, data);
-      final finalFile = await sink.finish();
-      expect(await finalFile.readAsBytes(), data);
-      expect(
-        records.any(
-          (r) =>
-              r.level == Level.WARNING &&
-              r.message.contains('Overwriting existing destination'),
-        ),
-        isTrue,
-      );
-    });
+    test(
+      'finish logs a warning when it overwrites an existing destination',
+      () async {
+        final records = <LogRecord>[];
+        final sub = Logger.root.onRecord.listen(records.add);
+        addTearDown(sub.cancel);
+        final existing = File(p.join(tempDir.path, 'taken.bin'));
+        await existing.writeAsBytes(bytesOf(10));
+        final sink = await FileChunkSink.create(
+          directory: tempDir.path,
+          fileName: 'taken.bin',
+          overwrite: true,
+        );
+        final data = bytesOf(100);
+        await sink.write(0, data);
+        final finalFile = await sink.finish();
+        expect(await finalFile.readAsBytes(), data);
+        expect(
+          records.any(
+            (r) =>
+                r.level == Level.WARNING &&
+                r.message.contains('Overwriting existing destination'),
+          ),
+          isTrue,
+        );
+      },
+    );
 
     test('discard deletes the partial file', () async {
       final sink = await FileChunkSink.create(

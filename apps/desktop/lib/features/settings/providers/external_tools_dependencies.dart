@@ -3,8 +3,11 @@ import 'package:pdm/core/services/external_tools_service.dart';
 
 import '../domain/external_tools_maintenance.dart';
 
-final externalToolsMaintenanceProvider = Provider<ExternalToolsMaintenance>((ref) =>
-    throw StateError('External tools maintenance must be bound at the app root'));
+final externalToolsMaintenanceProvider = Provider<ExternalToolsMaintenance>(
+  (ref) => throw StateError(
+    'External tools maintenance must be bound at the app root',
+  ),
+);
 
 final externalToolsOperationsProvider = Provider((ref) {
   final service = ref.watch(externalToolsUpdateServiceProvider);

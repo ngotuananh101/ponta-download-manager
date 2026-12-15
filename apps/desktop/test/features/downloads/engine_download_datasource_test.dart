@@ -49,9 +49,8 @@ void main() {
       engine = MockPdmEngine();
       events = StreamController<DownloadEvent>();
       when(() => engine.events).thenAnswer((_) => events.stream);
-      when(
-        () => engine.listDownloads(),
-      ).thenAnswer((_) async => const <DownloadInfo>[]);
+      when(() => engine.listDownloads())
+          .thenAnswer((_) async => const <DownloadInfo>[]);
       when(() => engine.dispose()).thenAnswer((_) async {});
     });
 
@@ -70,9 +69,7 @@ void main() {
     }
 
     test('the initial list comes from listDownloads', () async {
-      when(
-        () => engine.listDownloads(),
-      ).thenAnswer((_) async => [info()]);
+      when(() => engine.listDownloads()).thenAnswer((_) async => [info()]);
       final source = datasource();
       addTearDown(source.dispose);
       final emitted = <List<Download>>[];
@@ -86,9 +83,7 @@ void main() {
 
     test('progress events are throttled, state events emit at once', () {
       fakeAsync((async) {
-        when(
-          () => engine.listDownloads(),
-        ).thenAnswer((_) async => [info()]);
+        when(() => engine.listDownloads()).thenAnswer((_) async => [info()]);
         final source = datasource();
         final emitted = <List<Download>>[];
         final sub = source.watchDownloads().listen(emitted.add);
@@ -131,9 +126,7 @@ void main() {
       fakeAsync((async) {
         when(
           () => engine.listDownloads(),
-        ).thenAnswer(
-          (_) async => [info(status: DownloadStatus.downloading)],
-        );
+        ).thenAnswer((_) async => [info(status: DownloadStatus.downloading)]);
         final source = datasource();
         final emitted = <List<Download>>[];
         final sub = source.watchDownloads().listen(emitted.add);
@@ -174,9 +167,7 @@ void main() {
         addTearDown(() => dir.deleteSync(recursive: true));
         final gone = '${dir.path}/gone.bin';
         when(() => engine.listDownloads()).thenAnswer(
-          (_) async => [
-            info(status: DownloadStatus.completed, filePath: gone),
-          ],
+          (_) async => [info(status: DownloadStatus.completed, filePath: gone)],
         );
         final source = datasource();
         final emitted = <List<Download>>[];
@@ -200,14 +191,11 @@ void main() {
       });
     });
 
-    test('a failed event stores the error message, a retry clears it',
-        () {
+    test('a failed event stores the error message, a retry clears it', () {
       fakeAsync((async) {
         when(
           () => engine.listDownloads(),
-        ).thenAnswer(
-          (_) async => [info(status: DownloadStatus.downloading)],
-        );
+        ).thenAnswer((_) async => [info(status: DownloadStatus.downloading)]);
         final source = datasource();
         final emitted = <List<Download>>[];
         final sub = source.watchDownloads().listen(emitted.add);
@@ -217,8 +205,7 @@ void main() {
           DownloadEvent.failed(
             downloadId: 'dl-1',
             code: 'external-tools-missing',
-            message:
-                'ffmpeg and yt-dlp are required to download streams.',
+            message: 'ffmpeg and yt-dlp are required to download streams.',
           ),
         );
         async.flushMicrotasks();
@@ -284,7 +271,9 @@ void main() {
     test('a completed event with no file path keeps the known metadata', () {
       fakeAsync((async) {
         when(() => engine.listDownloads()).thenAnswer(
-          (_) async => [info(status: DownloadStatus.downloading, filePath: '/tmp/f.bin')],
+          (_) async => [
+            info(status: DownloadStatus.downloading, filePath: '/tmp/f.bin'),
+          ],
         );
         final source = datasource();
         final emitted = <List<Download>>[];
@@ -294,9 +283,7 @@ void main() {
         // The scheduler emits its sink path, but a sink-less task can
         // report an empty path. An empty path must not blank the row's
         // name or destination.
-        events.add(
-          DownloadEvent.completed(downloadId: 'dl-1', filePath: ''),
-        );
+        events.add(DownloadEvent.completed(downloadId: 'dl-1', filePath: ''));
         async.flushMicrotasks();
         expect(emitted.last.single.state, DownloadState.completed);
         expect(emitted.last.single.fileName, 'f.bin');
@@ -307,12 +294,10 @@ void main() {
     });
 
     test('addDownload joins the list from the create response', () async {
-      when(
-        () => engine.listDownloads(),
-      ).thenAnswer((_) async => const <DownloadInfo>[]);
-      when(
-        () => engine.createDownload(any()),
-      ).thenAnswer((_) async => info(status: DownloadStatus.downloading));
+      when(() => engine.listDownloads())
+          .thenAnswer((_) async => const <DownloadInfo>[]);
+      when(() => engine.createDownload(any()))
+          .thenAnswer((_) async => info(status: DownloadStatus.downloading));
       final source = datasource();
       addTearDown(source.dispose);
       final emitted = <List<Download>>[];
@@ -332,25 +317,26 @@ void main() {
       expect(request.destination, '/tmp/downloads/f.bin');
     });
 
-    test('addDownload passes directory, file name and paused through',
-        () async {
-      when(
-        () => engine.createDownload(any()),
-      ).thenAnswer((_) async => info());
-      final source = datasource();
-      addTearDown(source.dispose);
-      await source.addDownload(
-        'http://127.0.0.1:9/f.bin',
-        directory: '/tmp/other',
-        fileName: 'g.bin',
-        paused: true,
-      );
-      final request =
-          verify(() => engine.createDownload(captureAny())).captured.single
-              as CreateDownloadRequest;
-      expect(request.destination, '/tmp/other/g.bin');
-      expect(request.paused, isTrue);
-    });
+    test(
+      'addDownload passes directory, file name and paused through',
+      () async {
+        when(() => engine.createDownload(any()))
+            .thenAnswer((_) async => info());
+        final source = datasource();
+        addTearDown(source.dispose);
+        await source.addDownload(
+          'http://127.0.0.1:9/f.bin',
+          directory: '/tmp/other',
+          fileName: 'g.bin',
+          paused: true,
+        );
+        final request =
+            verify(() => engine.createDownload(captureAny())).captured.single
+                as CreateDownloadRequest;
+        expect(request.destination, '/tmp/other/g.bin');
+        expect(request.paused, isTrue);
+      },
+    );
 
     test('probeUrl delegates to the engine', () async {
       const probe = ProbeResult(
@@ -384,36 +370,24 @@ void main() {
       verify(() => engine.retryDownload('dl-1')).called(1);
     });
 
-    test('deleteDownload forwards the deleteFile flag to the engine',
-        () async {
+    test('deleteDownload forwards the deleteFile flag to the engine', () async {
       final source = datasource();
       addTearDown(source.dispose);
       when(
-        () => engine.deleteDownload(
-          any(),
-          deleteFile: any(named: 'deleteFile'),
-        ),
+        () =>
+            engine.deleteDownload(any(), deleteFile: any(named: 'deleteFile')),
       ).thenAnswer((_) async {});
       await source.deleteDownload('dl-1', deleteFile: true);
       await source.deleteDownload('dl-1');
-      verify(
-        () => engine.deleteDownload('dl-1', deleteFile: true),
-      ).called(1);
-      verify(
-        () => engine.deleteDownload('dl-1', deleteFile: false),
-      ).called(1);
+      verify(() => engine.deleteDownload('dl-1', deleteFile: true)).called(1);
+      verify(() => engine.deleteDownload('dl-1', deleteFile: false)).called(1);
     });
 
-    test('setPriority calls the engine and updates the local row',
-        () async {
-      when(
-        () => engine.listDownloads(),
-      ).thenAnswer((_) async => [info()]);
+    test('setPriority calls the engine and updates the local row', () async {
+      when(() => engine.listDownloads()).thenAnswer((_) async => [info()]);
       final source = datasource();
       addTearDown(source.dispose);
-      when(
-        () => engine.setPriority(any(), any()),
-      ).thenAnswer((_) async {});
+      when(() => engine.setPriority(any(), any())).thenAnswer((_) async {});
       final emitted = <List<Download>>[];
       final sub = source.watchDownloads().listen(emitted.add);
       addTearDown(sub.cancel);
@@ -426,24 +400,19 @@ void main() {
       expect(emitted.last.single.priority, 1);
     });
 
-    test('deleteFile calls the engine and the row becomes Missing',
-        () async {
+    test('deleteFile calls the engine and the row becomes Missing', () async {
       final dir = Directory.systemTemp.createTempSync('pdm-delete-file-');
       addTearDown(() => dir.deleteSync(recursive: true));
       final filePath = '${dir.path}/f.bin';
       File(filePath).writeAsStringSync('x');
-      when(
-        () => engine.listDownloads(),
-      ).thenAnswer(
+      when(() => engine.listDownloads()).thenAnswer(
         (_) async => [
           info(status: DownloadStatus.completed, filePath: filePath),
         ],
       );
       final source = datasource();
       addTearDown(source.dispose);
-      when(
-        () => engine.deleteFile(any()),
-      ).thenAnswer((_) async {
+      when(() => engine.deleteFile(any())).thenAnswer((_) async {
         // The real engine deletes the file; the mock does the same
         // so the refresh below can see it gone.
         File(filePath).deleteSync();
@@ -462,14 +431,11 @@ void main() {
     });
 
     test('renameFile calls the engine and refreshes the row', () async {
-      when(
-        () => engine.listDownloads(),
-      ).thenAnswer((_) async => [info(status: DownloadStatus.completed)]);
+      when(() => engine.listDownloads())
+          .thenAnswer((_) async => [info(status: DownloadStatus.completed)]);
       final source = datasource();
       addTearDown(source.dispose);
-      when(
-        () => engine.renameFile(any(), any()),
-      ).thenAnswer((_) async {});
+      when(() => engine.renameFile(any(), any())).thenAnswer((_) async {});
       final emitted = <List<Download>>[];
       final sub = source.watchDownloads().listen(emitted.add);
       addTearDown(sub.cancel);
@@ -481,14 +447,11 @@ void main() {
     });
 
     test('moveFile calls the engine and refreshes the row', () async {
-      when(
-        () => engine.listDownloads(),
-      ).thenAnswer((_) async => [info(status: DownloadStatus.completed)]);
+      when(() => engine.listDownloads())
+          .thenAnswer((_) async => [info(status: DownloadStatus.completed)]);
       final source = datasource();
       addTearDown(source.dispose);
-      when(
-        () => engine.moveFile(any(), any()),
-      ).thenAnswer((_) async {});
+      when(() => engine.moveFile(any(), any())).thenAnswer((_) async {});
       final emitted = <List<Download>>[];
       final sub = source.watchDownloads().listen(emitted.add);
       addTearDown(sub.cancel);
@@ -500,14 +463,11 @@ void main() {
     });
 
     test('changeUrl calls the engine and refreshes the row', () async {
-      when(
-        () => engine.listDownloads(),
-      ).thenAnswer((_) async => [info(status: DownloadStatus.failed)]);
+      when(() => engine.listDownloads())
+          .thenAnswer((_) async => [info(status: DownloadStatus.failed)]);
       final source = datasource();
       addTearDown(source.dispose);
-      when(
-        () => engine.changeUrl(any(), any()),
-      ).thenAnswer((_) async {});
+      when(() => engine.changeUrl(any(), any())).thenAnswer((_) async {});
       final emitted = <List<Download>>[];
       final sub = source.watchDownloads().listen(emitted.add);
       addTearDown(sub.cancel);
@@ -520,9 +480,7 @@ void main() {
     });
 
     test('addMirror forwards to the engine', () async {
-      when(
-        () => engine.addMirror(any(), any()),
-      ).thenAnswer((_) async {});
+      when(() => engine.addMirror(any(), any())).thenAnswer((_) async {});
       final source = datasource();
       addTearDown(source.dispose);
       await source.addMirror('dl-1', 'http://127.0.0.1:9/m.bin');
@@ -531,9 +489,7 @@ void main() {
     });
 
     test('addTag forwards to the engine and refreshes', () async {
-      when(
-        () => engine.addTag(any(), any()),
-      ).thenAnswer((_) async {});
+      when(() => engine.addTag(any(), any())).thenAnswer((_) async {});
       final source = datasource();
       addTearDown(source.dispose);
       final emitted = <List<Download>>[];
@@ -547,9 +503,7 @@ void main() {
     });
 
     test('removeTag forwards to the engine and refreshes', () async {
-      when(
-        () => engine.removeTag(any(), any()),
-      ).thenAnswer((_) async {});
+      when(() => engine.removeTag(any(), any())).thenAnswer((_) async {});
       final source = datasource();
       addTearDown(source.dispose);
       final emitted = <List<Download>>[];
@@ -563,9 +517,7 @@ void main() {
     });
 
     test('checkForUpdate forwards to the engine', () async {
-      when(
-        () => engine.checkForUpdate(any()),
-      ).thenAnswer(
+      when(() => engine.checkForUpdate(any())).thenAnswer(
         (_) async => const UpdateCheckResult(
           hasUpdate: false,
           inconclusive: false,
@@ -580,11 +532,8 @@ void main() {
     });
 
     test('verifyFile forwards to the engine', () async {
-      when(
-        () => engine.verifyFile(any()),
-      ).thenAnswer(
-        (_) async => const IntegrityResult.ok(bytes: 2048),
-      );
+      when(() => engine.verifyFile(any()))
+          .thenAnswer((_) async => const IntegrityResult.ok(bytes: 2048));
       final source = datasource();
       addTearDown(source.dispose);
       final result = await source.verifyFile('dl-1');
@@ -592,48 +541,45 @@ void main() {
       verify(() => engine.verifyFile('dl-1')).called(1);
     });
 
-    test('setGlobalBandwidthLimit forwards the limit to the engine',
-        () async {
+    test('setGlobalBandwidthLimit forwards the limit to the engine', () async {
       final source = datasource();
       addTearDown(source.dispose);
-      when(
-        () => engine.setGlobalBandwidthLimit(any()),
-      ).thenAnswer((_) async {});
+      when(() => engine.setGlobalBandwidthLimit(any()))
+          .thenAnswer((_) async {});
       await source.setGlobalBandwidthLimit(8192);
       await source.setGlobalBandwidthLimit(null);
       verify(() => engine.setGlobalBandwidthLimit(8192)).called(1);
       verify(() => engine.setGlobalBandwidthLimit(null)).called(1);
     });
 
-    test('a download created outside the UI appears when its events arrive',
-        () async {
-      // The list starts empty; the engine later creates a download
-      // (e.g. via IPC from the browser extension) and emits a
-      // stateChanged event for it. The datasource never called
-      // addDownload, so the id is unknown until the refresh.
-      var stored = <DownloadInfo>[];
-      when(
-        () => engine.listDownloads(),
-      ).thenAnswer((_) async => stored);
-      final source = datasource();
-      addTearDown(source.dispose);
-      final emitted = <List<Download>>[];
-      final sub = source.watchDownloads().listen(emitted.add);
-      addTearDown(sub.cancel);
-      await Future<void>.delayed(const Duration(milliseconds: 50));
-      expect(emitted.last, isEmpty);
-      stored = [info(id: 'dl-2')];
-      events.add(
-        DownloadEvent.stateChanged(
-          downloadId: 'dl-2',
-          status: DownloadStatus.queued,
-        ),
-      );
-      await Future<void>.delayed(const Duration(milliseconds: 100));
-      expect(emitted.last.single.id, 'dl-2');
-      expect(emitted.last.single.fileName, 'f.bin');
-    });
-
+    test(
+      'a download created outside the UI appears when its events arrive',
+      () async {
+        // The list starts empty; the engine later creates a download
+        // (e.g. via IPC from the browser extension) and emits a
+        // stateChanged event for it. The datasource never called
+        // addDownload, so the id is unknown until the refresh.
+        var stored = <DownloadInfo>[];
+        when(() => engine.listDownloads()).thenAnswer((_) async => stored);
+        final source = datasource();
+        addTearDown(source.dispose);
+        final emitted = <List<Download>>[];
+        final sub = source.watchDownloads().listen(emitted.add);
+        addTearDown(sub.cancel);
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+        expect(emitted.last, isEmpty);
+        stored = [info(id: 'dl-2')];
+        events.add(
+          DownloadEvent.stateChanged(
+            downloadId: 'dl-2',
+            status: DownloadStatus.queued,
+          ),
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+        expect(emitted.last.single.id, 'dl-2');
+        expect(emitted.last.single.fileName, 'f.bin');
+      },
+    );
 
     test('the initial list carries the priority', () async {
       when(() => engine.listDownloads()).thenAnswer(
@@ -662,9 +608,7 @@ void main() {
         DownloadSegment(segmentId: 0, start: 0, end: 499, downloaded: 500),
         DownloadSegment(segmentId: 1, start: 500, end: 999, downloaded: 0),
       ];
-      when(
-        () => engine.getSegments('dl-1'),
-      ).thenAnswer((_) async => segments);
+      when(() => engine.getSegments('dl-1')).thenAnswer((_) async => segments);
       final source = datasource();
       addTearDown(source.dispose);
       final result = await source.getSegments('dl-1');

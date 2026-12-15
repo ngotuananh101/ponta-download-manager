@@ -56,7 +56,7 @@
   #excluded-site::placeholder { color: #6b6b6b; }
   #excluded-site:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; border-color: transparent; }
   #excluded-site:disabled { opacity: 0.6; }
-  #excluded-status { margin: 6px 0 0; color: var(--muted); }
+  #excluded-sync, #excluded-status { margin: 6px 0 0; color: var(--muted); }
   #excluded-status.error { color: var(--danger); }
   #excluded-list { list-style: none; margin: 8px 0 0; padding: 0; max-height: 132px; overflow-y: auto; border: 1px solid var(--border); border-radius: 8px; background: var(--bg); }
   #excluded-list:empty { display: none; }
@@ -84,6 +84,10 @@
   #list li { display: flex; align-items: center; gap: 8px; min-height: 40px; padding: 4px 12px; border-bottom: 1px solid var(--border); }
   #list li:hover { background: var(--surface); }
   #list li:last-child { border-bottom: none; }
+  .resolution { color: var(--muted); font-size: 11px; }
+  .quality { width: 76px; height: 28px; font: inherit; color: var(--text); background: var(--raised); border: 1px solid var(--border); border-radius: 6px; }
+  .quality:focus-visible { outline: 2px solid var(--accent); }
+  .quality:disabled { color: var(--muted); }
   #list .name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   #list .badge { flex-shrink: 0; font-size: 11px; font-weight: 600; border-radius: 9999px; padding: 1px 7px; background: var(--raised); border: 1px solid var(--border); }
   #list .badge.video { color: var(--accent); }
@@ -119,6 +123,7 @@
         <button id="excluded-add" type="submit" disabled>Add</button>
       </form>
       <p id="excluded-status" role="alert" hidden></p>
+      <p id="excluded-sync" role="status" hidden></p>
       <ul id="excluded-list" aria-label="Excluded sites"></ul>
       <p class="scope-note">Subdomains are included. Download with PDM still works on these sites.</p>
     </div>

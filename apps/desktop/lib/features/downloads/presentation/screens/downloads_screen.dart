@@ -102,7 +102,9 @@ class _DownloadsScreenState extends ConsumerState<DownloadsScreen> {
     return Scaffold(
       body: Column(
         children: [
-          AppHeader(onMinimize: () => unawaited(ref.read(minimizeAppProvider)())),
+          AppHeader(
+            onMinimize: () => unawaited(ref.read(minimizeAppProvider)()),
+          ),
           Expanded(
             child: downloads.when(
               data: (items) => _buildContent(items),
@@ -223,8 +225,7 @@ class _DownloadsScreenState extends ConsumerState<DownloadsScreen> {
               onSelected: (f) => setState(() => _filter = f),
               itemBuilder: (context) => [
                 for (final f in DownloadFilter.values) ...[
-                  if (f == DownloadFilter.torrent)
-                    const PopupMenuDivider(),
+                  if (f == DownloadFilter.torrent) const PopupMenuDivider(),
                   _menuItem(f, _filterLabel(f)),
                 ],
               ],
@@ -362,20 +363,26 @@ class _DownloadsScreenState extends ConsumerState<DownloadsScreen> {
   // One menu row for the toolbar selects and the per-row action
   // menu: xs text like the table rows, in a compact 32px row instead
   // of the 48px PopupMenuItem default.
-  PopupMenuItem<T> _menuItem<T>(T value, String label,
-      {bool enabled = true}) {
+  PopupMenuItem<T> _menuItem<T>(T value, String label, {bool enabled = true}) {
     return PopupMenuItem<T>(
       value: value,
       enabled: enabled,
       height: 32,
       padding: const EdgeInsets.symmetric(horizontal: AppSpacing.s3),
-      child: value == 'settings' ? Consumer(builder: (context, ref, _) => Row(
-        mainAxisSize: MainAxisSize.min, children: [
-          Text(label, style: AppTextSize.xs.textStyle()),
-          if (ref.watch(settingsHasUpdatesProvider)) ...[
-            const SizedBox(width: AppSpacing.s2), const UpdateDot(),
-          ],
-        ])) : Text(label, style: AppTextSize.xs.textStyle()),
+      child: value == 'settings'
+          ? Consumer(
+              builder: (context, ref, _) => Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(label, style: AppTextSize.xs.textStyle()),
+                  if (ref.watch(settingsHasUpdatesProvider)) ...[
+                    const SizedBox(width: AppSpacing.s2),
+                    const UpdateDot(),
+                  ],
+                ],
+              ),
+            )
+          : Text(label, style: AppTextSize.xs.textStyle()),
     );
   }
 
@@ -522,7 +529,7 @@ class _DownloadsScreenState extends ConsumerState<DownloadsScreen> {
     final message = failures.length == 1
         ? 'Could not $action 1 download: ${failures.single.message}'
         : 'Could not $action ${failures.length} downloads: '
-            '${failures.first.message}';
+              '${failures.first.message}';
     _showMessage(message);
   }
 
@@ -615,8 +622,7 @@ class _DownloadsScreenState extends ConsumerState<DownloadsScreen> {
     var deleteFile = false;
     if (items.any(_hasFinishedFile)) {
       final action = ref.read(downloadDeleteChoiceProvider);
-      final decided =
-          deleteFileWithoutAsking(action, hasFinishedFile: true);
+      final decided = deleteFileWithoutAsking(action, hasFinishedFile: true);
       if (decided == null) {
         final decision = await showDeleteDownloadDialog(
           context: context,
@@ -633,18 +639,16 @@ class _DownloadsScreenState extends ConsumerState<DownloadsScreen> {
     final actions = ref.read(downloadsActionsProvider);
     final deleted = <String>{};
     for (final item in items) {
-      final result =
-          await actions.deleteDownload(item.id, deleteFile: deleteFile);
-      result.fold(
-        (failure) {
-          if (mounted) {
-            ScaffoldMessenger.of(context).showSnackBar(
-              SnackBar(content: Text(failure.message)),
-            );
-          }
-        },
-        (_) => deleted.add(item.id),
+      final result = await actions.deleteDownload(
+        item.id,
+        deleteFile: deleteFile,
       );
+      result.fold((failure) {
+        if (mounted) {
+          ScaffoldMessenger.of(context)
+              .showSnackBar(SnackBar(content: Text(failure.message)));
+        }
+      }, (_) => deleted.add(item.id));
     }
     if (mounted && deleted.isNotEmpty) {
       setState(() => _selected.removeAll(deleted));
@@ -670,9 +674,8 @@ class _DownloadsScreenState extends ConsumerState<DownloadsScreen> {
           Positioned.fill(
             child: IgnorePointer(
               child: Container(
-                color: Theme.of(
-                  context,
-                ).colorScheme.primary.withValues(alpha: 0.08),
+                color: Theme.of(context).colorScheme.primary
+                    .withValues(alpha: 0.08),
                 child: const Center(child: Text('Drop to add download')),
               ),
             ),
@@ -700,7 +703,8 @@ class _DownloadsScreenState extends ConsumerState<DownloadsScreen> {
         final available = constraints.maxHeight;
         final bodyAfterHeader = available - headerHeight;
         final rowsNatural = visible.length * rowHeight;
-        final showDropZone = bodyAfterHeader >= minDropZoneHeight &&
+        final showDropZone =
+            bodyAfterHeader >= minDropZoneHeight &&
             (rowsNatural + minDropZoneHeight <= bodyAfterHeader ||
                 rowsNatural > bodyAfterHeader);
         final rowsCap = showDropZone && rowsNatural > bodyAfterHeader
@@ -791,87 +795,89 @@ class _DownloadsScreenState extends ConsumerState<DownloadsScreen> {
       onTap: () => _toggleRowSelection(item.id),
       behavior: HitTestBehavior.opaque,
       child: Container(
-      height: 40,
-      padding: const EdgeInsets.symmetric(horizontal: AppSpacing.s2),
-      decoration: BoxDecoration(
-        // Only a selected row keeps a fill; unselected rows are
-        // transparent so the uniform window background shows through.
-        color: selected ? colorScheme.surfaceContainerHigh : Colors.transparent,
-      ),
-      child: Row(
-        children: [
-          SizedBox(
-            width: DownloadTableColumns.check,
-            child: Center(
-              child: Transform.scale(
-                scale: 0.8,
-                child: Checkbox(
-                  value: selected,
-                  onChanged: (value) => setState(() {
-                    if (value == true) {
-                      _selected.add(item.id);
-                    } else {
-                      _selected.remove(item.id);
-                    }
-                  }),
-                  visualDensity: VisualDensity.compact,
-                  materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+        height: 40,
+        padding: const EdgeInsets.symmetric(horizontal: AppSpacing.s2),
+        decoration: BoxDecoration(
+          // Only a selected row keeps a fill; unselected rows are
+          // transparent so the uniform window background shows through.
+          color: selected
+              ? colorScheme.surfaceContainerHigh
+              : Colors.transparent,
+        ),
+        child: Row(
+          children: [
+            SizedBox(
+              width: DownloadTableColumns.check,
+              child: Center(
+                child: Transform.scale(
+                  scale: 0.8,
+                  child: Checkbox(
+                    value: selected,
+                    onChanged: (value) => setState(() {
+                      if (value == true) {
+                        _selected.add(item.id);
+                      } else {
+                        _selected.remove(item.id);
+                      }
+                    }),
+                    visualDensity: VisualDensity.compact,
+                    materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  ),
                 ),
               ),
             ),
-          ),
-          Expanded(
-            child: Row(
-              children: [
-                Icon(
-                  downloadStateIcon(item.state),
-                  size: 18,
-                  color: downloadStatusColor(colorScheme, item.state),
-                ),
-                const SizedBox(width: AppSpacing.s2),
-                Expanded(
-                  child: Text(
-                    item.fileName,
-                    style: rowStyle,
-                    overflow: TextOverflow.ellipsis,
+            Expanded(
+              child: Row(
+                children: [
+                  Icon(
+                    downloadStateIcon(item.state),
+                    size: 18,
+                    color: downloadStatusColor(colorScheme, item.state),
                   ),
-                ),
-              ],
+                  const SizedBox(width: AppSpacing.s2),
+                  Expanded(
+                    child: Text(
+                      item.fileName,
+                      style: rowStyle,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                ],
+              ),
             ),
-          ),
-          SizedBox(
-            width: DownloadTableColumns.size,
-            child: Text(downloadSizeText(item), style: rowStyle),
-          ),
-          SizedBox(
-            width: DownloadTableColumns.status,
-            child: _buildStatusCell(item, rowStyle, colorScheme),
-          ),
-          SizedBox(
-            width: DownloadTableColumns.menu,
-            child: _buildRowMenu(item),
-          ),
-          SizedBox(
-            width: DownloadTableColumns.speed,
-            child: Text(
-              '${formatBytes(item.bytesPerSecond)}/s',
-              style: rowStyle,
+            SizedBox(
+              width: DownloadTableColumns.size,
+              child: Text(downloadSizeText(item), style: rowStyle),
             ),
-          ),
-          SizedBox(
-            width: DownloadTableColumns.speed,
-            child: Text('0 B/s', style: rowStyle),
-          ),
-          SizedBox(
-            width: DownloadTableColumns.added,
-            child: Text(
-              formatAdded(item.createdAt),
-              style: rowStyle,
-              overflow: TextOverflow.ellipsis,
+            SizedBox(
+              width: DownloadTableColumns.status,
+              child: _buildStatusCell(item, rowStyle, colorScheme),
             ),
-          ),
-        ],
-      ),
+            SizedBox(
+              width: DownloadTableColumns.menu,
+              child: _buildRowMenu(item),
+            ),
+            SizedBox(
+              width: DownloadTableColumns.speed,
+              child: Text(
+                '${formatBytes(item.bytesPerSecond)}/s',
+                style: rowStyle,
+              ),
+            ),
+            SizedBox(
+              width: DownloadTableColumns.speed,
+              child: Text('0 B/s', style: rowStyle),
+            ),
+            SizedBox(
+              width: DownloadTableColumns.added,
+              child: Text(
+                formatAdded(item.createdAt),
+                style: rowStyle,
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -910,15 +916,14 @@ class _DownloadsScreenState extends ConsumerState<DownloadsScreen> {
           // is skipped at the start of the menu and never doubled
           // when the group before it is empty.
           void addDivider() {
-            if (entries.isNotEmpty &&
-                entries.last is! PopupMenuDivider) {
+            if (entries.isNotEmpty && entries.last is! PopupMenuDivider) {
               entries.add(const PopupMenuDivider());
             }
           }
+
           // File actions first, as in IDM: Open needs the finished
           // file on disk, Show in folder only needs its path.
-          if (item.state == DownloadState.completed &&
-              _hasFinishedFile(item)) {
+          if (item.state == DownloadState.completed && _hasFinishedFile(item)) {
             entries.add(_menuItem('open', 'Open'));
           }
           if (item.filePath != null) {
@@ -1004,7 +1009,8 @@ class _DownloadsScreenState extends ConsumerState<DownloadsScreen> {
   // lists these, so a tag typed once can be reused on other rows.
   List<String> _knownTags() {
     final tags = <String>{};
-    for (final download in ref.read(downloadsProvider).value ?? const <Download>[]) {
+    for (final download
+        in ref.read(downloadsProvider).value ?? const <Download>[]) {
       tags.addAll(download.tags);
     }
     final sorted = tags.toList()..sort();
@@ -1125,9 +1131,8 @@ class _DownloadsScreenState extends ConsumerState<DownloadsScreen> {
         : await actions.addTag(item.id, tag);
     result.fold((failure) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(failure.message)),
-        );
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(failure.message)));
       }
     }, (_) {});
   }
@@ -1221,13 +1226,13 @@ class _DownloadsScreenState extends ConsumerState<DownloadsScreen> {
       );
       if (!mounted) return;
       if (newName == null || newName == item.fileName) return;
-      final result =
-          await ref.read(downloadsActionsProvider).renameFile(item.id, newName);
+      final result = await ref
+          .read(downloadsActionsProvider)
+          .renameFile(item.id, newName);
       result.fold((failure) {
         if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text(failure.message)),
-          );
+          ScaffoldMessenger.of(context)
+              .showSnackBar(SnackBar(content: Text(failure.message)));
         }
       }, (_) {});
       return;
@@ -1237,57 +1242,60 @@ class _DownloadsScreenState extends ConsumerState<DownloadsScreen> {
           .read(downloadsActionsProvider)
           .checkForUpdate(item.id);
       if (!mounted) return;
-      result.fold((failure) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(failure.message)),
-        );
-      }, (check) {
-        if (check.inconclusive) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(
-              content: Text(
-                'Could not determine whether an update is available',
+      result.fold(
+        (failure) {
+          ScaffoldMessenger.of(context)
+              .showSnackBar(SnackBar(content: Text(failure.message)));
+        },
+        (check) {
+          if (check.inconclusive) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              const SnackBar(
+                content: Text(
+                  'Could not determine whether an update is available',
+                ),
               ),
-            ),
-          );
-        } else if (check.hasUpdate) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-              content: Text(
-                'A newer version is available '
-                '(${formatBytes(check.newTotalBytes)})',
+            );
+          } else if (check.hasUpdate) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(
+                content: Text(
+                  'A newer version is available '
+                  '(${formatBytes(check.newTotalBytes)})',
+                ),
+                action: SnackBarAction(
+                  label: 'Download',
+                  onPressed: () async {
+                    final retryResult = await ref
+                        .read(downloadsActionsProvider)
+                        .retryDownload(item.id);
+                    if (!mounted) return;
+                    retryResult.fold((failure) {
+                      ScaffoldMessenger.of(
+                        context,
+                      ).showSnackBar(SnackBar(content: Text(failure.message)));
+                    }, (_) {});
+                  },
+                ),
               ),
-              action: SnackBarAction(
-                label: 'Download',
-                onPressed: () async {
-                  final retryResult = await ref
-                      .read(downloadsActionsProvider)
-                      .retryDownload(item.id);
-                  if (!mounted) return;
-                  retryResult.fold((failure) {
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      SnackBar(content: Text(failure.message)),
-                    );
-                  }, (_) {});
-                },
-              ),
-            ),
-          );
-        } else {
-          ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(content: Text('The remote file has not changed')),
-          );
-        }
-      });
+            );
+          } else {
+            ScaffoldMessenger.of(context).showSnackBar(
+              const SnackBar(content: Text('The remote file has not changed')),
+            );
+          }
+        },
+      );
       return;
     }
     if (action == 'export') {
       final ids = _selected.isNotEmpty ? _selected : {item.id};
       final downloads = ref.read(downloadsProvider).value ?? [];
-      final selected =
-          downloads.where((d) => ids.contains(d.id)).toList();
-      final saved = await ref
-          .read(saveFileProvider)('downloads.txt', exportUrls(selected));
+      final selected = downloads.where((d) => ids.contains(d.id)).toList();
+      final saved = await ref.read(saveFileProvider)(
+        'downloads.txt',
+        exportUrls(selected),
+      );
       if (!mounted) return;
       if (!saved) return;
       if (mounted) {
@@ -1303,14 +1311,14 @@ class _DownloadsScreenState extends ConsumerState<DownloadsScreen> {
       return;
     }
     if (action == 'file_integrity') {
-      final result =
-          await ref.read(downloadsActionsProvider).verifyFile(item.id);
+      final result = await ref
+          .read(downloadsActionsProvider)
+          .verifyFile(item.id);
       if (!mounted) return;
       result.fold(
         (failure) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text(failure.message)),
-          );
+          ScaffoldMessenger.of(context)
+              .showSnackBar(SnackBar(content: Text(failure.message)));
         },
         (check) {
           final message = check.when(
@@ -1328,9 +1336,8 @@ class _DownloadsScreenState extends ConsumerState<DownloadsScreen> {
                 'expected checksum',
             unreadable: (message) => 'Could not read the file: $message',
           );
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text(message)),
-          );
+          ScaffoldMessenger.of(context)
+              .showSnackBar(SnackBar(content: Text(message)));
         },
       );
       return;
@@ -1342,8 +1349,7 @@ class _DownloadsScreenState extends ConsumerState<DownloadsScreen> {
         label: 'Mirror URL',
         initialValue: '',
         validate: (value) {
-          if (!value.startsWith('http://') &&
-              !value.startsWith('https://')) {
+          if (!value.startsWith('http://') && !value.startsWith('https://')) {
             return 'URL must start with http:// or https://';
           }
           return null;
@@ -1351,13 +1357,13 @@ class _DownloadsScreenState extends ConsumerState<DownloadsScreen> {
       );
       if (!mounted) return;
       if (url == null || url.isEmpty) return;
-      final result =
-          await ref.read(downloadsActionsProvider).addMirror(item.id, url);
+      final result = await ref
+          .read(downloadsActionsProvider)
+          .addMirror(item.id, url);
       result.fold((failure) {
         if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text(failure.message)),
-          );
+          ScaffoldMessenger.of(context)
+              .showSnackBar(SnackBar(content: Text(failure.message)));
         }
       }, (_) {});
       return;
@@ -1369,8 +1375,7 @@ class _DownloadsScreenState extends ConsumerState<DownloadsScreen> {
         label: 'URL',
         initialValue: item.url,
         validate: (value) {
-          if (value.startsWith('http://') ||
-              value.startsWith('https://')) {
+          if (value.startsWith('http://') || value.startsWith('https://')) {
             return null;
           }
           return 'URL must start with http:// or https://';
@@ -1378,13 +1383,13 @@ class _DownloadsScreenState extends ConsumerState<DownloadsScreen> {
       );
       if (!mounted) return;
       if (newUrl == null || newUrl == item.url) return;
-      final result =
-          await ref.read(downloadsActionsProvider).changeUrl(item.id, newUrl);
+      final result = await ref
+          .read(downloadsActionsProvider)
+          .changeUrl(item.id, newUrl);
       result.fold((failure) {
         if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text(failure.message)),
-          );
+          ScaffoldMessenger.of(context)
+              .showSnackBar(SnackBar(content: Text(failure.message)));
         }
       }, (_) {});
       return;
@@ -1398,9 +1403,8 @@ class _DownloadsScreenState extends ConsumerState<DownloadsScreen> {
           .moveFile(item.id, directory);
       result.fold((failure) {
         if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text(failure.message)),
-          );
+          ScaffoldMessenger.of(context)
+              .showSnackBar(SnackBar(content: Text(failure.message)));
         }
       }, (_) {});
       return;
@@ -1415,9 +1419,8 @@ class _DownloadsScreenState extends ConsumerState<DownloadsScreen> {
         }
       } catch (e) {
         if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text(e.toString())),
-          );
+          ScaffoldMessenger.of(context)
+              .showSnackBar(SnackBar(content: Text(e.toString())));
         }
       }
       return;
@@ -1468,9 +1471,8 @@ class _DownloadsScreenState extends ConsumerState<DownloadsScreen> {
     final result = await call();
     result.fold((failure) {
       if (mounted) {
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(SnackBar(content: Text(failure.message)));
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(failure.message)));
       }
     }, (_) {});
   }
@@ -1488,11 +1490,7 @@ class _DownloadsScreenState extends ConsumerState<DownloadsScreen> {
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
-              Icon(
-                Icons.mouse,
-                size: 20,
-                color: colorScheme.onSurfaceVariant,
-              ),
+              Icon(Icons.mouse, size: 20, color: colorScheme.onSurfaceVariant),
               const SizedBox(width: AppSpacing.s2),
               Text(
                 'Drag-and-drop URL or torrent file',
@@ -1528,9 +1526,8 @@ class _DownloadsScreenState extends ConsumerState<DownloadsScreen> {
   Future<void> _onDrop(DropPayload payload) async {
     final result = parseDroppedContent(payload);
     if (result.hasTorrent && mounted) {
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(const SnackBar(content: Text('Torrent chưa hỗ trợ.')));
+      ScaffoldMessenger.of(context)
+          .showSnackBar(const SnackBar(content: Text('Torrent chưa hỗ trợ.')));
     } else if (result.hasOtherFile && result.urls.isEmpty && mounted) {
       ScaffoldMessenger.of(
         context,
@@ -1626,9 +1623,7 @@ class _DownloadsScreenState extends ConsumerState<DownloadsScreen> {
               ),
               const SizedBox(width: AppSpacing.s1),
               Icon(
-                _detailsOpen
-                    ? Icons.arrow_drop_down
-                    : Icons.arrow_drop_up,
+                _detailsOpen ? Icons.arrow_drop_down : Icons.arrow_drop_up,
                 size: 18,
                 color: colorScheme.onSurfaceVariant,
               ),
@@ -1697,9 +1692,8 @@ class _DownloadsScreenState extends ConsumerState<DownloadsScreen> {
       return;
     }
     result.fold((failure) {
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(SnackBar(content: Text(failure.message)));
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(failure.message)));
     }, (_) => setState(() => _snailMode = enabling));
   }
 
@@ -1752,8 +1746,10 @@ class _DownloadsScreenState extends ConsumerState<DownloadsScreen> {
       freeSpace: ref.read(downloadFreeSpaceProvider),
     );
     if (decision == null || !mounted) return;
-    ref.read(rememberDownloadDirectoryProvider)(decision.directory,
-        defaultDirectory: defaultDirectory);
+    ref.read(rememberDownloadDirectoryProvider)(
+      decision.directory,
+      defaultDirectory: defaultDirectory,
+    );
     await _addDownload(
       probe.url,
       directory: decision.directory,
@@ -1772,9 +1768,16 @@ class _DownloadsScreenState extends ConsumerState<DownloadsScreen> {
     bool paused = false,
   }) async {
     final create = ref.read(createDownloadProvider);
-    final remembered = ref.read(downloadPreferencesProvider).loadConflictPolicy();
-    final result = await create(url, directory: directory, fileName: fileName,
-        conflictPolicy: remembered, paused: paused);
+    final remembered = ref
+        .read(downloadPreferencesProvider)
+        .loadConflictPolicy();
+    final result = await create(
+      url,
+      directory: directory,
+      fileName: fileName,
+      conflictPolicy: remembered,
+      paused: paused,
+    );
     if (!mounted) return;
     final failure = result.fold<Failure?>((f) => f, (_) => null);
     if (failure == null) return;
@@ -1785,7 +1788,9 @@ class _DownloadsScreenState extends ConsumerState<DownloadsScreen> {
     final decision = await showFileConflictDialog(
       context: context,
       fileName: p.basename(failure.destination),
-      renamedName: p.basename(ref.read(suggestUniqueDownloadPathProvider)(failure.destination)),
+      renamedName: p.basename(
+        ref.read(suggestUniqueDownloadPathProvider)(failure.destination),
+      ),
     );
     if (decision == null || !mounted) return;
     final retry = await create(
@@ -1846,8 +1851,10 @@ class _DownloadsScreenState extends ConsumerState<DownloadsScreen> {
   /// Exports every download's URL, one per line, to a picked file.
   Future<void> _exportAllDownloads() async {
     final downloads = ref.read(downloadsProvider).value ?? const [];
-    final saved = await ref
-        .read(saveFileProvider)('downloads.txt', exportUrls(downloads));
+    final saved = await ref.read(saveFileProvider)(
+      'downloads.txt',
+      exportUrls(downloads),
+    );
     if (!saved || !mounted) return;
     _showMessage('Exported ${downloads.length} download(s)');
   }
@@ -1870,8 +1877,7 @@ class _DownloadsScreenState extends ConsumerState<DownloadsScreen> {
   /// Exports the current settings as JSON to a picked file.
   Future<void> _exportSettings() async {
     final text = ref.read(exportSettingsTextProvider)();
-    final saved = await ref
-        .read(saveFileProvider)('settings.json', text);
+    final saved = await ref.read(saveFileProvider)('settings.json', text);
     if (!saved || !mounted) return;
     _showMessage('Settings exported');
   }
@@ -1890,7 +1896,9 @@ class _DownloadsScreenState extends ConsumerState<DownloadsScreen> {
     if (!mounted) return;
     try {
       final imported = await ref.read(importSettingsTextProvider)(text);
-      _showMessage(imported ? 'Settings imported' : 'Could not import settings');
+      _showMessage(
+        imported ? 'Settings imported' : 'Could not import settings',
+      );
     } catch (error) {
       _showMessage('Could not import settings: $error');
     }
@@ -1898,17 +1906,15 @@ class _DownloadsScreenState extends ConsumerState<DownloadsScreen> {
 
   void _showMessage(String message) {
     if (mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(message)),
-      );
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(message)));
     }
   }
 
   void _showFailure(Failure failure) {
     if (mounted) {
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(SnackBar(content: Text(failure.message)));
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(failure.message)));
     }
   }
 }
@@ -1927,8 +1933,7 @@ class _AddDownloadDialog extends ConsumerStatefulWidget {
   final String? initialUrl;
 
   @override
-  ConsumerState<_AddDownloadDialog> createState() =>
-      _AddDownloadDialogState();
+  ConsumerState<_AddDownloadDialog> createState() => _AddDownloadDialogState();
 }
 
 class _AddDownloadDialogState extends ConsumerState<_AddDownloadDialog> {
@@ -2037,9 +2042,7 @@ class _AddDownloadDialogState extends ConsumerState<_AddDownloadDialog> {
             const SizedBox(height: AppSpacing.s2),
             Text(
               _error!,
-              style: AppTextSize.xs.textStyle(
-                color: colorScheme.error,
-              ),
+              style: AppTextSize.xs.textStyle(color: colorScheme.error),
             ),
           ],
         ],

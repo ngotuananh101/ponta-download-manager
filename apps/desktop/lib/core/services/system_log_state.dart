@@ -5,10 +5,7 @@ import 'package:flutter/foundation.dart';
 /// asked to be saved, and the Settings UI must show both facts.
 @immutable
 class SystemLogState {
-  const SystemLogState({
-    required this.active,
-    this.error,
-  });
+  const SystemLogState({required this.active, this.error});
 
   /// Whether records are being written right now.
   final bool active;

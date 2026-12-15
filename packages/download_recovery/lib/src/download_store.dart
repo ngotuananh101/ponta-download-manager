@@ -84,20 +84,27 @@ class DownloadStore {
       _db.execute('BEGIN IMMEDIATE;');
       try {
         // An older binary can reset user_version without removing columns.
-        final columns = _db.select('PRAGMA table_info(downloads);')
+        final columns = _db
+            .select('PRAGMA table_info(downloads);')
             .map((row) => row['name'] as String)
             .toSet();
         if (!columns.contains('owns_partial')) {
-          _db.execute('ALTER TABLE downloads '
-              'ADD COLUMN owns_partial INTEGER NOT NULL DEFAULT 0;');
+          _db.execute(
+            'ALTER TABLE downloads '
+            'ADD COLUMN owns_partial INTEGER NOT NULL DEFAULT 0;',
+          );
         }
         if (!columns.contains('overwrite_destination')) {
-          _db.execute('ALTER TABLE downloads '
-              'ADD COLUMN overwrite_destination INTEGER NOT NULL DEFAULT 0;');
+          _db.execute(
+            'ALTER TABLE downloads '
+            'ADD COLUMN overwrite_destination INTEGER NOT NULL DEFAULT 0;',
+          );
         }
         if (!columns.contains('rename_destination')) {
-          _db.execute('ALTER TABLE downloads '
-              'ADD COLUMN rename_destination INTEGER NOT NULL DEFAULT 0;');
+          _db.execute(
+            'ALTER TABLE downloads '
+            'ADD COLUMN rename_destination INTEGER NOT NULL DEFAULT 0;',
+          );
         }
         _db.userVersion = 4;
         _db.execute('COMMIT;');
@@ -106,14 +113,19 @@ class DownloadStore {
         rethrow;
       }
     }
-    if (version < 5) {
+    if (version < 6) {
       _db.execute('BEGIN IMMEDIATE;');
       try {
         final columns = _db.select('PRAGMA table_info(downloads);');
         if (!columns.any((row) => row['name'] == 'stream_kind')) {
           _db.execute('ALTER TABLE downloads ADD COLUMN stream_kind TEXT;');
         }
-        _db.userVersion = 5;
+        if (!columns.any((row) => row['name'] == 'stream_height')) {
+          _db.execute(
+            'ALTER TABLE downloads ADD COLUMN stream_height INTEGER;',
+          );
+        }
+        _db.userVersion = 6;
         _db.execute('COMMIT;');
       } catch (_) {
         _db.execute('ROLLBACK;');
@@ -177,8 +189,8 @@ class DownloadStore {
         directory, total_bytes, downloaded_bytes, etag, last_modified,
         supports_range, status, priority, max_connections, error_code,
         error_message, mirrors, tags, created_at, updated_at,
-        owns_partial, overwrite_destination, rename_destination, stream_kind
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        owns_partial, overwrite_destination, rename_destination, stream_kind, stream_height
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(id) DO UPDATE SET
         url = excluded.url,
         final_url = excluded.final_url,
@@ -202,7 +214,8 @@ class DownloadStore {
         owns_partial = excluded.owns_partial,
         overwrite_destination = excluded.overwrite_destination,
         rename_destination = excluded.rename_destination,
-        stream_kind = excluded.stream_kind;
+        stream_kind = excluded.stream_kind,
+        stream_height = excluded.stream_height;
       ''',
       [
         record.id,
@@ -216,9 +229,7 @@ class DownloadStore {
         record.downloadedBytes,
         record.eTag,
         record.lastModified,
-        record.supportsRange == null
-            ? null
-            : (record.supportsRange! ? 1 : 0),
+        record.supportsRange == null ? null : (record.supportsRange! ? 1 : 0),
         record.status.name,
         record.priority,
         record.maxConnections,
@@ -232,6 +243,7 @@ class DownloadStore {
         record.overwrite ? 1 : 0,
         record.renameDestination ? 1 : 0,
         record.streamKind?.name,
+        record.streamHeight,
       ],
     );
   }
@@ -272,20 +284,29 @@ class DownloadStore {
   int pruneExpiredHandoffs(int oldestIdTime) {
     _db.execute('BEGIN IMMEDIATE;');
     try {
-      _db.execute('''
+      _db.execute(
+        '''
         INSERT INTO browser_handoff_clock VALUES (1, ?)
         ON CONFLICT (singleton) DO UPDATE SET
           oldest_id_time = MAX(oldest_id_time, excluded.oldest_id_time)
-      ''', [oldestIdTime]);
-      final floor = _db.select('SELECT oldest_id_time FROM browser_handoff_clock')
-          .single['oldest_id_time'] as int;
+      ''',
+        [oldestIdTime],
+      );
+      final floor =
+          _db
+                  .select('SELECT oldest_id_time FROM browser_handoff_clock')
+                  .single['oldest_id_time']
+              as int;
       // h1 IDs have a fixed-width 13-digit epoch and a nonempty token.
       // The primary-key range leaves old opaque extension IDs untouched.
-      _db.execute('''
+      _db.execute(
+        '''
         DELETE FROM browser_handoffs
         WHERE id >= 'h1:' AND id < ?
           AND id GLOB 'h1:[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]:?*'
-      ''', ['h1:${floor.toString().padLeft(13, '0')}:']);
+      ''',
+        ['h1:${floor.toString().padLeft(13, '0')}:'],
+      );
       _db.execute('COMMIT;');
       return floor;
     } catch (_) {
@@ -295,12 +316,20 @@ class DownloadStore {
   }
 
   ({String? downloadId})? getHandoff(String id) {
-    final rows = _db.select('SELECT download_id FROM browser_handoffs WHERE id = ?', [id]);
-    return rows.isEmpty ? null : (downloadId: rows.single['download_id'] as String?,);
+    final rows = _db.select(
+      'SELECT download_id FROM browser_handoffs WHERE id = ?',
+      [id],
+    );
+    return rows.isEmpty
+        ? null
+        : (downloadId: rows.single['download_id'] as String?);
   }
 
   String? resolveHandoff(String id) {
-    _db.execute('INSERT INTO browser_handoffs (id) VALUES (?) ON CONFLICT DO NOTHING', [id]);
+    _db.execute(
+      'INSERT INTO browser_handoffs (id) VALUES (?) ON CONFLICT DO NOTHING',
+      [id],
+    );
     return getHandoff(id)!.downloadId;
   }
 
@@ -308,7 +337,10 @@ class DownloadStore {
   void saveAcceptedHandoff(String id, DownloadRecord record) {
     _db.execute('BEGIN IMMEDIATE;');
     try {
-      _db.execute('INSERT INTO browser_handoffs (id, download_id) VALUES (?, ?)', [id, record.id]);
+      _db.execute(
+        'INSERT INTO browser_handoffs (id, download_id) VALUES (?, ?)',
+        [id, record.id],
+      );
       upsertDownload(record);
       _db.execute('COMMIT;');
     } catch (_) {
@@ -317,21 +349,33 @@ class DownloadStore {
     }
   }
 
-  void savePublication(String id, {
+  void savePublication(
+    String id, {
     required String partialPath,
     required String witnessPath,
     required String destinationPath,
     required int length,
   }) {
-    _db.execute(
-      'INSERT INTO publications VALUES (?, ?, ?, ?, ?)',
-      [id, partialPath, witnessPath, destinationPath, length],
-    );
+    _db.execute('INSERT INTO publications VALUES (?, ?, ?, ?, ?)', [
+      id,
+      partialPath,
+      witnessPath,
+      destinationPath,
+      length,
+    ]);
   }
 
-  ({String partialPath, String witnessPath, String destinationPath, int length})?
-      getPublication(String id) {
-    final rows = _db.select('SELECT * FROM publications WHERE download_id = ?', [id]);
+  ({
+    String partialPath,
+    String witnessPath,
+    String destinationPath,
+    int length,
+  })?
+  getPublication(String id) {
+    final rows = _db.select(
+      'SELECT * FROM publications WHERE download_id = ?',
+      [id],
+    );
     if (rows.isEmpty) return null;
     final row = rows.single;
     return (
@@ -342,8 +386,10 @@ class DownloadStore {
     );
   }
 
-  List<String> listPublicationIds() => _db.select('SELECT download_id FROM publications')
-      .map((row) => row['download_id'] as String).toList();
+  List<String> listPublicationIds() => _db
+      .select('SELECT download_id FROM publications')
+      .map((row) => row['download_id'] as String)
+      .toList();
 
   void deletePublication(String id) {
     _db.execute('DELETE FROM publications WHERE download_id = ?', [id]);
@@ -364,20 +410,30 @@ class DownloadStore {
   }
 
   void _queuePublicationCleanup(String id) {
-    _db.execute('''
+    _db.execute(
+      '''
       INSERT OR IGNORE INTO publication_cleanup (witness_path, destination_path)
       SELECT witness_path, destination_path FROM publications WHERE download_id = ?
-    ''', [id]);
+    ''',
+      [id],
+    );
   }
 
-  List<({String witnessPath, String destinationPath})> listPublicationCleanup() =>
-      _db.select('SELECT * FROM publication_cleanup').map((row) => (
-        witnessPath: row['witness_path'] as String,
-        destinationPath: row['destination_path'] as String,
-      )).toList();
+  List<({String witnessPath, String destinationPath})>
+  listPublicationCleanup() => _db
+      .select('SELECT * FROM publication_cleanup')
+      .map(
+        (row) => (
+          witnessPath: row['witness_path'] as String,
+          destinationPath: row['destination_path'] as String,
+        ),
+      )
+      .toList();
 
   void deletePublicationCleanup(String witnessPath) {
-    _db.execute('DELETE FROM publication_cleanup WHERE witness_path = ?', [witnessPath]);
+    _db.execute('DELETE FROM publication_cleanup WHERE witness_path = ?', [
+      witnessPath,
+    ]);
   }
 
   void deleteDownload(String id) {
@@ -472,20 +528,22 @@ class DownloadStore {
       errorMessage: row['error_message'] as String?,
       mirrors: _stringList(row['mirrors'] as String?),
       tags: _stringList(row['tags'] as String?),
-      partialPath: row['owns_partial'] == 1 ? row['partial_path'] as String : null,
+      partialPath: row['owns_partial'] == 1
+          ? row['partial_path'] as String
+          : null,
       overwrite: row['overwrite_destination'] == 1,
       renameDestination: row['rename_destination'] == 1,
+      streamHeight: switch (row['stream_height']) {
+        final int value when value > 0 && value <= 16384 => value,
+        _ => null,
+      },
       streamKind: switch (row['stream_kind']) {
         'hls' => StreamKind.hls,
         'dash' => StreamKind.dash,
         _ => null,
       },
-      createdAt: DateTime.fromMillisecondsSinceEpoch(
-        row['created_at'] as int,
-      ),
-      updatedAt: DateTime.fromMillisecondsSinceEpoch(
-        row['updated_at'] as int,
-      ),
+      createdAt: DateTime.fromMillisecondsSinceEpoch(row['created_at'] as int),
+      updatedAt: DateTime.fromMillisecondsSinceEpoch(row['updated_at'] as int),
     );
   }
 }

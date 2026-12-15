@@ -213,8 +213,10 @@ class WindowService extends _$WindowService {
   /// actually paint live in [TrayRestore].
   void _showWindow() {
     if (currentWindow() == null) return;
-    final restore = _trayRestore ??=
-        TrayRestore(_WindowRestoreHost(currentWindow), log: _log.info);
+    final restore = _trayRestore ??= TrayRestore(
+      _WindowRestoreHost(currentWindow),
+      log: _log.info,
+    );
     restore.showFromTray();
   }
 
@@ -291,13 +293,12 @@ class _WindowRestoreHost implements TrayRestoreHost {
   @override
   void focus() => _resolve()?.focus();
   @override
-  void setSize(double width, double height) => _resolve()
-      ?.setSize(Size(width: width, height: height), false);
+  void setSize(double width, double height) =>
+      _resolve()?.setSize(Size(width: width, height: height), false);
   @override
   void scheduleFrame() => SchedulerBinding.instance.scheduleFrame();
   @override
-  void scheduleForcedFrame() =>
-      SchedulerBinding.instance.scheduleForcedFrame();
+  void scheduleForcedFrame() => SchedulerBinding.instance.scheduleForcedFrame();
 }
 
 /// Quits the app for real, through the [WindowService].

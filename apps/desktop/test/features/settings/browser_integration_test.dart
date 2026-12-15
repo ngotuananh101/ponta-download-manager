@@ -56,8 +56,9 @@ Future<void> pumpSection(
         theme: AppTheme.light,
         // Settings hosts the section inside its scrolling content area; the
         // section itself is a plain column and relies on that.
-        home: const Scaffold(body: SingleChildScrollView(
-          child: BrowserIntegrationSection())),
+        home: const Scaffold(
+          body: SingleChildScrollView(child: BrowserIntegrationSection()),
+        ),
       ),
     ),
   );

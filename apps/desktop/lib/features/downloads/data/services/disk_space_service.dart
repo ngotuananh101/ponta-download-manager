@@ -24,11 +24,7 @@ class DiskSpaceService {
         if (result.exitCode != 0) return null;
         return parsePowerShellFree(result.stdout as String);
       }
-      final avail = await Process.run('df', [
-        '-k',
-        '--output=avail',
-        path,
-      ]);
+      final avail = await Process.run('df', ['-k', '--output=avail', path]);
       if (avail.exitCode == 0) {
         final parsed = parseDfAvail(avail.stdout as String);
         if (parsed != null) return parsed;

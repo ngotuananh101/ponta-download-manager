@@ -26,10 +26,30 @@ void main() {
   group('visibleDownloads', () {
     // Creation order (oldest first, as the engine lists them).
     final items = [
-      _d('dl-1', fileName: 'beta.zip', state: DownloadState.completed, totalBytes: 3000),
-      _d('dl-2', fileName: 'alpha.zip', state: DownloadState.downloading, totalBytes: 1000),
-      _d('dl-3', fileName: 'gamma.zip', state: DownloadState.failed, totalBytes: 2000),
-      _d('dl-4', fileName: 'delta.zip', state: DownloadState.queued, totalBytes: -1),
+      _d(
+        'dl-1',
+        fileName: 'beta.zip',
+        state: DownloadState.completed,
+        totalBytes: 3000,
+      ),
+      _d(
+        'dl-2',
+        fileName: 'alpha.zip',
+        state: DownloadState.downloading,
+        totalBytes: 1000,
+      ),
+      _d(
+        'dl-3',
+        fileName: 'gamma.zip',
+        state: DownloadState.failed,
+        totalBytes: 2000,
+      ),
+      _d(
+        'dl-4',
+        fileName: 'delta.zip',
+        state: DownloadState.queued,
+        totalBytes: -1,
+      ),
     ];
 
     test('newest reverses creation order, oldest keeps it', () {
@@ -39,14 +59,24 @@ void main() {
         filter: DownloadFilter.all,
         query: '',
       );
-      expect(newest.map((d) => d.id).toList(), ['dl-4', 'dl-3', 'dl-2', 'dl-1']);
+      expect(newest.map((d) => d.id).toList(), [
+        'dl-4',
+        'dl-3',
+        'dl-2',
+        'dl-1',
+      ]);
       final oldest = visibleDownloads(
         items,
         sort: DownloadSort.oldest,
         filter: DownloadFilter.all,
         query: '',
       );
-      expect(oldest.map((d) => d.id).toList(), ['dl-1', 'dl-2', 'dl-3', 'dl-4']);
+      expect(oldest.map((d) => d.id).toList(), [
+        'dl-1',
+        'dl-2',
+        'dl-3',
+        'dl-4',
+      ]);
     });
 
     test('A-Z sorts by name ascending, Z-A descending', () {
@@ -56,20 +86,24 @@ void main() {
         filter: DownloadFilter.all,
         query: '',
       );
-      expect(
-        asc.map((d) => d.fileName).toList(),
-        ['alpha.zip', 'beta.zip', 'delta.zip', 'gamma.zip'],
-      );
+      expect(asc.map((d) => d.fileName).toList(), [
+        'alpha.zip',
+        'beta.zip',
+        'delta.zip',
+        'gamma.zip',
+      ]);
       final desc = visibleDownloads(
         items,
         sort: DownloadSort.nameDesc,
         filter: DownloadFilter.all,
         query: '',
       );
-      expect(
-        desc.map((d) => d.fileName).toList(),
-        ['gamma.zip', 'delta.zip', 'beta.zip', 'alpha.zip'],
-      );
+      expect(desc.map((d) => d.fileName).toList(), [
+        'gamma.zip',
+        'delta.zip',
+        'beta.zip',
+        'alpha.zip',
+      ]);
     });
 
     test('By size: large sorts largest first, unknown total last', () {
@@ -79,7 +113,12 @@ void main() {
         filter: DownloadFilter.all,
         query: '',
       );
-      expect(sorted.map((d) => d.id).toList(), ['dl-1', 'dl-3', 'dl-2', 'dl-4']);
+      expect(sorted.map((d) => d.id).toList(), [
+        'dl-1',
+        'dl-3',
+        'dl-2',
+        'dl-4',
+      ]);
     });
 
     test('By size: small sorts smallest first, unknown total last', () {
@@ -89,7 +128,12 @@ void main() {
         filter: DownloadFilter.all,
         query: '',
       );
-      expect(sorted.map((d) => d.id).toList(), ['dl-2', 'dl-3', 'dl-1', 'dl-4']);
+      expect(sorted.map((d) => d.id).toList(), [
+        'dl-2',
+        'dl-3',
+        'dl-1',
+        'dl-4',
+      ]);
     });
 
     test('By status sorts by state order, ascending and descending', () {

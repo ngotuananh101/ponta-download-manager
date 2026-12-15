@@ -8,11 +8,9 @@ import 'token_bucket.dart';
 /// can change at runtime without restarting downloads. The limiter
 /// is owned by its caller, never by the scheduler.
 class BandwidthLimiter {
-  BandwidthLimiter({
-    int? globalBytesPerSecond,
-    int? perDownloadBytesPerSecond,
-  })  : _global = TokenBucket(rateBytesPerSecond: globalBytesPerSecond),
-        _defaultPerDownloadRate = perDownloadBytesPerSecond;
+  BandwidthLimiter({int? globalBytesPerSecond, int? perDownloadBytesPerSecond})
+    : _global = TokenBucket(rateBytesPerSecond: globalBytesPerSecond),
+      _defaultPerDownloadRate = perDownloadBytesPerSecond;
 
   final TokenBucket _global;
   int? _defaultPerDownloadRate;
@@ -36,11 +34,15 @@ class BandwidthLimiter {
       local.cancel();
       global.cancel();
     }
+
     final ready = Future.wait([local.ready, global.ready], eagerError: true)
-        .then((grants) => grants.every((granted) => granted), onError: (Object error) {
-      cancelBoth();
-      throw error;
-    });
+        .then(
+          (grants) => grants.every((granted) => granted),
+          onError: (Object error) {
+            cancelBoth();
+            throw error;
+          },
+        );
     return TokenReservation(ready, cancelBoth, () {
       local.commit();
       global.commit();

@@ -34,12 +34,17 @@ Future<void> showPdmAboutDialog({
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Text(kAppName, style: AppTextSize.xs.textStyle(
-                          weight: AppFontWeight.semibold,
-                        )),
+                        Text(
+                          kAppName,
+                          style: AppTextSize.xs.textStyle(
+                            weight: AppFontWeight.semibold,
+                          ),
+                        ),
                         const SizedBox(height: 4),
-                        Text('Version $kAppVersion',
-                          style: AppTextSize.xs.textStyle()),
+                        Text(
+                          'Version $kAppVersion',
+                          style: AppTextSize.xs.textStyle(),
+                        ),
                       ],
                     ),
                   ),
@@ -78,9 +83,10 @@ class _AboutSection extends StatelessWidget {
   @override
   Widget build(BuildContext context) => Padding(
     padding: const EdgeInsets.only(top: 16, bottom: 8),
-    child: Text(title, style: AppTextSize.xs.textStyle(
-      weight: AppFontWeight.semibold,
-    )),
+    child: Text(
+      title,
+      style: AppTextSize.xs.textStyle(weight: AppFontWeight.semibold),
+    ),
   );
 }
 
@@ -93,25 +99,33 @@ class _AboutField extends StatelessWidget {
   @override
   Widget build(BuildContext context) => Padding(
     padding: const EdgeInsets.only(bottom: 8),
-    child: LayoutBuilder(builder: (context, constraints) {
-      final labelWidget = Text(label, style: AppTextSize.xs.textStyle().copyWith(
-        color: Theme.of(context).colorScheme.onSurfaceVariant,
-      ));
-      final valueWidget = SelectableText(value, style: AppTextSize.xs.textStyle());
-      if (constraints.maxWidth < 400) {
-        return Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [labelWidget, const SizedBox(height: 2), valueWidget],
+    child: LayoutBuilder(
+      builder: (context, constraints) {
+        final labelWidget = Text(
+          label,
+          style: AppTextSize.xs.textStyle().copyWith(
+            color: Theme.of(context).colorScheme.onSurfaceVariant,
+          ),
         );
-      }
-      return Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          SizedBox(width: 120, child: labelWidget),
-          const SizedBox(width: 12),
-          Expanded(child: valueWidget),
-        ],
-      );
-    }),
+        final valueWidget = SelectableText(
+          value,
+          style: AppTextSize.xs.textStyle(),
+        );
+        if (constraints.maxWidth < 400) {
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [labelWidget, const SizedBox(height: 2), valueWidget],
+          );
+        }
+        return Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            SizedBox(width: 120, child: labelWidget),
+            const SizedBox(width: 12),
+            Expanded(child: valueWidget),
+          ],
+        );
+      },
+    ),
   );
 }

@@ -107,7 +107,6 @@ echo "$final"
 exit 0
 ''';
 
-
 /// A fake [Process] driven by the test: stdout/stderr lines are fed
 /// through [addStdout]/[addStderr], [exitCode] completes when
 /// [completeExit] is called, and [kill] is observable via [killed].
@@ -196,50 +195,51 @@ void main() {
       ffmpegDir: tmp.path,
       processStarter: (_, _) async => fake,
     );
-    final result = await downloader.probe(
-      url: 'https://example.com/video',
-      timeout: const Duration(milliseconds: 50),
-    ).timeout(const Duration(seconds: 1));
+    final result = await downloader
+        .probe(
+          url: 'https://example.com/video',
+          timeout: const Duration(milliseconds: 50),
+        )
+        .timeout(const Duration(seconds: 1));
     expect(result.supported, isFalse);
     expect(result.errorCode, 'yt-dlp-timeout');
   });
 
-  test('a successful run emits progress and completed with the final path',
-      () async {
-    final fake = await makeFake('yt-dlp', _successScript);
-    final outDir = Directory(p.join(tmp.path, 'out'))..createSync();
-    final downloader = YtDlpDownloader(
-      ytDlpPath: fake,
-      ffmpegDir: tmp.path,
-    );
-    final events = <DownloadEvent>[];
-    final done = Completer<void>();
-    downloader
-        .start(
-          downloadId: 'dl-1',
-          url: 'https://example.com/live.m3u8',
-          outputTemplate: p.join(outDir.path, 'live.%(ext)s'),
-        )
-        .listen(events.add, onDone: done.complete);
-    await done.future.timeout(const Duration(seconds: 10));
-    expect(events.length, 4);
-    final progresses = events.whereType<DownloadProgress>().toList();
-    expect(progresses.length, 3);
-    expect(progresses.first.downloadedBytes, (100 * 1024 * 1024 * 0.1).round());
-    expect(progresses.first.totalBytes, 100 * 1024 * 1024);
-    expect(progresses.last.downloadedBytes, 100 * 1024 * 1024);
-    final completed = events.whereType<DownloadCompleted>().single;
-    expect(completed.downloadId, 'dl-1');
-    expect(completed.filePath, p.join(outDir.path, 'live.mp4'));
-    expect(File(completed.filePath).existsSync(), isTrue);
-  });
+  test(
+    'a successful run emits progress and completed with the final path',
+    () async {
+      final fake = await makeFake('yt-dlp', _successScript);
+      final outDir = Directory(p.join(tmp.path, 'out'))..createSync();
+      final downloader = YtDlpDownloader(ytDlpPath: fake, ffmpegDir: tmp.path);
+      final events = <DownloadEvent>[];
+      final done = Completer<void>();
+      downloader
+          .start(
+            downloadId: 'dl-1',
+            url: 'https://example.com/live.m3u8',
+            outputTemplate: p.join(outDir.path, 'live.%(ext)s'),
+          )
+          .listen(events.add, onDone: done.complete);
+      await done.future.timeout(const Duration(seconds: 10));
+      expect(events.length, 4);
+      final progresses = events.whereType<DownloadProgress>().toList();
+      expect(progresses.length, 3);
+      expect(
+        progresses.first.downloadedBytes,
+        (100 * 1024 * 1024 * 0.1).round(),
+      );
+      expect(progresses.first.totalBytes, 100 * 1024 * 1024);
+      expect(progresses.last.downloadedBytes, 100 * 1024 * 1024);
+      final completed = events.whereType<DownloadCompleted>().single;
+      expect(completed.downloadId, 'dl-1');
+      expect(completed.filePath, p.join(outDir.path, 'live.mp4'));
+      expect(File(completed.filePath).existsSync(), isTrue);
+    },
+  );
 
   test('a failing run emits failed with the stderr message', () async {
     final fake = await makeFake('yt-dlp', _failureScript);
-    final downloader = YtDlpDownloader(
-      ytDlpPath: fake,
-      ffmpegDir: tmp.path,
-    );
+    final downloader = YtDlpDownloader(ytDlpPath: fake, ffmpegDir: tmp.path);
     final events = <DownloadEvent>[];
     final done = Completer<void>();
     downloader
@@ -256,60 +256,98 @@ void main() {
     expect(failed.message, contains('unable to download video data'));
   });
 
-  test('direct playlists select the generic extractor and hide signed diagnostics', () async {
-    const url = 'https://media.example/watch?sig=secret-sentinel';
-    for (final direct in [true, false]) {
+  test(
+    'direct playlists select the generic extractor and hide signed diagnostics',
+    () async {
+      const url = 'https://media.example/watch?sig=secret-sentinel';
+      for (final direct in [true, false]) {
+        final fake = _FakeProcess()
+          ..addStderr('ERROR: $url: HTTP Error 403')
+          ..closeStreams()
+          ..completeExit(1);
+        late List<String> argv;
+        final downloader = YtDlpDownloader(
+          ytDlpPath: 'yt-dlp',
+          ffmpegDir: tmp.path,
+          processStarter: (_, args) async {
+            argv = args;
+            return fake;
+          },
+        );
+        final failed = await downloader
+            .start(
+              downloadId: 'yt-1',
+              url: url,
+              outputTemplate: p.join(tmp.path, 'stream.%(ext)s'),
+              directPlaylist: direct,
+            )
+            .where((e) => e is DownloadFailed)
+            .cast<DownloadFailed>()
+            .first;
+        expect(argv.contains('--force-generic-extractor'), direct);
+        expect(failed.code, 'yt-dlp-failed');
+        expect(
+          failed.message,
+          direct
+              ? 'Could not download this stream. The URL may have expired or require browser access.'
+              : contains('secret-sentinel'),
+        );
+      }
+    },
+  );
+
+  test(
+    'direct playlists ignore local yt-dlp config and supplied credentials',
+    () async {
       final fake = _FakeProcess()
-        ..addStderr('ERROR: $url: HTTP Error 403')
         ..closeStreams()
         ..completeExit(1);
       late List<String> argv;
       final downloader = YtDlpDownloader(
-        ytDlpPath: 'yt-dlp', ffmpegDir: tmp.path,
-        processStarter: (_, args) async { argv = args; return fake; },
+        ytDlpPath: 'yt-dlp',
+        ffmpegDir: tmp.path,
+        processStarter: (_, args) async {
+          argv = args;
+          return fake;
+        },
       );
-      final failed = await downloader.start(
-        downloadId: 'yt-1', url: url,
-        outputTemplate: p.join(tmp.path, 'stream.%(ext)s'), directPlaylist: direct,
-      ).where((e) => e is DownloadFailed).cast<DownloadFailed>().first;
-      expect(argv.contains('--force-generic-extractor'), direct);
-      expect(failed.code, 'yt-dlp-failed');
-      expect(failed.message, direct
-          ? 'Could not download this stream. The URL may have expired or require browser access.'
-          : contains('secret-sentinel'));
-    }
-  });
+      await downloader
+          .start(
+            downloadId: 'yt-1',
+            url: 'https://media.example/watch',
+            outputTemplate: p.join(tmp.path, 'stream.%(ext)s'),
+            directPlaylist: true,
+            cookie: 'session=secret-sentinel',
+            referrer: 'https://media.example/player',
+          )
+          .toList();
+      expect(argv, contains('--ignore-config'));
+      expect(argv, isNot(contains('--cookies')));
+      expect(argv, isNot(contains('--referer')));
+    },
+  );
 
-  test('direct playlists ignore local yt-dlp config and supplied credentials', () async {
-    final fake = _FakeProcess()..closeStreams()..completeExit(1);
-    late List<String> argv;
-    final downloader = YtDlpDownloader(
-      ytDlpPath: 'yt-dlp', ffmpegDir: tmp.path,
-      processStarter: (_, args) async { argv = args; return fake; },
-    );
-    await downloader.start(
-      downloadId: 'yt-1', url: 'https://media.example/watch',
-      outputTemplate: p.join(tmp.path, 'stream.%(ext)s'), directPlaylist: true,
-      cookie: 'session=secret-sentinel', referrer: 'https://media.example/player',
-    ).toList();
-    expect(argv, contains('--ignore-config'));
-    expect(argv, isNot(contains('--cookies')));
-    expect(argv, isNot(contains('--referer')));
-  });
-
-  test('direct playlist spawn errors do not include command-line values', () async {
-    final downloader = YtDlpDownloader(
-      ytDlpPath: 'yt-dlp', ffmpegDir: tmp.path,
-      processStarter: (_, _) async => throw StateError('secret-sentinel'),
-    );
-    final events = await downloader.start(
-      downloadId: 'yt-1', url: 'https://media.example/watch',
-      outputTemplate: p.join(tmp.path, 'stream.%(ext)s'), directPlaylist: true,
-    ).toList();
-    final failed = events.single as DownloadFailed;
-    expect(failed.code, 'yt-dlp-spawn-failed');
-    expect(failed.message, isNot(contains('secret-sentinel')));
-  });
+  test(
+    'direct playlist spawn errors do not include command-line values',
+    () async {
+      final downloader = YtDlpDownloader(
+        ytDlpPath: 'yt-dlp',
+        ffmpegDir: tmp.path,
+        processStarter: (_, _) async => throw StateError('secret-sentinel'),
+      );
+      final events = await downloader
+          .start(
+            downloadId: 'yt-1',
+            url: 'https://media.example/watch',
+            outputTemplate: p.join(tmp.path, 'stream.%(ext)s'),
+            directPlaylist: true,
+          )
+          .toList();
+      final failed = events.single as DownloadFailed;
+      expect(failed.code, 'yt-dlp-spawn-failed');
+      expect(failed.message, isNot(contains('secret-sentinel')));
+    },
+  );
 
   test('a missing binary emits failed with a spawn error', () async {
     final downloader = YtDlpDownloader(
@@ -331,107 +369,131 @@ void main() {
     expect(failed.code, 'yt-dlp-spawn-failed');
   });
 
-  test('a cancel while the finished run drains keeps the finished file',
-      () async {
-    // yt-dlp exited 0 and wrote the final file, but the run is still
-    // draining stdout/stderr. A delete of the row (or a cancel) that
-    // lands in that window must not throw the finished file away: the
-    // process succeeded, and the engine is about to keep the record's
-    // file. Only a run that is really still transferring is wiped.
-    final fake = _FakeProcess();
-    final outDir = Directory(p.join(tmp.path, 'out'))..createSync();
-    final finalFile = File(p.join(outDir.path, 'live.mp4'));
-    final downloader = YtDlpDownloader(
-      ytDlpPath: 'yt-dlp',
-      ffmpegDir: tmp.path,
-      processStarter: (String exe, List<String> args) async => fake,
-    );
-    final events = <DownloadEvent>[];
-    final done = Completer<void>();
-    downloader
-        .start(
-          downloadId: 'dl-1',
-          url: 'https://example.com/live.m3u8',
-          outputTemplate: p.join(outDir.path, 'live.%(ext)s'),
-        )
-        .listen(events.add, onDone: done.complete);
-    await Future<void>.delayed(Duration.zero);
-    await finalFile.writeAsBytes([1, 2, 3]);
-    // Exit 0 with the final file written, but keep the pipes open:
-    // the run is suspended in the drain when the cancel arrives.
-    fake.completeExit(0);
-    await Future<void>.delayed(Duration.zero);
-    unawaited(downloader.cancel('dl-1'));
-    fake.closeStreams();
-    await done.future.timeout(const Duration(seconds: 5));
-    expect(
-      finalFile.existsSync(),
-      isTrue,
-      reason: 'the cancel deleted the file the finished run produced',
-    );
-    expect(
-      events.whereType<DownloadCompleted>(),
-      isEmpty,
-      reason: 'a cancelled run must not also report completion',
-    );
-  });
+  test(
+    'a cancel while the finished run drains keeps the finished file',
+    () async {
+      // yt-dlp exited 0 and wrote the final file, but the run is still
+      // draining stdout/stderr. A delete of the row (or a cancel) that
+      // lands in that window must not throw the finished file away: the
+      // process succeeded, and the engine is about to keep the record's
+      // file. Only a run that is really still transferring is wiped.
+      final fake = _FakeProcess();
+      final outDir = Directory(p.join(tmp.path, 'out'))..createSync();
+      final finalFile = File(p.join(outDir.path, 'live.mp4'));
+      final downloader = YtDlpDownloader(
+        ytDlpPath: 'yt-dlp',
+        ffmpegDir: tmp.path,
+        processStarter: (String exe, List<String> args) async => fake,
+      );
+      final events = <DownloadEvent>[];
+      final done = Completer<void>();
+      downloader
+          .start(
+            downloadId: 'dl-1',
+            url: 'https://example.com/live.m3u8',
+            outputTemplate: p.join(outDir.path, 'live.%(ext)s'),
+          )
+          .listen(events.add, onDone: done.complete);
+      await Future<void>.delayed(Duration.zero);
+      await finalFile.writeAsBytes([1, 2, 3]);
+      // Exit 0 with the final file written, but keep the pipes open:
+      // the run is suspended in the drain when the cancel arrives.
+      fake.completeExit(0);
+      await Future<void>.delayed(Duration.zero);
+      unawaited(downloader.cancel('dl-1'));
+      fake.closeStreams();
+      await done.future.timeout(const Duration(seconds: 5));
+      expect(
+        finalFile.existsSync(),
+        isTrue,
+        reason: 'the cancel deleted the file the finished run produced',
+      );
+      expect(
+        events.whereType<DownloadCompleted>(),
+        isEmpty,
+        reason: 'a cancelled run must not also report completion',
+      );
+    },
+  );
 
   for (final pause in [true, false]) {
-    test('${pause ? 'pause' : 'cancel'} reports a process that does not stop', () async {
-      final fake = _FakeProcess(exitOnSignal: false);
+    test(
+      '${pause ? 'pause' : 'cancel'} reports a process that does not stop',
+      () async {
+        final fake = _FakeProcess(exitOnSignal: false);
+        final downloader = YtDlpDownloader(
+          ytDlpPath: 'yt-dlp',
+          ffmpegDir: tmp.path,
+          processStarter: (_, _) async => fake,
+        );
+        final events = downloader
+            .start(
+              downloadId: 'dl-1',
+              url: 'https://example.com/live.m3u8',
+              outputTemplate: p.join(tmp.path, 'live.%(ext)s'),
+            )
+            .toList();
+        try {
+          final stop = pause
+              ? downloader.pause('dl-1')
+              : downloader.cancel('dl-1');
+          await expectLater(
+            stop.timeout(const Duration(seconds: 4)),
+            throwsA(
+              isA<DownloadError>().having(
+                (e) => e.code,
+                'code',
+                'yt-dlp-stop-timeout',
+              ),
+            ),
+          );
+          expect(downloader.isRunning, isTrue);
+          expect(fake.signals, [ProcessSignal.sigterm, ProcessSignal.sigkill]);
+        } finally {
+          fake.completeExit(137);
+          fake.closeStreams();
+          await events.timeout(const Duration(seconds: 1));
+        }
+        expect(
+          (await events).whereType<DownloadStateChanged>().last.status,
+          pause ? DownloadStatus.paused : DownloadStatus.cancelled,
+        );
+      },
+    );
+  }
+
+  test(
+    'cancel settles even if an exited process leaves its pipes open',
+    () async {
+      final fake = _FakeProcess();
       final downloader = YtDlpDownloader(
         ytDlpPath: 'yt-dlp',
         ffmpegDir: tmp.path,
         processStarter: (_, _) async => fake,
       );
-      final events = downloader.start(
-        downloadId: 'dl-1',
-        url: 'https://example.com/live.m3u8',
-        outputTemplate: p.join(tmp.path, 'live.%(ext)s'),
-      ).toList();
-      try {
-        final stop = pause ? downloader.pause('dl-1') : downloader.cancel('dl-1');
-        await expectLater(
-          stop.timeout(const Duration(seconds: 4)),
-          throwsA(isA<DownloadError>()
-              .having((e) => e.code, 'code', 'yt-dlp-stop-timeout')),
-        );
-        expect(downloader.isRunning, isTrue);
-        expect(fake.signals, [ProcessSignal.sigterm, ProcessSignal.sigkill]);
-      } finally {
-        fake.completeExit(137);
-        fake.closeStreams();
-        await events.timeout(const Duration(seconds: 1));
-      }
-      expect((await events).whereType<DownloadStateChanged>().last.status,
-          pause ? DownloadStatus.paused : DownloadStatus.cancelled);
-    });
-  }
+      final events = downloader
+          .start(
+            downloadId: 'dl-1',
+            url: 'https://example.com/live.m3u8',
+            outputTemplate: p.join(tmp.path, 'live.%(ext)s'),
+          )
+          .toList();
+      addTearDown(fake.closeStreams);
+      fake.completeExit(0);
+      await Future<void>.delayed(Duration.zero);
+      await downloader.cancel('dl-1').timeout(const Duration(seconds: 1));
+      expect(
+        (await events).single,
+        isA<DownloadStateChanged>().having(
+          (event) => event.status,
+          'status',
+          DownloadStatus.cancelled,
+        ),
+      );
+    },
+  );
 
-  test('cancel settles even if an exited process leaves its pipes open',
-      () async {
-    final fake = _FakeProcess();
-    final downloader = YtDlpDownloader(
-      ytDlpPath: 'yt-dlp',
-      ffmpegDir: tmp.path,
-      processStarter: (_, _) async => fake,
-    );
-    final events = downloader.start(
-      downloadId: 'dl-1',
-      url: 'https://example.com/live.m3u8',
-      outputTemplate: p.join(tmp.path, 'live.%(ext)s'),
-    ).toList();
-    addTearDown(fake.closeStreams);
-    fake.completeExit(0);
-    await Future<void>.delayed(Duration.zero);
-    await downloader.cancel('dl-1').timeout(const Duration(seconds: 1));
-    expect((await events).single, isA<DownloadStateChanged>().having(
-      (event) => event.status, 'status', DownloadStatus.cancelled,
-    ));
-  });
-
-  test('a run that exits 0 before shutdown still reports completion',
-      () async {
+  test('a run that exits 0 before shutdown still reports completion', () async {
     // yt-dlp exited 0 and wrote the final file, and the exit code
     // completed — but shutdown lands before _run resumes from it. The
     // shutdown branch used to close the stream with no event at all:
@@ -472,111 +534,111 @@ void main() {
     expect(completed.single.filePath, finalFile.path);
   });
 
-  test('pause kills the process and emits paused, keeping the partial',
-      () async {
-    final fake = await makeFake('yt-dlp', _slowScript);
-    final outDir = Directory(p.join(tmp.path, 'out'))..createSync();
-    final downloader = YtDlpDownloader(
-      ytDlpPath: fake,
-      ffmpegDir: tmp.path,
-    );
-    final events = <DownloadEvent>[];
-    final done = Completer<void>();
-    final stream = downloader.start(
-      downloadId: 'dl-1',
-      url: 'https://example.com/live.m3u8',
-      outputTemplate: p.join(outDir.path, 'live.%(ext)s'),
-    );
-    stream.listen(events.add, onDone: done.complete);
-    // Wait for the first progress event, then pause.
-    await Future<void>.delayed(const Duration(milliseconds: 500));
-    await downloader.pause('dl-1');
-    await done.future.timeout(const Duration(seconds: 10));
-    expect(events.any((e) => e is DownloadProgress), isTrue);
-    final last = events.last;
-    expect(last, isA<DownloadStateChanged>());
-    expect((last as DownloadStateChanged).status, DownloadStatus.paused);
-    expect(File(p.join(outDir.path, 'live.mp4.part')).existsSync(), isTrue);
-    expect(File(p.join(outDir.path, 'live.mp4')).existsSync(), isFalse);
-  });
+  test(
+    'pause kills the process and emits paused, keeping the partial',
+    () async {
+      final fake = await makeFake('yt-dlp', _slowScript);
+      final outDir = Directory(p.join(tmp.path, 'out'))..createSync();
+      final downloader = YtDlpDownloader(ytDlpPath: fake, ffmpegDir: tmp.path);
+      final events = <DownloadEvent>[];
+      final done = Completer<void>();
+      final stream = downloader.start(
+        downloadId: 'dl-1',
+        url: 'https://example.com/live.m3u8',
+        outputTemplate: p.join(outDir.path, 'live.%(ext)s'),
+      );
+      stream.listen(events.add, onDone: done.complete);
+      // Wait for the first progress event, then pause.
+      await Future<void>.delayed(const Duration(milliseconds: 500));
+      await downloader.pause('dl-1');
+      await done.future.timeout(const Duration(seconds: 10));
+      expect(events.any((e) => e is DownloadProgress), isTrue);
+      final last = events.last;
+      expect(last, isA<DownloadStateChanged>());
+      expect((last as DownloadStateChanged).status, DownloadStatus.paused);
+      expect(File(p.join(outDir.path, 'live.mp4.part')).existsSync(), isTrue);
+      expect(File(p.join(outDir.path, 'live.mp4')).existsSync(), isFalse);
+    },
+  );
 
-  test('pausing while the process is still spawning kills the spawned run',
-      () async {
-    final fake = _FakeProcess();
-    final spawned = Completer<void>();
-    final release = Completer<void>();
-    final downloader = YtDlpDownloader(
-      ytDlpPath: 'yt-dlp',
-      ffmpegDir: tmp.path,
-      processStarter: (String exe, List<String> args) async {
-        if (!spawned.isCompleted) {
-          spawned.complete();
-        }
-        await release.future;
-        return fake;
-      },
-    );
-    final events = <DownloadEvent>[];
-    final done = Completer<void>();
-    downloader
-        .start(
-          downloadId: 'dl-1',
-          url: 'https://example.com/live.m3u8',
-          outputTemplate: p.join(tmp.path, 'live.%(ext)s'),
-        )
-        .listen(events.add, onDone: done.complete);
-    await spawned.future;
-    // The process does not exist yet, so there is nothing to kill at
-    // this instant. The pause must still win once it does.
-    final pause = downloader.pause('dl-1');
-    release.complete();
-    // If the pause is lost, the run simply finishes on its own.
-    unawaited(
-      Future<void>.delayed(const Duration(milliseconds: 100)).then((_) {
-        if (!fake.killed) {
-          fake.closeStreams();
-          fake.completeExit(0);
-        }
-      }),
-    );
-    await pause.timeout(const Duration(seconds: 5));
-    await done.future.timeout(const Duration(seconds: 5));
-    expect(fake.killed, isTrue);
-    final state = events.whereType<DownloadStateChanged>().single;
-    expect(state.status, DownloadStatus.paused);
-  });
+  test(
+    'pausing while the process is still spawning kills the spawned run',
+    () async {
+      final fake = _FakeProcess();
+      final spawned = Completer<void>();
+      final release = Completer<void>();
+      final downloader = YtDlpDownloader(
+        ytDlpPath: 'yt-dlp',
+        ffmpegDir: tmp.path,
+        processStarter: (String exe, List<String> args) async {
+          if (!spawned.isCompleted) {
+            spawned.complete();
+          }
+          await release.future;
+          return fake;
+        },
+      );
+      final events = <DownloadEvent>[];
+      final done = Completer<void>();
+      downloader
+          .start(
+            downloadId: 'dl-1',
+            url: 'https://example.com/live.m3u8',
+            outputTemplate: p.join(tmp.path, 'live.%(ext)s'),
+          )
+          .listen(events.add, onDone: done.complete);
+      await spawned.future;
+      // The process does not exist yet, so there is nothing to kill at
+      // this instant. The pause must still win once it does.
+      final pause = downloader.pause('dl-1');
+      release.complete();
+      // If the pause is lost, the run simply finishes on its own.
+      unawaited(
+        Future<void>.delayed(const Duration(milliseconds: 100)).then((_) {
+          if (!fake.killed) {
+            fake.closeStreams();
+            fake.completeExit(0);
+          }
+        }),
+      );
+      await pause.timeout(const Duration(seconds: 5));
+      await done.future.timeout(const Duration(seconds: 5));
+      expect(fake.killed, isTrue);
+      final state = events.whereType<DownloadStateChanged>().single;
+      expect(state.status, DownloadStatus.paused);
+    },
+  );
 
-  test('cancel kills the process without deleting shared output paths',
-      () async {
-    final fake = await makeFake('yt-dlp', _slowScript);
-    final outDir = Directory(p.join(tmp.path, 'out'))..createSync();
-    final unrelated = await File(p.join(outDir.path, 'live.mkv'))
-        .writeAsString('keep this video');
-    final downloader = YtDlpDownloader(
-      ytDlpPath: fake,
-      ffmpegDir: tmp.path,
-    );
-    final events = <DownloadEvent>[];
-    final done = Completer<void>();
-    final stream = downloader.start(
-      downloadId: 'dl-1',
-      url: 'https://example.com/live.m3u8',
-      outputTemplate: p.join(outDir.path, 'live.%(ext)s'),
-    );
-    stream.listen(events.add, onDone: done.complete);
-    await Future<void>.delayed(const Duration(milliseconds: 500));
-    await downloader.cancel('dl-1');
-    await done.future.timeout(const Duration(seconds: 10));
-    final last = events.last;
-    expect(last, isA<DownloadStateChanged>());
-    expect((last as DownloadStateChanged).status, DownloadStatus.cancelled);
-    expect(File(p.join(outDir.path, 'live.mp4.part')).existsSync(), isTrue);
-    expect(File(p.join(outDir.path, 'live.mp4')).existsSync(), isFalse);
-    expect(await unrelated.readAsString(), 'keep this video');
-  });
+  test(
+    'cancel kills the process without deleting shared output paths',
+    () async {
+      final fake = await makeFake('yt-dlp', _slowScript);
+      final outDir = Directory(p.join(tmp.path, 'out'))..createSync();
+      final unrelated = await File(
+        p.join(outDir.path, 'live.mkv'),
+      ).writeAsString('keep this video');
+      final downloader = YtDlpDownloader(ytDlpPath: fake, ffmpegDir: tmp.path);
+      final events = <DownloadEvent>[];
+      final done = Completer<void>();
+      final stream = downloader.start(
+        downloadId: 'dl-1',
+        url: 'https://example.com/live.m3u8',
+        outputTemplate: p.join(outDir.path, 'live.%(ext)s'),
+      );
+      stream.listen(events.add, onDone: done.complete);
+      await Future<void>.delayed(const Duration(milliseconds: 500));
+      await downloader.cancel('dl-1');
+      await done.future.timeout(const Duration(seconds: 10));
+      final last = events.last;
+      expect(last, isA<DownloadStateChanged>());
+      expect((last as DownloadStateChanged).status, DownloadStatus.cancelled);
+      expect(File(p.join(outDir.path, 'live.mp4.part')).existsSync(), isTrue);
+      expect(File(p.join(outDir.path, 'live.mp4')).existsSync(), isFalse);
+      expect(await unrelated.readAsString(), 'keep this video');
+    },
+  );
 
-  test('passes --progress so progress is not suppressed by --print',
-      () async {
+  test('passes --progress so progress is not suppressed by --print', () async {
     final argvFile = File(p.join(tmp.path, 'argv.txt'));
     final script = File(p.join(tmp.path, 'yt-dlp-argv'));
     await script.writeAsString(
@@ -607,10 +669,7 @@ void main() {
   test('two streams render as one monotonic run that completes', () async {
     final fake = await makeFake('yt-dlp', _twoStreamScript);
     final outDir = Directory(p.join(tmp.path, 'out'))..createSync();
-    final downloader = YtDlpDownloader(
-      ytDlpPath: fake,
-      ffmpegDir: tmp.path,
-    );
+    final downloader = YtDlpDownloader(ytDlpPath: fake, ffmpegDir: tmp.path);
     final events = <DownloadEvent>[];
     final done = Completer<void>();
     downloader
@@ -642,8 +701,9 @@ void main() {
     // The two per-stream "finished" lines may both land at 100%; what
     // must not happen is a later *downloading* line dropping below the
     // previous one.
-    final downloading =
-        events.whereType<DownloadProgress>().toList(growable: false);
+    final downloading = events.whereType<DownloadProgress>().toList(
+      growable: false,
+    );
     expect(downloading.length, progresses.length);
     expect(events.whereType<DownloadCompleted>().length, 1);
   });
@@ -651,10 +711,7 @@ void main() {
   test('two streams without a plan never restart at 0%', () async {
     final fake = await makeFake('yt-dlp', _twoStreamNoPlanScript);
     final outDir = Directory(p.join(tmp.path, 'out'))..createSync();
-    final downloader = YtDlpDownloader(
-      ytDlpPath: fake,
-      ffmpegDir: tmp.path,
-    );
+    final downloader = YtDlpDownloader(ytDlpPath: fake, ffmpegDir: tmp.path);
     final events = <DownloadEvent>[];
     final done = Completer<void>();
     downloader
@@ -700,15 +757,14 @@ void main() {
 
   test('starting the same download twice throws', () async {
     final fake = await makeFake('yt-dlp', _slowScript);
-    final downloader = YtDlpDownloader(
-      ytDlpPath: fake,
-      ffmpegDir: tmp.path,
-    );
-    downloader.start(
-      downloadId: 'dl-1',
-      url: 'https://example.com/live.m3u8',
-      outputTemplate: p.join(tmp.path, 'live.%(ext)s'),
-    ).listen((_) {}, onDone: () {});
+    final downloader = YtDlpDownloader(ytDlpPath: fake, ffmpegDir: tmp.path);
+    downloader
+        .start(
+          downloadId: 'dl-1',
+          url: 'https://example.com/live.m3u8',
+          outputTemplate: p.join(tmp.path, 'live.%(ext)s'),
+        )
+        .listen((_) {}, onDone: () {});
     expect(
       () => downloader.start(
         downloadId: 'dl-1',
@@ -721,31 +777,31 @@ void main() {
   });
 
   test(
-      'the output fallback does not mistake an unrelated file for the download',
-      () async {
-    final fake = await makeFake('yt-dlp', _unrelatedOnlyScript);
-    final outDir = Directory(p.join(tmp.path, 'out'))..createSync();
-    final existing = File(p.join(outDir.path, 'live.mp4'))
-      ..writeAsStringSync('not produced by this run');
-    addTearDown(() => expect(existing.readAsStringSync(), 'not produced by this run'));
-    final downloader = YtDlpDownloader(
-      ytDlpPath: fake,
-      ffmpegDir: tmp.path,
-    );
-    final events = <DownloadEvent>[];
-    final done = Completer<void>();
-    downloader
-        .start(
-          downloadId: 'dl-1',
-          url: 'https://example.com/live.m3u8',
-          outputTemplate: p.join(outDir.path, 'live.%(ext)s'),
-        )
-        .listen(events.add, onDone: done.complete);
-    await done.future.timeout(const Duration(seconds: 10));
-    expect(events.length, 1);
-    final failed = events.single as DownloadFailed;
-    expect(failed.code, 'yt-dlp-no-output');
-  });
+    'the output fallback does not mistake an unrelated file for the download',
+    () async {
+      final fake = await makeFake('yt-dlp', _unrelatedOnlyScript);
+      final outDir = Directory(p.join(tmp.path, 'out'))..createSync();
+      final existing = File(p.join(outDir.path, 'live.mp4'))
+        ..writeAsStringSync('not produced by this run');
+      addTearDown(
+        () => expect(existing.readAsStringSync(), 'not produced by this run'),
+      );
+      final downloader = YtDlpDownloader(ytDlpPath: fake, ffmpegDir: tmp.path);
+      final events = <DownloadEvent>[];
+      final done = Completer<void>();
+      downloader
+          .start(
+            downloadId: 'dl-1',
+            url: 'https://example.com/live.m3u8',
+            outputTemplate: p.join(outDir.path, 'live.%(ext)s'),
+          )
+          .listen(events.add, onDone: done.complete);
+      await done.future.timeout(const Duration(seconds: 10));
+      expect(events.length, 1);
+      final failed = events.single as DownloadFailed;
+      expect(failed.code, 'yt-dlp-no-output');
+    },
+  );
 
   group('probe', () {
     late _FakeProcess fake;
@@ -800,8 +856,7 @@ void main() {
       );
     });
 
-    test('probe returns metadata and formats for a supported URL',
-        () async {
+    test('probe returns metadata and formats for a supported URL', () async {
       fake.addStdout(probeJson());
       fake.closeStreams();
       fake.completeExit(0);
@@ -834,15 +889,20 @@ void main() {
       expect(args.last, 'https://www.youtube.com/watch?v=xyz');
     });
 
-    test('probe preserves UTF-8 metadata despite malformed diagnostic bytes', () async {
-      fake.addStdout(probeJson().replaceFirst('Test video', 'Bản nhạc — 日本語'));
-      fake.addStderrBytes([0xff, 0x0a]);
-      fake.closeStreams();
-      fake.completeExit(0);
-      final result = await downloader.probe(url: 'https://example.com/video');
-      expect(result.supported, isTrue, reason: result.errorMessage);
-      expect(result.title, 'Bản nhạc — 日本語');
-    });
+    test(
+      'probe preserves UTF-8 metadata despite malformed diagnostic bytes',
+      () async {
+        fake.addStdout(
+          probeJson().replaceFirst('Test video', 'Bản nhạc — 日本語'),
+        );
+        fake.addStderrBytes([0xff, 0x0a]);
+        fake.closeStreams();
+        fake.completeExit(0);
+        final result = await downloader.probe(url: 'https://example.com/video');
+        expect(result.supported, isTrue, reason: result.errorMessage);
+        expect(result.title, 'Bản nhạc — 日本語');
+      },
+    );
 
     test('probe maps an unsupported URL to supported false', () async {
       fake.addStderr('ERROR: Unsupported URL: https://example.com/page');
@@ -872,9 +932,7 @@ void main() {
       fake.addStderr('ERROR: unable to download video data');
       fake.closeStreams();
       fake.completeExit(1);
-      final result = await downloader.probe(
-        url: 'https://example.com/video',
-      );
+      final result = await downloader.probe(url: 'https://example.com/video');
       expect(result.supported, isFalse);
       expect(result.errorCode, 'yt-dlp-probe-failed');
       expect(result.errorMessage, contains('unable to download video data'));
@@ -954,8 +1012,7 @@ void main() {
       expect(calls.single.last, 'https://www.youtube.com/watch?v=xyz');
     });
 
-    test('probe passes no --js-runtimes when none is configured',
-        () async {
+    test('probe passes no --js-runtimes when none is configured', () async {
       fake.addStdout(probeJson());
       fake.closeStreams();
       fake.completeExit(0);
@@ -963,46 +1020,48 @@ void main() {
       expect(calls.single, isNot(contains('--js-runtimes')));
     });
 
-    test('probe writes cookies to a temp Netscape file and deletes it',
-        () async {
-      String? cookiePath;
-      String? cookieContent;
-      downloader = YtDlpDownloader(
-        ytDlpPath: 'yt-dlp',
-        ffmpegDir: tmp.path,
-        processStarter: (String exe, List<String> args) async {
-          calls.add(args);
-          final index = args.indexOf('--cookies');
-          if (index != -1) {
-            cookiePath = args[index + 1];
-            cookieContent = File(cookiePath!).readAsStringSync();
-          }
-          fake.addStdout(probeJson());
-          fake.closeStreams();
-          fake.completeExit(0);
-          return fake;
-        },
-      );
-      final result = await downloader.probe(
-        url: 'https://www.youtube.com/watch?v=xyz',
-        cookie: 'session=abc123; theme=dark',
-        referrer: 'https://www.youtube.com/watch?v=xyz',
-      );
-      expect(result.supported, isTrue);
-      expect(cookiePath, isNotNull);
-      expect(
-        cookieContent,
-        '# Netscape HTTP Cookie File\n'
-        '.www.youtube.com\tTRUE\t/\tTRUE\t0\tsession\tabc123\n'
-        '.www.youtube.com\tTRUE\t/\tTRUE\t0\ttheme\tdark\n',
-      );
-      expect(File(cookiePath!).existsSync(), isFalse);
-      expect(Directory(p.dirname(cookiePath!)).existsSync(), isFalse);
-      final args = calls.single;
-      expect(args, contains('--cookies'));
-      expect(args, contains('--referer'));
-      expect(args, contains('https://www.youtube.com/watch?v=xyz'));
-    });
+    test(
+      'probe writes cookies to a temp Netscape file and deletes it',
+      () async {
+        String? cookiePath;
+        String? cookieContent;
+        downloader = YtDlpDownloader(
+          ytDlpPath: 'yt-dlp',
+          ffmpegDir: tmp.path,
+          processStarter: (String exe, List<String> args) async {
+            calls.add(args);
+            final index = args.indexOf('--cookies');
+            if (index != -1) {
+              cookiePath = args[index + 1];
+              cookieContent = File(cookiePath!).readAsStringSync();
+            }
+            fake.addStdout(probeJson());
+            fake.closeStreams();
+            fake.completeExit(0);
+            return fake;
+          },
+        );
+        final result = await downloader.probe(
+          url: 'https://www.youtube.com/watch?v=xyz',
+          cookie: 'session=abc123; theme=dark',
+          referrer: 'https://www.youtube.com/watch?v=xyz',
+        );
+        expect(result.supported, isTrue);
+        expect(cookiePath, isNotNull);
+        expect(
+          cookieContent,
+          '# Netscape HTTP Cookie File\n'
+          '.www.youtube.com\tTRUE\t/\tTRUE\t0\tsession\tabc123\n'
+          '.www.youtube.com\tTRUE\t/\tTRUE\t0\ttheme\tdark\n',
+        );
+        expect(File(cookiePath!).existsSync(), isFalse);
+        expect(Directory(p.dirname(cookiePath!)).existsSync(), isFalse);
+        final args = calls.single;
+        expect(args, contains('--cookies'));
+        expect(args, contains('--referer'));
+        expect(args, contains('https://www.youtube.com/watch?v=xyz'));
+      },
+    );
 
     test('probe scrubs the cookies path from error messages', () async {
       String? cookiePath;
@@ -1035,45 +1094,46 @@ void main() {
       expect(calls.length, 2);
     });
 
-    test('probe retries without cookies when the cookie run fails with a format error',
-        () async {
-      final first = _FakeProcess();
-      final second = _FakeProcess();
-      downloader = YtDlpDownloader(
-        ytDlpPath: 'yt-dlp',
-        ffmpegDir: tmp.path,
-        processStarter: (String exe, List<String> args) async {
-          calls.add(args);
-          if (calls.length == 1) {
-            first.addStderr(
-              'ERROR: [youtube] xyz: Requested format is not available. '
-              'Use --list-formats for a list of available formats',
-            );
-            first.closeStreams();
-            first.completeExit(1);
-            return first;
-          }
-          second.addStdout(probeJson());
-          second.closeStreams();
-          second.completeExit(0);
-          return second;
-        },
-      );
-      final result = await downloader.probe(
-        url: 'https://www.youtube.com/watch?v=xyz',
-        cookie: 'session=abc123',
-        referrer: 'https://www.youtube.com/watch?v=xyz',
-      );
-      expect(result.supported, isTrue);
-      expect(result.title, 'Test video');
-      expect(calls.length, 2);
-      expect(calls.first, contains('--cookies'));
-      expect(calls.last, isNot(contains('--cookies')));
-      expect(calls.last, contains('--referer'));
-    });
+    test(
+      'probe retries without cookies when the cookie run fails with a format error',
+      () async {
+        final first = _FakeProcess();
+        final second = _FakeProcess();
+        downloader = YtDlpDownloader(
+          ytDlpPath: 'yt-dlp',
+          ffmpegDir: tmp.path,
+          processStarter: (String exe, List<String> args) async {
+            calls.add(args);
+            if (calls.length == 1) {
+              first.addStderr(
+                'ERROR: [youtube] xyz: Requested format is not available. '
+                'Use --list-formats for a list of available formats',
+              );
+              first.closeStreams();
+              first.completeExit(1);
+              return first;
+            }
+            second.addStdout(probeJson());
+            second.closeStreams();
+            second.completeExit(0);
+            return second;
+          },
+        );
+        final result = await downloader.probe(
+          url: 'https://www.youtube.com/watch?v=xyz',
+          cookie: 'session=abc123',
+          referrer: 'https://www.youtube.com/watch?v=xyz',
+        );
+        expect(result.supported, isTrue);
+        expect(result.title, 'Test video');
+        expect(calls.length, 2);
+        expect(calls.first, contains('--cookies'));
+        expect(calls.last, isNot(contains('--cookies')));
+        expect(calls.last, contains('--referer'));
+      },
+    );
 
-    test('probe reports the first error when the retry also fails',
-        () async {
+    test('probe reports the first error when the retry also fails', () async {
       final first = _FakeProcess();
       final second = _FakeProcess();
       downloader = YtDlpDownloader(
@@ -1126,9 +1186,7 @@ void main() {
       fake.addStderr('ERROR: unable to download video data');
       fake.closeStreams();
       fake.completeExit(1);
-      final result = await downloader.probe(
-        url: 'https://example.com/video',
-      );
+      final result = await downloader.probe(url: 'https://example.com/video');
       expect(result.supported, isFalse);
       expect(result.errorCode, 'yt-dlp-probe-failed');
       expect(calls.length, 1);
@@ -1214,8 +1272,7 @@ void main() {
       expect(args.last, 'https://www.youtube.com/watch?v=xyz');
     });
 
-    test('start deletes the cookie file when the download completes',
-        () async {
+    test('start deletes the cookie file when the download completes', () async {
       final fake = _FakeProcess();
       String? cookiePath;
       final outDir = Directory(p.join(tmp.path, 'out'))..createSync();
@@ -1246,8 +1303,7 @@ void main() {
       expect(Directory(p.dirname(cookiePath!)).existsSync(), isFalse);
     });
 
-    test('start deletes the cookie file when the download is paused',
-        () async {
+    test('start deletes the cookie file when the download is paused', () async {
       final fake = _FakeProcess();
       String? cookiePath;
       final outDir = Directory(p.join(tmp.path, 'out'))..createSync();
@@ -1284,63 +1340,64 @@ void main() {
       expect(Directory(p.dirname(cookiePath!)).existsSync(), isFalse);
     });
 
-    test('start retries without cookies when the cookie run fails with a format error',
-        () async {
-      final first = _FakeProcess();
-      final second = _FakeProcess();
-      final calls = <List<String>>[];
-      String? cookiePath;
-      final outDir = Directory(p.join(tmp.path, 'out'))..createSync();
-      final finalPath = p.join(outDir.path, 'live.mp4');
-      File(finalPath).writeAsStringSync('x');
-      final downloader = YtDlpDownloader(
-        ytDlpPath: 'yt-dlp',
-        ffmpegDir: tmp.path,
-        processStarter: (String exe, List<String> args) async {
-          calls.add(args);
-          final index = args.indexOf('--cookies');
-          if (index != -1) cookiePath = args[index + 1];
-          if (calls.length == 1) {
-            first.addStderr(
-              'ERROR: [youtube] xyz: Requested format is not available. '
-              'Use --list-formats for a list of available formats',
+    test(
+      'start retries without cookies when the cookie run fails with a format error',
+      () async {
+        final first = _FakeProcess();
+        final second = _FakeProcess();
+        final calls = <List<String>>[];
+        String? cookiePath;
+        final outDir = Directory(p.join(tmp.path, 'out'))..createSync();
+        final finalPath = p.join(outDir.path, 'live.mp4');
+        File(finalPath).writeAsStringSync('x');
+        final downloader = YtDlpDownloader(
+          ytDlpPath: 'yt-dlp',
+          ffmpegDir: tmp.path,
+          processStarter: (String exe, List<String> args) async {
+            calls.add(args);
+            final index = args.indexOf('--cookies');
+            if (index != -1) cookiePath = args[index + 1];
+            if (calls.length == 1) {
+              first.addStderr(
+                'ERROR: [youtube] xyz: Requested format is not available. '
+                'Use --list-formats for a list of available formats',
+              );
+              first.closeStreams();
+              first.completeExit(1);
+              return first;
+            }
+            second.addStdout(
+              '[download]  10.0% of  100.00MiB at  1.00MiB/s ETA 01:30',
             );
-            first.closeStreams();
-            first.completeExit(1);
-            return first;
-          }
-          second.addStdout(
-            '[download]  10.0% of  100.00MiB at  1.00MiB/s ETA 01:30',
-          );
-          second.addStdout(finalPath);
-          second.closeStreams();
-          second.completeExit(0);
-          return second;
-        },
-      );
-      final events = await downloader
-          .start(
-            downloadId: 'dl-1',
-            url: 'https://www.youtube.com/watch?v=xyz',
-            outputTemplate: p.join(outDir.path, 'live.%(ext)s'),
-            format: '137+bestaudio',
-            cookie: 'session=abc123',
-            referrer: 'https://www.youtube.com/watch?v=xyz',
-          )
-          .toList();
-      expect(events.last, isA<DownloadCompleted>());
-      expect(calls.length, 2);
-      expect(calls.first, contains('--cookies'));
-      expect(calls.last, isNot(contains('--cookies')));
-      expect(calls.last, contains('-f'));
-      expect(calls.last[calls.last.indexOf('-f') + 1], '137+bestaudio');
-      expect(calls.last, contains('--referer'));
-      expect(cookiePath, isNotNull);
-      expect(File(cookiePath!).existsSync(), isFalse);
-    });
+            second.addStdout(finalPath);
+            second.closeStreams();
+            second.completeExit(0);
+            return second;
+          },
+        );
+        final events = await downloader
+            .start(
+              downloadId: 'dl-1',
+              url: 'https://www.youtube.com/watch?v=xyz',
+              outputTemplate: p.join(outDir.path, 'live.%(ext)s'),
+              format: '137+bestaudio',
+              cookie: 'session=abc123',
+              referrer: 'https://www.youtube.com/watch?v=xyz',
+            )
+            .toList();
+        expect(events.last, isA<DownloadCompleted>());
+        expect(calls.length, 2);
+        expect(calls.first, contains('--cookies'));
+        expect(calls.last, isNot(contains('--cookies')));
+        expect(calls.last, contains('-f'));
+        expect(calls.last[calls.last.indexOf('-f') + 1], '137+bestaudio');
+        expect(calls.last, contains('--referer'));
+        expect(cookiePath, isNotNull);
+        expect(File(cookiePath!).existsSync(), isFalse);
+      },
+    );
 
-    test('start reports the first error when the retry also fails',
-        () async {
+    test('start reports the first error when the retry also fails', () async {
       final first = _FakeProcess();
       final second = _FakeProcess();
       final calls = <List<String>>[];
@@ -1376,10 +1433,7 @@ void main() {
       expect(events.length, 1);
       final failed = events.single as DownloadFailed;
       expect(failed.code, 'yt-dlp-failed');
-      expect(
-        failed.message,
-        contains('Requested format is not available'),
-      );
+      expect(failed.message, contains('Requested format is not available'));
       expect(calls.length, 2);
     });
 
@@ -1438,10 +1492,7 @@ void main() {
           .toList();
       expect(events.length, 1);
       final failed = events.single as DownloadFailed;
-      expect(
-        failed.message,
-        contains('Requested format is not available'),
-      );
+      expect(failed.message, contains('Requested format is not available'));
       expect(calls.length, 1);
     });
   });
@@ -1472,7 +1523,11 @@ void main() {
       cookieHeader: 'a=b',
       url: Uri.parse('http://example.com/video'),
     );
-    expect(content, '# Netscape HTTP Cookie File\n' '.example.com\tTRUE\t/\tFALSE\t0\ta\tb\n');
+    expect(
+      content,
+      '# Netscape HTTP Cookie File\n'
+      '.example.com\tTRUE\t/\tFALSE\t0\ta\tb\n',
+    );
   });
 
   test('buildNetscapeCookies keeps equals signs in values', () {
@@ -1480,25 +1535,31 @@ void main() {
       cookieHeader: 'token=abc=def',
       url: Uri.parse('https://example.com/'),
     );
-    expect(content, '# Netscape HTTP Cookie File\n' '.example.com\tTRUE\t/\tTRUE\t0\ttoken\tabc=def\n');
+    expect(
+      content,
+      '# Netscape HTTP Cookie File\n'
+      '.example.com\tTRUE\t/\tTRUE\t0\ttoken\tabc=def\n',
+    );
   });
 
-  test('scrubCookieMaterial replaces the cookies path and redacts Cookie headers',
-      () {
-    expect(
-      scrubCookieMaterial(
-        'ERROR: could not read /tmp/pdm-cookies-abc/cookies.txt',
-        '/tmp/pdm-cookies-abc/cookies.txt',
-      ),
-      'ERROR: could not read <cookies-file>',
-    );
-    expect(
-      scrubCookieMaterial('request headers: Cookie: session=abc123', null),
-      'request headers: Cookie: <redacted>',
-    );
-    expect(
-      scrubCookieMaterial('ERROR: something else', null),
-      'ERROR: something else',
-    );
-  });
+  test(
+    'scrubCookieMaterial replaces the cookies path and redacts Cookie headers',
+    () {
+      expect(
+        scrubCookieMaterial(
+          'ERROR: could not read /tmp/pdm-cookies-abc/cookies.txt',
+          '/tmp/pdm-cookies-abc/cookies.txt',
+        ),
+        'ERROR: could not read <cookies-file>',
+      );
+      expect(
+        scrubCookieMaterial('request headers: Cookie: session=abc123', null),
+        'request headers: Cookie: <redacted>',
+      );
+      expect(
+        scrubCookieMaterial('ERROR: something else', null),
+        'ERROR: something else',
+      );
+    },
+  );
 }

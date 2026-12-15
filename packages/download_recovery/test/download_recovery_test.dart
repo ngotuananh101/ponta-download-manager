@@ -138,47 +138,94 @@ DownloadRecord makeRecord({
 void main() {
   group('DownloadStore', () {
     for (final hasStreamKind in [false, true]) {
-      test('migrates v4 download records (stream_kind exists: $hasStreamKind)', () async {
-        final temp = await Directory.systemTemp.createTemp('pdm-stream-record-');
-        addTearDown(() => temp.delete(recursive: true));
-        final path = p.join(temp.path, 'pdm.db');
-        final initial = DownloadStore.open(path);
-        initial.upsertDownload(makeRecord(directory: temp.path));
-        initial.close();
-        final db = sqlite3.open(path);
-        try {
-          if (!hasStreamKind) db.execute('ALTER TABLE downloads DROP COLUMN stream_kind');
-          db.userVersion = 4;
-        } finally {
-          db.close();
-        }
-        final migrated = DownloadStore.open(path);
-        try {
-          expect(migrated.getDownload('dl-1'), makeRecord(directory: temp.path));
-          final record = DownloadRecord(
-            id: 'yt-1', url: 'https://media.example/manifest', fileName: 'stream',
-            directory: temp.path, streamKind: StreamKind.dash,
+      test(
+        'migrates v4 download records (stream_kind exists: $hasStreamKind)',
+        () async {
+          final temp = await Directory.systemTemp.createTemp(
+            'pdm-stream-record-',
           );
-          migrated.upsertDownload(record.copyWith(status: DownloadStatus.paused));
-        } finally {
-          migrated.close();
-        }
-        final reopened = DownloadStore.open(path);
-        addTearDown(reopened.close);
-        expect(reopened.getDownload('yt-1')!.streamKind, StreamKind.dash);
-        expect(reopened.getDownload('yt-1')!.status, DownloadStatus.paused);
-      });
+          addTearDown(() => temp.delete(recursive: true));
+          final path = p.join(temp.path, 'pdm.db');
+          final initial = DownloadStore.open(path);
+          initial.upsertDownload(makeRecord(directory: temp.path));
+          initial.close();
+          final db = sqlite3.open(path);
+          try {
+            if (!hasStreamKind) {
+              db.execute('ALTER TABLE downloads DROP COLUMN stream_kind');
+            }
+            db.userVersion = 4;
+          } finally {
+            db.close();
+          }
+          final migrated = DownloadStore.open(path);
+          try {
+            expect(
+              migrated.getDownload('dl-1'),
+              makeRecord(directory: temp.path),
+            );
+            final record = DownloadRecord(
+              id: 'yt-1',
+              url: 'https://media.example/manifest',
+              fileName: 'stream',
+              directory: temp.path,
+              streamKind: StreamKind.dash,
+            );
+            migrated.upsertDownload(
+              record.copyWith(status: DownloadStatus.paused),
+            );
+          } finally {
+            migrated.close();
+          }
+          final reopened = DownloadStore.open(path);
+          addTearDown(reopened.close);
+          expect(reopened.getDownload('yt-1')!.streamKind, StreamKind.dash);
+          expect(reopened.getDownload('yt-1')!.status, DownloadStatus.paused);
+        },
+      );
     }
+
+    test('migrates v5 without changing existing downloads', () {
+      final dir = Directory.systemTemp.createTempSync('pdm-v5-');
+      addTearDown(() => dir.deleteSync(recursive: true));
+      final path = p.join(dir.path, 'pdm.db');
+      final record = makeRecord(directory: dir.path);
+      DownloadStore.open(path)
+        ..upsertDownload(record)
+        ..close();
+      final db = sqlite3.open(path);
+      if (db
+          .select('PRAGMA table_info(downloads)')
+          .any((row) => row['name'] == 'stream_height')) {
+        db.execute('ALTER TABLE downloads DROP COLUMN stream_height');
+      }
+      db.userVersion = 5;
+      db.close();
+      final migrated = DownloadStore.open(path);
+      expect(migrated.getDownload(record.id), record);
+      migrated.close();
+      final check = sqlite3.open(path);
+      addTearDown(check.close);
+      expect(
+        check.select('PRAGMA table_info(downloads)').map((row) => row['name']),
+        contains('stream_height'),
+      );
+    });
 
     test('reads a download record with an unknown stream kind', () async {
       final temp = await Directory.systemTemp.createTemp('pdm-stream-record-');
       addTearDown(() => temp.delete(recursive: true));
       final path = p.join(temp.path, 'pdm.db');
       final record = makeRecord(directory: temp.path);
-      DownloadStore.open(path)..upsertDownload(record)..close();
+      DownloadStore.open(path)
+        ..upsertDownload(record)
+        ..close();
       final db = sqlite3.open(path);
       try {
-        db.execute('UPDATE downloads SET stream_kind = ? WHERE id = ?', ['future', record.id]);
+        db.execute('UPDATE downloads SET stream_kind = ? WHERE id = ?', [
+          'future',
+          record.id,
+        ]);
       } finally {
         db.close();
       }
@@ -227,18 +274,15 @@ void main() {
       final store = DownloadStore.inMemory();
       addTearDown(store.close);
       final record = makeRecord(
-        mirrors: [
-          'http://127.0.0.1:9/m1.bin',
-          'http://127.0.0.1:9/m2.bin',
-        ],
+        mirrors: ['http://127.0.0.1:9/m1.bin', 'http://127.0.0.1:9/m2.bin'],
         tags: ['iso', 'large'],
       );
       store.upsertDownload(record);
       final read = store.getDownload('dl-1')!;
-      expect(
-        read.mirrors,
-        ['http://127.0.0.1:9/m1.bin', 'http://127.0.0.1:9/m2.bin'],
-      );
+      expect(read.mirrors, [
+        'http://127.0.0.1:9/m1.bin',
+        'http://127.0.0.1:9/m2.bin',
+      ]);
       expect(read.tags, ['iso', 'large']);
     });
 
@@ -302,10 +346,7 @@ void main() {
       expect(read.hasOwnedPartialPath, isFalse);
       expect(read.overwrite, isFalse);
       store.upsertDownload(
-        read.copyWith(
-          mirrors: ['http://127.0.0.1:9/m.bin'],
-          tags: ['iso'],
-        ),
+        read.copyWith(mirrors: ['http://127.0.0.1:9/m.bin'], tags: ['iso']),
       );
       final reread = store.getDownload('dl-1')!;
       expect(reread.mirrors, ['http://127.0.0.1:9/m.bin']);
@@ -319,16 +360,19 @@ void main() {
         final path = p.join(dir.path, 'pdm-$missingColumn.db');
         final partialPath = p.join(dir.path, 'owned.partial');
         final store = DownloadStore.open(path);
-        store.upsertDownload(makeRecord(downloadedBytes: 12).copyWith(
-          partialPath: partialPath,
-          overwrite: true,
-        ));
+        store.upsertDownload(
+          makeRecord(
+            downloadedBytes: 12,
+          ).copyWith(partialPath: partialPath, overwrite: true),
+        );
         store.close();
 
         // An older binary resets the version without removing the columns.
         final downgraded = sqlite3.open(path);
         if (missingColumn) {
-          downgraded.execute('ALTER TABLE downloads DROP COLUMN overwrite_destination');
+          downgraded.execute(
+            'ALTER TABLE downloads DROP COLUMN overwrite_destination',
+          );
         }
         downgraded.userVersion = 2;
         downgraded.close();
@@ -345,7 +389,7 @@ void main() {
         }
         final migrated = sqlite3.open(path);
         try {
-          expect(migrated.userVersion, 5);
+          expect(migrated.userVersion, 6);
         } finally {
           migrated.close();
         }
@@ -416,10 +460,7 @@ void main() {
       expect(read.hasOwnedPartialPath, isFalse);
       expect(read.overwrite, isFalse);
       store.upsertDownload(
-        read.copyWith(
-          mirrors: ['http://127.0.0.1:9/m.bin'],
-          tags: ['iso'],
-        ),
+        read.copyWith(mirrors: ['http://127.0.0.1:9/m.bin'], tags: ['iso']),
       );
       final reread = store.getDownload('dl-1')!;
       expect(reread.mirrors, ['http://127.0.0.1:9/m.bin']);
@@ -509,10 +550,7 @@ void main() {
       expect(record.totalBytes, 1024);
       expect(record.eTag, '"v1"');
       final segments = store.getSegments('dl-1');
-      expect(
-        segments.fold(0, (sum, s) => sum + s.downloaded),
-        1024,
-      );
+      expect(segments.fold(0, (sum, s) => sum + s.downloaded), 1024);
     });
 
     test('tracking keeps the stored mirrors and tags', () async {
@@ -529,10 +567,7 @@ void main() {
       final writer = CheckpointWriter(store);
       addTearDown(writer.dispose);
       store.upsertDownload(
-        makeRecord(
-          mirrors: ['http://127.0.0.1:9/m.bin'],
-          tags: ['iso'],
-        ),
+        makeRecord(mirrors: ['http://127.0.0.1:9/m.bin'], tags: ['iso']),
       );
       final transport = _FakeTransport(data: bytesOf(1024));
       final sink = _MemorySink();
@@ -581,12 +616,7 @@ void main() {
       // Tags and priority changed after tracking started, the way
       // addTag and setPriority write straight to the store.
       final current = store.getDownload('dl-1')!;
-      store.upsertDownload(
-        current.copyWith(
-          tags: ['iso'],
-          priority: 1,
-        ),
-      );
+      store.upsertDownload(current.copyWith(tags: ['iso'], priority: 1));
       writer.flush();
       final record = store.getDownload('dl-1')!;
       expect(record.tags, ['iso']);
@@ -629,48 +659,50 @@ void main() {
       expect(store.getDownload('dl-1')!.status, DownloadStatus.paused);
     });
 
-    test('does not report completed before the download is finalized',
-        () async {
-      final tempDir = await Directory.systemTemp.createTemp(
-        'pdm-recovery-test-',
-      );
-      addTearDown(() async {
-        if (await tempDir.exists()) {
-          await tempDir.delete(recursive: true);
-        }
-      });
-      final store = DownloadStore.inMemory();
-      addTearDown(store.close);
-      final writer = CheckpointWriter(store);
-      addTearDown(writer.dispose);
-      final transport = _FakeTransport(data: bytesOf(1024));
-      final sink = _MemorySink();
-      final task = DownloadTask(
-        transport: transport,
-        sink: sink,
-        url: Uri.parse('http://example.test/f.bin'),
-        id: 'dl-1',
-        maxConnections: 2,
-        retryDelay: const Duration(milliseconds: 10),
-      );
-      writer.track(task, directory: tempDir.path, fileName: 'f.bin');
-      await task.run();
-      await Future<void>.delayed(const Duration(milliseconds: 50));
-      // The task reports completion before the sink rename, so the
-      // store must not say completed yet: the final file does not
-      // exist at this point. Completion is finalized by complete(),
-      // which the engine calls from the scheduler's post-rename
-      // completed event.
-      final before = store.getDownload('dl-1')!;
-      expect(before.status, DownloadStatus.downloading);
-      expect(before.downloadedBytes, 1024);
-      expect(() => writer.complete('missing'), returnsNormally);
-      writer.complete('dl-1');
-      final after = store.getDownload('dl-1')!;
-      expect(after.status, DownloadStatus.completed);
-      expect(after.downloadedBytes, 1024);
-      expect(after.totalBytes, 1024);
-    });
+    test(
+      'does not report completed before the download is finalized',
+      () async {
+        final tempDir = await Directory.systemTemp.createTemp(
+          'pdm-recovery-test-',
+        );
+        addTearDown(() async {
+          if (await tempDir.exists()) {
+            await tempDir.delete(recursive: true);
+          }
+        });
+        final store = DownloadStore.inMemory();
+        addTearDown(store.close);
+        final writer = CheckpointWriter(store);
+        addTearDown(writer.dispose);
+        final transport = _FakeTransport(data: bytesOf(1024));
+        final sink = _MemorySink();
+        final task = DownloadTask(
+          transport: transport,
+          sink: sink,
+          url: Uri.parse('http://example.test/f.bin'),
+          id: 'dl-1',
+          maxConnections: 2,
+          retryDelay: const Duration(milliseconds: 10),
+        );
+        writer.track(task, directory: tempDir.path, fileName: 'f.bin');
+        await task.run();
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+        // The task reports completion before the sink rename, so the
+        // store must not say completed yet: the final file does not
+        // exist at this point. Completion is finalized by complete(),
+        // which the engine calls from the scheduler's post-rename
+        // completed event.
+        final before = store.getDownload('dl-1')!;
+        expect(before.status, DownloadStatus.downloading);
+        expect(before.downloadedBytes, 1024);
+        expect(() => writer.complete('missing'), returnsNormally);
+        writer.complete('dl-1');
+        final after = store.getDownload('dl-1')!;
+        expect(after.status, DownloadStatus.completed);
+        expect(after.downloadedBytes, 1024);
+        expect(after.totalBytes, 1024);
+      },
+    );
 
     test('reports a failed finalization instead of completed', () async {
       final tempDir = await Directory.systemTemp.createTemp(
@@ -808,10 +840,7 @@ void main() {
       await waitFor(() => task.downloadedBytes > 0);
       task.pause();
       writer.flush();
-      expect(
-        store.getDownload('dl-1')!.downloadedBytes,
-        task.downloadedBytes,
-      );
+      expect(store.getDownload('dl-1')!.downloadedBytes, task.downloadedBytes);
       task.cancel();
       await run;
     });
@@ -969,28 +998,38 @@ void main() {
     });
   });
 
-  test('flush before segment planning preserves the existing checkpoint', () async {
-    final store = DownloadStore.inMemory();
-    addTearDown(store.close);
-    final writer = CheckpointWriter(store);
-    addTearDown(writer.dispose);
-    store.saveCheckpoint(makeRecord(downloadedBytes: 50).copyWith(eTag: '"old"'), [
-      const SegmentRecord(
-        downloadId: 'dl-1', segmentId: 0, start: 0, end: 1023, downloaded: 50,
-      ),
-    ]);
-    final task = DownloadTask(
-      transport: _FakeTransport(data: bytesOf(1024)),
-      sink: _MemorySink(),
-      url: Uri.parse('http://example.test/f.bin'),
-      id: 'dl-1',
-    );
-    writer.track(task, directory: '/tmp', fileName: 'f.bin');
-    writer.flush();
-    expect(store.getSegments('dl-1').map((s) => s.downloaded), [50]);
-    expect(store.getDownload('dl-1')!.downloadedBytes, 50);
-    expect(store.getDownload('dl-1')!.eTag, '"old"');
-  });
+  test(
+    'flush before segment planning preserves the existing checkpoint',
+    () async {
+      final store = DownloadStore.inMemory();
+      addTearDown(store.close);
+      final writer = CheckpointWriter(store);
+      addTearDown(writer.dispose);
+      store.saveCheckpoint(
+        makeRecord(downloadedBytes: 50).copyWith(eTag: '"old"'),
+        [
+          const SegmentRecord(
+            downloadId: 'dl-1',
+            segmentId: 0,
+            start: 0,
+            end: 1023,
+            downloaded: 50,
+          ),
+        ],
+      );
+      final task = DownloadTask(
+        transport: _FakeTransport(data: bytesOf(1024)),
+        sink: _MemorySink(),
+        url: Uri.parse('http://example.test/f.bin'),
+        id: 'dl-1',
+      );
+      writer.track(task, directory: '/tmp', fileName: 'f.bin');
+      writer.flush();
+      expect(store.getSegments('dl-1').map((s) => s.downloaded), [50]);
+      expect(store.getDownload('dl-1')!.downloadedBytes, 50);
+      expect(store.getDownload('dl-1')!.eTag, '"old"');
+    },
+  );
 
   group('Recovery', () {
     late Directory tempDir;
@@ -1008,10 +1047,7 @@ void main() {
     test('resumes a consistent partial download', () async {
       final store = DownloadStore.inMemory();
       addTearDown(store.close);
-      final record = makeRecord(
-        directory: tempDir.path,
-        downloadedBytes: 512,
-      );
+      final record = makeRecord(directory: tempDir.path, downloadedBytes: 512);
       store.saveCheckpoint(record, [
         const SegmentRecord(
           downloadId: 'dl-1',
@@ -1028,9 +1064,9 @@ void main() {
           downloaded: 0,
         ),
       ]);
-      await File(p.join(tempDir.path, 'f.bin.partial')).writeAsBytes(
-        bytesOf(512),
-      );
+      await File(
+        p.join(tempDir.path, 'f.bin.partial'),
+      ).writeAsBytes(bytesOf(512));
       final decisions = Recovery(store).reconcile();
       expect(decisions.length, 1);
       expect(decisions[0].action, RecoveryAction.resume);
@@ -1059,27 +1095,29 @@ void main() {
           downloaded: 800,
         ),
       ]);
-      await File(p.join(tempDir.path, 'f.bin.partial')).writeAsBytes(
-        bytesOf(512),
-      );
+      await File(
+        p.join(tempDir.path, 'f.bin.partial'),
+      ).writeAsBytes(bytesOf(512));
       final decisions = Recovery(store).reconcile();
       expect(decisions[0].action, RecoveryAction.restart);
       expect(decisions[0].reason, contains('inconsistent'));
     });
 
-    test('restarts when segments are unknown for a segmented download',
-        () async {
-      final store = DownloadStore.inMemory();
-      addTearDown(store.close);
-      store.upsertDownload(
-        makeRecord(directory: tempDir.path, downloadedBytes: 512),
-      );
-      await File(p.join(tempDir.path, 'f.bin.partial')).writeAsBytes(
-        bytesOf(512),
-      );
-      final decisions = Recovery(store).reconcile();
-      expect(decisions[0].action, RecoveryAction.restart);
-    });
+    test(
+      'restarts when segments are unknown for a segmented download',
+      () async {
+        final store = DownloadStore.inMemory();
+        addTearDown(store.close);
+        store.upsertDownload(
+          makeRecord(directory: tempDir.path, downloadedBytes: 512),
+        );
+        await File(
+          p.join(tempDir.path, 'f.bin.partial'),
+        ).writeAsBytes(bytesOf(512));
+        final decisions = Recovery(store).reconcile();
+        expect(decisions[0].action, RecoveryAction.restart);
+      },
+    );
 
     test('resumes a single-stream download without segments', () async {
       final store = DownloadStore.inMemory();
@@ -1091,9 +1129,9 @@ void main() {
           maxConnections: 1,
         ),
       );
-      await File(p.join(tempDir.path, 'f.bin.partial')).writeAsBytes(
-        bytesOf(512),
-      );
+      await File(
+        p.join(tempDir.path, 'f.bin.partial'),
+      ).writeAsBytes(bytesOf(512));
       final decisions = Recovery(store).reconcile();
       expect(decisions[0].action, RecoveryAction.resume);
       expect(decisions[0].segments.length, 1);
@@ -1101,50 +1139,63 @@ void main() {
       expect(decisions[0].segments[0].end, isNull);
     });
 
-    test('does not adopt an existing destination for an unstarted row', () async {
-      final store = DownloadStore.inMemory();
-      addTearDown(store.close);
-      final record = makeRecord(directory: tempDir.path, totalBytes: -1);
-      store.upsertDownload(record);
-      await File(record.destinationPath).writeAsBytes([9]);
-      await File(record.partialPath).writeAsBytes([8]);
+    test(
+      'does not adopt an existing destination for an unstarted row',
+      () async {
+        final store = DownloadStore.inMemory();
+        addTearDown(store.close);
+        final record = makeRecord(directory: tempDir.path, totalBytes: -1);
+        store.upsertDownload(record);
+        await File(record.destinationPath).writeAsBytes([9]);
+        await File(record.partialPath).writeAsBytes([8]);
 
-      expect(Recovery(store).reconcile().single.action, isNot(RecoveryAction.complete));
-      expect(store.getDownload(record.id)!.status, DownloadStatus.paused);
-      expect(await File(record.destinationPath).readAsBytes(), [9]);
-      expect(await File(record.partialPath).readAsBytes(), [8]);
-    });
+        expect(
+          Recovery(store).reconcile().single.action,
+          isNot(RecoveryAction.complete),
+        );
+        expect(store.getDownload(record.id)!.status, DownloadStatus.paused);
+        expect(await File(record.destinationPath).readAsBytes(), [9]);
+        expect(await File(record.partialPath).readAsBytes(), [8]);
+      },
+    );
 
-    test('reconciles publication interrupted before removing the work link',
-        () async {
-      final store = DownloadStore.inMemory();
-      addTearDown(store.close);
-      final record = makeRecord(
-        directory: tempDir.path,
-        status: DownloadStatus.downloading,
-        downloadedBytes: 1024,
-      ).copyWith(partialPath: p.join(tempDir.path, '.pdm-work.partial'));
-      final data = bytesOf(1024);
-      await File(record.partialPath).writeAsBytes(data);
-      final link = await Process.run(
-        'ln', [record.partialPath, record.destinationPath],
-      );
-      expect(link.exitCode, 0, reason: '${link.stderr}');
-      store.saveCheckpoint(record, [
-        const SegmentRecord(
-          downloadId: 'dl-1',
-          segmentId: 0,
-          start: 0,
-          end: 1023,
-          downloaded: 1024,
-        ),
-      ]);
+    test(
+      'reconciles publication interrupted before removing the work link',
+      () async {
+        final store = DownloadStore.inMemory();
+        addTearDown(store.close);
+        final record = makeRecord(
+          directory: tempDir.path,
+          status: DownloadStatus.downloading,
+          downloadedBytes: 1024,
+        ).copyWith(partialPath: p.join(tempDir.path, '.pdm-work.partial'));
+        final data = bytesOf(1024);
+        await File(record.partialPath).writeAsBytes(data);
+        final link = await Process.run('ln', [
+          record.partialPath,
+          record.destinationPath,
+        ]);
+        expect(link.exitCode, 0, reason: '${link.stderr}');
+        store.saveCheckpoint(record, [
+          const SegmentRecord(
+            downloadId: 'dl-1',
+            segmentId: 0,
+            start: 0,
+            end: 1023,
+            downloaded: 1024,
+          ),
+        ]);
 
-      expect(Recovery(store).reconcile().single.action, RecoveryAction.complete);
-      expect(store.getDownload(record.id)!.status, DownloadStatus.completed);
-      expect(await File(record.partialPath).exists(), isFalse);
-      expect(await File(record.destinationPath).readAsBytes(), data);
-    }, skip: !(Platform.isLinux || Platform.isMacOS));
+        expect(
+          Recovery(store).reconcile().single.action,
+          RecoveryAction.complete,
+        );
+        expect(store.getDownload(record.id)!.status, DownloadStatus.completed);
+        expect(await File(record.partialPath).exists(), isFalse);
+        expect(await File(record.destinationPath).readAsBytes(), data);
+      },
+      skip: !(Platform.isLinux || Platform.isMacOS),
+    );
 
     test('matching destination size alone does not prove completion', () async {
       final store = DownloadStore.inMemory();
@@ -1162,7 +1213,11 @@ void main() {
       final record = makeRecord(directory: tempDir.path, downloadedBytes: 512);
       store.saveCheckpoint(record, [
         const SegmentRecord(
-          downloadId: 'dl-1', segmentId: 0, start: 0, end: 1023, downloaded: 512,
+          downloadId: 'dl-1',
+          segmentId: 0,
+          start: 0,
+          end: 1023,
+          downloaded: 512,
         ),
       ]);
       await File(record.destinationPath).writeAsBytes(bytesOf(1024));
@@ -1174,9 +1229,7 @@ void main() {
     test('marks a corrupt record unrecoverable', () {
       final store = DownloadStore.inMemory();
       addTearDown(store.close);
-      store.upsertDownload(
-        makeRecord(directory: tempDir.path, url: ''),
-      );
+      store.upsertDownload(makeRecord(directory: tempDir.path, url: ''));
       final decisions = Recovery(store).reconcile();
       expect(decisions[0].action, RecoveryAction.unrecoverable);
     });
@@ -1196,25 +1249,14 @@ void main() {
         retryDelay: const Duration(milliseconds: 10),
         resumeETag: '"v1"',
         resumeFrom: const [
-          SegmentProgress(
-            segmentId: 0,
-            start: 0,
-            end: 1023,
-            downloaded: 512,
-          ),
+          SegmentProgress(segmentId: 0, start: 0, end: 1023, downloaded: 512),
         ],
       );
       final info = await task.run();
       expect(info.status, DownloadStatus.completed);
       expect(sink.bytes, data);
-      expect(
-        transport.openedRanges.map((r) => r.start).toList(),
-        [512],
-      );
-      expect(
-        transport.openedRanges.map((r) => r.end).toList(),
-        [1023],
-      );
+      expect(transport.openedRanges.map((r) => r.start).toList(), [512]);
+      expect(transport.openedRanges.map((r) => r.end).toList(), [1023]);
       expect(task.segments.length, 1);
       expect(task.segments[0].downloaded, 1024);
     });
@@ -1233,9 +1275,7 @@ void main() {
         retryDelay: const Duration(milliseconds: 10),
       );
       final run = task.run();
-      await waitFor(
-        () => task.segments.any((s) => s.downloaded > 0),
-      );
+      await waitFor(() => task.segments.any((s) => s.downloaded > 0));
       expect(task.segments.length, 2);
       expect(
         task.segments.fold(0, (sum, s) => sum + s.downloaded),

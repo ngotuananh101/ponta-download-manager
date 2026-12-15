@@ -49,8 +49,8 @@ class ThumbnailService {
     this._cacheDir,
     ProcessRunner? runProcess,
     Future<ExternalTools> Function()? resolveTools,
-  })  : _runProcess = runProcess ?? _defaultRunProcess,
-        _resolveTools = resolveTools ?? ExternalTools.resolve;
+  }) : _runProcess = runProcess ?? _defaultRunProcess,
+       _resolveTools = resolveTools ?? ExternalTools.resolve;
 
   final Future<ExternalTools> Function() _resolveTools;
 

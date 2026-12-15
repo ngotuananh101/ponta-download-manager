@@ -33,8 +33,9 @@ Future<void> openDialog(
 }
 
 void main() {
-  testWidgets('shows the file name and an unchecked delete-file box',
-      (tester) async {
+  testWidgets('shows the file name and an unchecked delete-file box', (
+    tester,
+  ) async {
     DeleteDownloadDecision? decision;
     await openDialog(tester, onResult: (d) => decision = d);
     expect(find.text('Delete download'), findsOneWidget);
@@ -44,8 +45,9 @@ void main() {
     expect(decision, isNull);
   });
 
-  testWidgets('Delete keeps the file when the box is unchecked',
-      (tester) async {
+  testWidgets('Delete keeps the file when the box is unchecked', (
+    tester,
+  ) async {
     DeleteDownloadDecision? decision;
     await openDialog(tester, onResult: (d) => decision = d);
     await tester.tap(find.text('Delete'));
@@ -54,8 +56,9 @@ void main() {
     expect(decision!.deleteFile, isFalse);
   });
 
-  testWidgets('Delete deletes the file when the box is checked',
-      (tester) async {
+  testWidgets('Delete deletes the file when the box is checked', (
+    tester,
+  ) async {
     DeleteDownloadDecision? decision;
     await openDialog(tester, onResult: (d) => decision = d);
     await tester.tap(find.byType(Checkbox));
@@ -74,8 +77,9 @@ void main() {
     expect(decision, isNull);
   });
 
-  testWidgets('bulk delete names the count and the plural box label',
-      (tester) async {
+  testWidgets('bulk delete names the count and the plural box label', (
+    tester,
+  ) async {
     DeleteDownloadDecision? decision;
     await openDialog(
       tester,
@@ -94,12 +98,9 @@ void main() {
     for (final action in [false, true, null]) {
       expect(deleteFileWithoutAsking(action, hasFinishedFile: false), isFalse);
     }
-    expect(deleteFileWithoutAsking(false,
-      hasFinishedFile: true), isFalse);
-    expect(deleteFileWithoutAsking(true,
-      hasFinishedFile: true), isTrue);
+    expect(deleteFileWithoutAsking(false, hasFinishedFile: true), isFalse);
+    expect(deleteFileWithoutAsking(true, hasFinishedFile: true), isTrue);
     // Only "ask" leaves the decision to the dialog.
-    expect(deleteFileWithoutAsking(null,
-      hasFinishedFile: true), isNull);
+    expect(deleteFileWithoutAsking(null, hasFinishedFile: true), isNull);
   });
 }

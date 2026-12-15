@@ -48,9 +48,9 @@ Future<DeleteDownloadDecision?> showDeleteDownloadDialog({
           ),
           PdmDialogButton.primary(
             label: 'Delete',
-            onPressed: () => Navigator.of(context).pop(
-              DeleteDownloadDecision(deleteFile: deleteFile),
-            ),
+            onPressed: () =>
+                Navigator.of(context)
+                    .pop(DeleteDownloadDecision(deleteFile: deleteFile)),
           ),
         ],
         child: Column(
@@ -71,8 +71,7 @@ Future<DeleteDownloadDecision?> showDeleteDownloadDialog({
                 style: AppTextSize.xs.textStyle(),
               ),
               value: deleteFile,
-              onChanged: (value) =>
-                  setState(() => deleteFile = value ?? false),
+              onChanged: (value) => setState(() => deleteFile = value ?? false),
               controlAffinity: ListTileControlAffinity.leading,
               dense: true,
               visualDensity: VisualDensity.compact,

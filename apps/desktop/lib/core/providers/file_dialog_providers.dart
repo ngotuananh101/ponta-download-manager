@@ -16,7 +16,8 @@ final downloadDirectoryResolverProvider = Provider<String Function()>(
 /// provider so tests can answer the picker instead of opening a
 /// real dialog.
 final directoryPickerProvider = Provider<Future<String?> Function()>(
-  (ref) => () => FilePicker.getDirectoryPath(),
+  (ref) =>
+      () => FilePicker.getDirectoryPath(),
 );
 
 /// Asks the user where to save a text file and writes it there.
@@ -26,19 +27,14 @@ final directoryPickerProvider = Provider<Future<String?> Function()>(
 ///
 /// file_picker 13's `saveFile` takes the bytes and writes the file
 /// itself; it no longer hands back a path for the caller to write to.
-typedef SaveTextFile = Future<bool> Function(
-  String fileName,
-  String contents,
-);
+typedef SaveTextFile = Future<bool> Function(String fileName, String contents);
 
 final saveFileProvider = Provider<SaveTextFile>(
   (ref) => (fileName, contents) async {
     final uri = await FilePicker.saveFile(
       fileName: fileName,
       bytes: Uint8List.fromList(utf8.encode(contents)),
-      mimeType: fileName.endsWith('.json')
-          ? 'application/json'
-          : 'text/plain',
+      mimeType: fileName.endsWith('.json') ? 'application/json' : 'text/plain',
     );
     return uri != null;
   },

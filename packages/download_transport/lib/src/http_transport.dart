@@ -143,15 +143,17 @@ class HttpTransport implements DownloadTransport {
   }) async* {
     final requestHeaders = <String, String>{...?headers};
     if (start != null) {
-      requestHeaders['range'] =
-          end != null ? 'bytes=$start-$end' : 'bytes=$start-';
+      requestHeaders['range'] = end != null
+          ? 'bytes=$start-$end'
+          : 'bytes=$start-';
     }
     if (ifRange != null) {
       requestHeaders['if-range'] = ifRange;
     }
     final response = await _openResponse(url, requestHeaders);
     if (response.statusCode == HttpStatus.partialContent) {
-      final violation = expectedFinalUrl != null &&
+      final violation =
+          expectedFinalUrl != null &&
               _finalUrl(url, response) != expectedFinalUrl
           ? 'Server answered 206 from a different resource URL'
           : _contentRangeViolation(
@@ -304,7 +306,10 @@ class HttpTransport implements DownloadTransport {
     try {
       return await _request('GET', url, headers: headers);
     } on TimeoutException {
-      throw DownloadError('timeout', 'Timed out waiting for HTTP headers: $url');
+      throw DownloadError(
+        'timeout',
+        'Timed out waiting for HTTP headers: $url',
+      );
     } on SocketException catch (e) {
       throw DownloadError('network', e.message);
     } on HttpException catch (e) {
@@ -333,29 +338,42 @@ class HttpTransport implements DownloadTransport {
       // compressed body whose Content-Length no longer matches it.
       request.headers.set('accept-encoding', 'identity');
       headers?.forEach(request.headers.set);
-      _log.fine('HTTP $method $url range=${headers?['range'] ?? 'none'} '
-          'cookiePresent=${headers?.containsKey('cookie') ?? false} '
-          'referrerPresent=${headers?.containsKey('referer') ?? false}');
+      _log.fine(
+        'HTTP $method $url range=${headers?['range'] ?? 'none'} '
+        'cookiePresent=${headers?.containsKey('cookie') ?? false} '
+        'referrerPresent=${headers?.containsKey('referer') ?? false}',
+      );
       final response = await request.close();
       // A response that races the timeout still owns a body to release.
       if (timedOut) await _discard(response);
       return response;
     }
 
-    final response = await send().timeout(requestTimeout, onTimeout: () {
-      timedOut = true;
-      activeRequest?.abort();
-      throw TimeoutException('Timed out waiting for HTTP headers', requestTimeout);
-    });
+    final response = await send().timeout(
+      requestTimeout,
+      onTimeout: () {
+        timedOut = true;
+        activeRequest?.abort();
+        throw TimeoutException(
+          'Timed out waiting for HTTP headers',
+          requestTimeout,
+        );
+      },
+    );
     final type = response.headers.contentType?.mimeType;
-    _log.fine('HTTP $method response: status=${response.statusCode} '
-        'finalUrl=${_finalUrl(url, response)} redirects=${response.redirects.length} '
-        'contentType=$type contentLength=${response.headers.contentLength} '
-        'contentRange=${response.headers['content-range']} '
-        'acceptRanges=${response.headers['accept-ranges']}');
-    if (method == 'GET' && (type == 'text/html' || type == 'application/xhtml+xml')) {
-      _log.warning('HTTP GET returned HTML, which may be a landing, login, or challenge page; '
-          'an HTTP 200 is not proof that the intended file was served');
+    _log.fine(
+      'HTTP $method response: status=${response.statusCode} '
+      'finalUrl=${_finalUrl(url, response)} redirects=${response.redirects.length} '
+      'contentType=$type contentLength=${response.headers.contentLength} '
+      'contentRange=${response.headers['content-range']} '
+      'acceptRanges=${response.headers['accept-ranges']}',
+    );
+    if (method == 'GET' &&
+        (type == 'text/html' || type == 'application/xhtml+xml')) {
+      _log.warning(
+        'HTTP GET returned HTML, which may be a landing, login, or challenge page; '
+        'an HTTP 200 is not proof that the intended file was served',
+      );
     }
     return response;
   }
@@ -412,7 +430,9 @@ class HttpTransport implements DownloadTransport {
       statusCode: response.statusCode,
       contentLength: contentLength >= 0 ? contentLength : null,
       supportsRange: (headers['accept-ranges'] ?? const <String>[]).any(
-        (field) => field.split(',').any((unit) => unit.trim().toLowerCase() == 'bytes'),
+        (field) => field
+            .split(',')
+            .any((unit) => unit.trim().toLowerCase() == 'bytes'),
       ),
       eTag: headers.value('etag'),
       lastModified: headers.value('last-modified'),
@@ -486,11 +506,7 @@ class HttpTransport implements DownloadTransport {
     return _parseContentRange(contentRange)?.$3;
   }
 
-  Never _throwForStatus(
-    Uri url,
-    int statusCode, {
-    String? retryAfterHeader,
-  }) {
+  Never _throwForStatus(Uri url, int statusCode, {String? retryAfterHeader}) {
     throw DownloadError(
       'http-$statusCode',
       'HTTP $statusCode for $url',

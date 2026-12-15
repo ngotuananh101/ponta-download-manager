@@ -92,8 +92,7 @@ class DownloadRepositoryImpl implements DownloadRepository {
   Future<Either<Failure, Unit>> deleteDownload(
     String id, {
     bool deleteFile = false,
-  }) =>
-      _act(() => _datasource.deleteDownload(id, deleteFile: deleteFile));
+  }) => _act(() => _datasource.deleteDownload(id, deleteFile: deleteFile));
 
   @override
   Future<Either<Failure, Unit>> deleteFile(String id) =>
@@ -130,14 +129,11 @@ class DownloadRepositoryImpl implements DownloadRepository {
       _guard(() => _datasource.verifyFile(id));
 
   @override
-  Future<Either<Failure, Unit>> setGlobalBandwidthLimit(
-    int? bytesPerSecond,
-  ) => _act(() => _datasource.setGlobalBandwidthLimit(bytesPerSecond));
+  Future<Either<Failure, Unit>> setGlobalBandwidthLimit(int? bytesPerSecond) =>
+      _act(() => _datasource.setGlobalBandwidthLimit(bytesPerSecond));
 
   @override
-  Future<Either<Failure, List<DownloadSegment>>> getSegments(
-    String id,
-  ) =>
+  Future<Either<Failure, List<DownloadSegment>>> getSegments(String id) =>
       _guard(() => _datasource.getSegments(id));
 
   Future<Either<Failure, Unit>> _act(Future<void> Function() call) =>

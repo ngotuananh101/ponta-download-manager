@@ -34,11 +34,15 @@ void main() {
     var notifications = 0;
     service.status.addListener(() => notifications++);
     service.setEnabled(true);
-    expect(service.status.state,
-        const SystemLogState(active: true, error: null));
+    expect(
+      service.status.state,
+      const SystemLogState(active: true, error: null),
+    );
     service.setEnabled(false);
-    expect(service.status.state,
-        const SystemLogState(active: false, error: null));
+    expect(
+      service.status.state,
+      const SystemLogState(active: false, error: null),
+    );
     expect(notifications, 2);
   });
 
@@ -65,21 +69,25 @@ void main() {
     Directory(service.filePath).deleteSync();
     service.setEnabled(false);
     service.setEnabled(true);
-    expect(service.status.state,
-        const SystemLogState(active: true, error: null));
+    expect(
+      service.status.state,
+      const SystemLogState(active: true, error: null),
+    );
   });
 
-  test('dispose with a queued failing write does not notify a disposed status',
-      () async {
-    service.setEnabled(true);
-    blockWrites();
-    // Queue the failing write, then dispose before the queue drains.
-    log.info('write this');
-    await expectLater(service.dispose(), completes);
-    // The failure still updates the service state for later reads.
-    expect(service.state.active, isFalse);
-    expect(service.state.error, contains('Could not write system log'));
-    // Disposing again is safe and does not touch the released notifier.
-    await service.dispose();
-  });
+  test(
+    'dispose with a queued failing write does not notify a disposed status',
+    () async {
+      service.setEnabled(true);
+      blockWrites();
+      // Queue the failing write, then dispose before the queue drains.
+      log.info('write this');
+      await expectLater(service.dispose(), completes);
+      // The failure still updates the service state for later reads.
+      expect(service.state.active, isFalse);
+      expect(service.state.error, contains('Could not write system log'));
+      // Disposing again is safe and does not touch the released notifier.
+      await service.dispose();
+    },
+  );
 }

@@ -48,8 +48,12 @@ void main() {
 
       restore.showFromTray();
 
-      expect(window.calls.take(4).toList(),
-        ['restore', 'show', 'focus', 'scheduleFrame']);
+      expect(window.calls.take(4).toList(), [
+        'restore',
+        'show',
+        'focus',
+        'scheduleFrame',
+      ]);
       restore.dispose();
     });
   });

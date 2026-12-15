@@ -26,8 +26,7 @@ void main() {
   });
 
   group('connectIpcChannel', () {
-    test('a TCP server and client round-trip through the port file',
-        () async {
+    test('a TCP server and client round-trip through the port file', () async {
       final temp = await Directory.systemTemp.createTemp('pdm-ipc-tcp-');
       addTearDown(() => temp.delete(recursive: true));
       final socketPath = '${temp.path}/engine.sock';
@@ -46,15 +45,11 @@ void main() {
       addTearDown(transport.close);
       addTearDown(server.close);
       final tcp = transport as LoopbackTcpTransport;
-      await File(
-        portFilePath(socketPath),
-      ).writeAsString('${tcp.boundPort}');
+      await File(portFilePath(socketPath)).writeAsString('${tcp.boundPort}');
 
       final client = await IpcClient.connect(
-        channelFactory: () => connectIpcChannel(
-          socketPath: socketPath,
-          isWindows: true,
-        ),
+        channelFactory: () =>
+            connectIpcChannel(socketPath: socketPath, isWindows: true),
         token: 'tok',
       );
       addTearDown(client.close);
@@ -69,8 +64,7 @@ void main() {
       expect(engine.calls, ['create:http://127.0.0.1:9/f.bin']);
     });
 
-    test('throws a clear error on Windows when no port file exists',
-        () async {
+    test('throws a clear error on Windows when no port file exists', () async {
       final temp = await Directory.systemTemp.createTemp('pdm-ipc-tcp-');
       addTearDown(() => temp.delete(recursive: true));
       await expectLater(

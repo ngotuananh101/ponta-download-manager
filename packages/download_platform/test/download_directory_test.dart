@@ -224,8 +224,9 @@ void main() {
     });
 
     test('falls back when user-dirs.dirs is not UTF-8', () {
-      File(p.join(temp.path, 'user-dirs.dirs'))
-          .writeAsBytesSync([0xff, 0xfe, 0x2f, 0x78, 0x0a]);
+      File(
+        p.join(temp.path, 'user-dirs.dirs'),
+      ).writeAsBytesSync([0xff, 0xfe, 0x2f, 0x78, 0x0a]);
       expect(
         defaultDownloadDirectory(environment: env(), isWindows: false),
         '/home/me/Downloads',
@@ -236,8 +237,9 @@ void main() {
       final tempHome = Directory.systemTemp.createTempSync('pdm-home');
       addTearDown(() => tempHome.deleteSync(recursive: true));
       Directory(p.join(tempHome.path, '.config')).createSync();
-      File(p.join(tempHome.path, '.config', 'user-dirs.dirs'))
-          .writeAsStringSync('XDG_DOWNLOAD_DIR="\$HOME/tai"\n');
+      File(
+        p.join(tempHome.path, '.config', 'user-dirs.dirs'),
+      ).writeAsStringSync('XDG_DOWNLOAD_DIR="\$HOME/tai"\n');
       expect(
         defaultDownloadDirectory(
           environment: {'HOME': tempHome.path},
@@ -263,18 +265,11 @@ void main() {
     // goes through the windowsDownloads seam, so a broken SHGetKnownFolderPath
     // binding (DLL resolution, GUID layout, COM apartment) would pass CI and
     // then silently fall back on a user's machine.
-    test(
-      'windowsKnownDownloads resolves an absolute path',
-      () {
-        final resolved = windowsKnownDownloads();
-        expect(resolved, isNotNull);
-        expect(p.windows.isAbsolute(resolved!), isTrue);
-        expect(
-          defaultDownloadDirectory(),
-          p.windows.normalize(resolved),
-        );
-      },
-      testOn: 'windows',
-    );
+    test('windowsKnownDownloads resolves an absolute path', () {
+      final resolved = windowsKnownDownloads();
+      expect(resolved, isNotNull);
+      expect(p.windows.isAbsolute(resolved!), isTrue);
+      expect(defaultDownloadDirectory(), p.windows.normalize(resolved));
+    }, testOn: 'windows');
   });
 }

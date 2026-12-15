@@ -191,3 +191,38 @@ test('scanAndSend reports media when the context is valid', () => {
     delete globalThis.document;
   }
 });
+
+test('only the active source gets intrinsic dimensions, even after a duplicate', () => {
+  const video = Object.assign(el('video', {}, [
+    el('source', {src: 'v.mp4', label: '480p'}), el('source', {src: 'alt.mp4', label: '720p'}),
+    el('source', {src: 's.mp4', size: '360'}), el('source', {src: 'unknown.mp4', label: '4K'}),
+  ]), {currentSrc: 'https://example.com/page/v.mp4', videoWidth: 1920, videoHeight: 1080});
+  const rows = collectMedia(fakeDoc([el('video', {src: 'v.mp4'}), video,
+    el('audio', {}, [el('source', {src: 'x.mp3', size: '128'})])]));
+  assert.deepEqual(rows.map(({fileName, width, height}) => [fileName, width, height]), [
+    ['v.mp4', 1920, 1080], ['alt.mp4', undefined, 720], ['s.mp4', undefined, 360],
+    ['unknown.mp4', undefined, undefined], ['x.mp3', undefined, undefined],
+  ]);
+});
+
+test('debounced metadata events publish changed dimensions but skip identical scans', () => {
+  const video = el('video', {src: 'movie.mp4'});
+  const doc = fakeDoc([video]);
+  const events = {}, timers = [], messages = [];
+  doc.addEventListener = (type, fn) => { events[type] = fn; };
+  require('node:vm').runInNewContext(require('node:fs').readFileSync(require.resolve('../content.js'), 'utf8'), {
+    document: doc, URL, chrome: {runtime: {id: 'test', sendMessage: (m) => messages.push(m)}},
+    setTimeout: (fn) => timers.push(fn),
+  });
+  assert.equal(messages[0].items[0].height, undefined);
+  assert.equal(typeof events.loadedmetadata, 'function');
+  Object.assign(video, {videoWidth: 1280, videoHeight: 720, currentSrc: 'https://example.com/page/movie.mp4'});
+  events.loadedmetadata({target: video});
+  events.resize({target: video});
+  assert.equal(timers.length, 1);
+  timers.shift()();
+  assert.equal(messages[1].items[0].height, 720);
+  events.resize({target: video});
+  timers.shift()();
+  assert.equal(messages.length, 2);
+});

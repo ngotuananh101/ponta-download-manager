@@ -138,10 +138,7 @@ class _AppHeaderState extends State<AppHeader> {
 
   Widget _buildBrand(ColorScheme colorScheme) {
     return Padding(
-      padding: const EdgeInsets.only(
-        left: AppSpacing.s3,
-        right: AppSpacing.s2,
-      ),
+      padding: const EdgeInsets.only(left: AppSpacing.s3, right: AppSpacing.s2),
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
@@ -149,21 +146,20 @@ class _AppHeaderState extends State<AppHeader> {
             'assets/images/icon.png',
             width: 16,
             height: 16,
-            errorBuilder: (context, error, stackTrace) => Icon(
-              Icons.download,
-              size: 16,
-              color: colorScheme.onSurface,
-            ),
+            errorBuilder: (context, error, stackTrace) =>
+                Icon(Icons.download, size: 16, color: colorScheme.onSurface),
           ),
           const SizedBox(width: AppSpacing.s2),
-          Flexible(child: Text(
-            'Ponta Download Manager',
-            overflow: TextOverflow.ellipsis,
-            style: AppTextSize.xs.textStyle(
-              weight: AppFontWeight.bold,
-              color: colorScheme.onSurface,
+          Flexible(
+            child: Text(
+              'Ponta Download Manager',
+              overflow: TextOverflow.ellipsis,
+              style: AppTextSize.xs.textStyle(
+                weight: AppFontWeight.bold,
+                color: colorScheme.onSurface,
+              ),
             ),
-          )),
+          ),
         ],
       ),
     );
@@ -222,8 +218,8 @@ class _WindowControlButtonState extends State<_WindowControlButton> {
     final colorScheme = Theme.of(context).colorScheme;
     final bgColor = _isHovering
         ? (widget.isClose
-            ? colorScheme.error
-            : colorScheme.surfaceContainerHighest)
+              ? colorScheme.error
+              : colorScheme.surfaceContainerHighest)
         : Colors.transparent;
     final iconColor = _isHovering
         ? (widget.isClose ? colorScheme.onError : colorScheme.onSurface)

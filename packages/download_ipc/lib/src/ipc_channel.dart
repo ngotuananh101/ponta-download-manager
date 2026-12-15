@@ -136,10 +136,7 @@ class IpcChannel {
           _incoming.add(decoded);
         }
       } else {
-        _sendError(
-          IpcErrorCode.invalidMessage,
-          'Message is not a JSON object',
-        );
+        _sendError(IpcErrorCode.invalidMessage, 'Message is not a JSON object');
       }
     } on FormatException catch (e) {
       _sendError(IpcErrorCode.invalidMessage, e.message);

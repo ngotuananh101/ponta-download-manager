@@ -5,34 +5,51 @@ import 'package:download_external/src/external_tool_process.dart';
 import 'package:test/test.dart';
 
 void main() {
-  test('health check times out when an exited tool leaves its stdout open', () async {
-    final process = _ProbeProcess();
-    addTearDown(process.closeOutput);
-    process.exit.complete(0);
-    await expectLater(
-      runExternalToolProcess('fixture', ['--version'],
+  test(
+    'health check times out when an exited tool leaves its stdout open',
+    () async {
+      final process = _ProbeProcess();
+      addTearDown(process.closeOutput);
+      process.exit.complete(0);
+      await expectLater(
+        runExternalToolProcess(
+          'fixture',
+          ['--version'],
           timeout: const Duration(milliseconds: 40),
-          startProcess: (_, _) async => process).timeout(const Duration(seconds: 1)),
-      throwsA(isA<TimeoutException>().having((e) => e.message, 'message',
-          'Tool health check timed out')),
-    );
-    expect(process.outputCancelled, isTrue);
-  });
+          startProcess: (_, _) async => process,
+        ).timeout(const Duration(seconds: 1)),
+        throwsA(
+          isA<TimeoutException>().having(
+            (e) => e.message,
+            'message',
+            'Tool health check timed out',
+          ),
+        ),
+      );
+      expect(process.outputCancelled, isTrue);
+    },
+  );
 
-  test('health check terminates a tool whose startup completes after timeout', () async {
-    final process = _ProbeProcess();
-    addTearDown(process.closeOutput);
-    final starting = Completer<Process>();
-    await expectLater(
-      runExternalToolProcess('fixture', ['--version'],
+  test(
+    'health check terminates a tool whose startup completes after timeout',
+    () async {
+      final process = _ProbeProcess();
+      addTearDown(process.closeOutput);
+      final starting = Completer<Process>();
+      await expectLater(
+        runExternalToolProcess(
+          'fixture',
+          ['--version'],
           timeout: const Duration(milliseconds: 40),
-          startProcess: (_, _) => starting.future),
-      throwsA(isA<TimeoutException>()),
-    );
-    starting.complete(process);
-    await Future<void>.delayed(Duration.zero);
-    expect(process.lastSignal, ProcessSignal.sigkill);
-  });
+          startProcess: (_, _) => starting.future,
+        ),
+        throwsA(isA<TimeoutException>()),
+      );
+      starting.complete(process);
+      await Future<void>.delayed(Duration.zero);
+      expect(process.lastSignal, ProcessSignal.sigkill);
+    },
+  );
 }
 
 class _ProbeProcess implements Process {

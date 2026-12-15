@@ -42,8 +42,7 @@ Filesystem     1K-blocks    Used Available Use% Mounted on
       expect(DiskSpaceService.parsePowerShellFree(''), isNull);
     });
 
-    test('windowsDriveLetter takes the drive letter of a Windows path',
-        () {
+    test('windowsDriveLetter takes the drive letter of a Windows path', () {
       expect(
         DiskSpaceService.windowsDriveLetter(r'C:\Users\anhnt\Downloads'),
         'C',

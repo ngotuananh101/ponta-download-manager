@@ -3,8 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:pdm/app/app_header.dart';
 
 void main() {
-  testWidgets('AppHeader shows the title and window controls',
-      (tester) async {
+  testWidgets('AppHeader shows the title and window controls', (tester) async {
     await tester.pumpWidget(
       const MaterialApp(home: Scaffold(body: AppHeader())),
     );
@@ -15,8 +14,9 @@ void main() {
     expect(find.byTooltip('Close'), findsOneWidget);
   });
 
-  testWidgets('AppHeader keeps the window controls at the right edge',
-      (tester) async {
+  testWidgets('AppHeader keeps the window controls at the right edge', (
+    tester,
+  ) async {
     tester.view.physicalSize = const Size(950, 650);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.resetPhysicalSize);
@@ -31,12 +31,15 @@ void main() {
     // window edge.
     expect(tester.getRect(find.byType(AppHeader)).right, 950);
     expect(tester.getRect(find.byTooltip('Close')).right, 950);
-    expect(tester.getRect(find.byTooltip('Minimize')).left,
-        950 - kWindowCaptionButtonWidth * 3);
+    expect(
+      tester.getRect(find.byTooltip('Minimize')).left,
+      950 - kWindowCaptionButtonWidth * 3,
+    );
   });
 
-  testWidgets('AppHeader ellipsizes the brand in a narrow window',
-      (tester) async {
+  testWidgets('AppHeader ellipsizes the brand in a narrow window', (
+    tester,
+  ) async {
     tester.view.physicalSize = const Size(420, 360);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.resetPhysicalSize);

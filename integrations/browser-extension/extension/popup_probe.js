@@ -242,8 +242,24 @@ function probeView(doc, state, onDownload) {
   return rows;
 }
 
+// Build options from numbers only. Auto remains usable even without metadata.
+function setQualityOptions(doc, select, heights) {
+  const valid = Array.isArray(heights) ? heights.filter((height) =>
+    Number.isInteger(height) && height > 0 && height <= 16384) : [];
+  select.innerHTML = '';
+  for (const height of ['', ...[...new Set(valid)].sort((a, b) => b - a)]) {
+    const option = doc.createElement('option');
+    option.value = String(height);
+    option.textContent = height ? `${height}p` : 'Auto';
+    select.append(option);
+  }
+  select.disabled = !valid.length;
+  select.title = valid.length ? 'Auto selects best available quality' : 'Quality unavailable. Download uses Auto.';
+}
+
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = {
+    setQualityOptions,
     formatBytes,
     formatKind,
     formatBadge,

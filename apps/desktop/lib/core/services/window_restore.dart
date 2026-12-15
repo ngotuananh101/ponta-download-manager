@@ -97,17 +97,21 @@ class TrayRestore {
     }
     _nudgeOriginalSize = (width, height);
     _host.setSize(width, height + 1);
-    log?.call('Tray restore: size nudge requested ('
+    log?.call(
+      'Tray restore: size nudge requested ('
       '${width.toInt()}x${height.toInt()} -> '
-      '${width.toInt()}x${height.toInt() + 1})');
+      '${width.toInt()}x${height.toInt() + 1})',
+    );
     _nudgeRestoreTimer = Timer(nudgeRestoreDelay, () {
       _nudgeRestoreTimer = null;
       final original = _nudgeOriginalSize;
       _nudgeOriginalSize = null;
       if (original != null) {
         _applySize(original);
-        log?.call('Tray restore: size nudge restored ('
-          '${original.$1.toInt()}x${original.$2.toInt()})');
+        log?.call(
+          'Tray restore: size nudge restored ('
+          '${original.$1.toInt()}x${original.$2.toInt()})',
+        );
       }
     });
   }

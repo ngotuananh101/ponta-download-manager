@@ -15,8 +15,7 @@ void main() {
       );
     });
 
-    test('drops blank lines and dedupes, keeping the first occurrence',
-        () {
+    test('drops blank lines and dedupes, keeping the first occurrence', () {
       expect(
         parseUrlList(
           'https://example.com/a.bin\n'

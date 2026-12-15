@@ -10,11 +10,7 @@ String defaultAppDataDir() {
   if (Platform.isWindows) {
     final base =
         Platform.environment['LOCALAPPDATA'] ??
-        p.join(
-          Platform.environment['USERPROFILE'] ?? '.',
-          'AppData',
-          'Local',
-        );
+        p.join(Platform.environment['USERPROFILE'] ?? '.', 'AppData', 'Local');
     return p.join(base, 'pdm');
   }
   final xdg = Platform.environment['XDG_DATA_HOME'];

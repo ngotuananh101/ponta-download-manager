@@ -26,6 +26,11 @@ let interceptEnabled = false;
 let interceptLoaded = false;
 let excludedSites = [];
 let exclusionWrites = Promise.resolve();
+let pendingEdits = {};
+let migrated = false;
+let syncRunning = false;
+let retrySync = false;
+let syncOffline = false;
 
 // Persist hostnames only, never paths, query strings or credentials from pasted URLs.
 function siteHostname(input) {
@@ -98,32 +103,42 @@ function getMediaForTab(chromeApi, tabId, callback) {
   });
 }
 
+function notifyMediaChanged(chromeApi) {
+  chromeApi.runtime.sendMessage?.({type: 'media.changed'}, () => consumeLastError(chromeApi));
+}
+
 function setMediaForTab(chromeApi, tabId, items) {
   const store = mediaStore(chromeApi);
   if (store == null) {
     mediaByTab.set(tabId, items);
+    notifyMediaChanged(chromeApi);
     return;
   }
   store.get({[MEDIA_KEY]: {}}, (stored) => {
     const byTab = {...((stored && stored[MEDIA_KEY]) || {})};
     byTab[tabId] = items;
-    store.set({[MEDIA_KEY]: byTab}, () => {});
+    store.set({[MEDIA_KEY]: byTab}, () => notifyMediaChanged(chromeApi));
   });
 }
 
-function clearMediaForTab(chromeApi, tabId) {
+function clearMediaForTab(chromeApi, tabId, onCleared = () => {}) {
   const store = mediaStore(chromeApi);
   if (store == null) {
     mediaByTab.delete(tabId);
+    onCleared();
     return;
   }
   store.get({[MEDIA_KEY]: {}}, (stored) => {
+    if (consumeLastError(chromeApi)) return;
     const byTab = {...((stored && stored[MEDIA_KEY]) || {})};
     if (!(tabId in byTab)) {
+      onCleared();
       return;
     }
     delete byTab[tabId];
-    store.set({[MEDIA_KEY]: byTab}, () => {});
+    store.set({[MEDIA_KEY]: byTab}, () => {
+      if (!consumeLastError(chromeApi)) onCleared();
+    });
   });
 }
 
@@ -319,6 +334,7 @@ function sendDownload(
     clock.clearTimeout(timer);
     timer = null;
     closePort();
+    if (result.ok) retryPendingExclusions(chromeApi);
     if (options?.quiet) {
       onResult({...result, posted});
       return;
@@ -398,13 +414,14 @@ function sendDownload(
     const type = options?.type || 'download.create';
     const message = directStream ? {type, id, url, streamKind: options.streamKind}
       : resolving ? {type, id} : {type, id, url, fileName};
-    if (cookie) {
+    if (directStream && options.height !== undefined) message.height = options.height;
+    if (!directStream && cookie) {
       message.cookie = cookie;
     }
-    if (referrer) {
+    if (!directStream && referrer) {
       message.referrer = referrer;
     }
-    if (ytDlpFormat) {
+    if (!directStream && ytDlpFormat) {
       message.ytDlpFormat = ytDlpFormat;
     }
     try {
@@ -524,6 +541,7 @@ function probeYtDlp(chromeApi, url, sendResponse) {
       return;
     }
     if (reply.ok) {
+      retryPendingExclusions(chromeApi);
       finish({ok: true, probe: reply.probe});
     } else {
       finish({
@@ -888,12 +906,16 @@ function applyExclusions(chromeApi, sites) {
 
 let settingsWaiters = [];
 function interceptSettings() {
-  return interceptLoaded ? {enabled: interceptEnabled, excludedSites}
+  return interceptLoaded ? {enabled: interceptEnabled, excludedSites,
+    ...(syncOffline || Object.keys(pendingEdits).length ? {syncPending: true} : {})}
     : {ok: false, code: 'storage-unavailable'};
 }
 
 function loadInterceptSetting(chromeApi) {
-  const defaults = {pdmIntercept: true, pdmExcludedSites: []};
+  const defaults = {pdmIntercept: true, pdmExcludedSites: [],
+    pdmPendingExclusionEdits: {}, pdmExclusionsMigrated: false};
+  pendingEdits = {};
+  migrated = syncRunning = retrySync = syncOffline = false;
   settingsWaiters = [];
   excludedSites = [];
   let finishStartup;
@@ -903,6 +925,10 @@ function loadInterceptSetting(chromeApi) {
     if (!consumeLastError(chromeApi) && Array.isArray(items?.pdmExcludedSites)) {
       if (!changedDuringLoad.has('pdmExcludedSites')) applyExclusions(chromeApi, items.pdmExcludedSites);
       if (!changedDuringLoad.has('pdmIntercept')) interceptEnabled = items.pdmIntercept !== false;
+      migrated = items.pdmExclusionsMigrated === true;
+      pendingEdits = Object.fromEntries(Object.entries(items.pdmPendingExclusionEdits || {})
+        .filter(([host, value]) => siteHostname(host) === host && typeof value === 'boolean')
+        .map(([host, add]) => [host, {add}]));
       interceptLoaded = true;
     }
     const waiting = settingsWaiters;
@@ -932,22 +958,117 @@ function loadInterceptSetting(chromeApi) {
   }
 }
 
+function exclusionValues(edits) {
+  return Object.fromEntries(Object.entries(edits).map(([site, {add}]) => [site, add]));
+}
+
+// Only local commits share this queue. Never block a local edit on desktop IO.
+function saveExclusions(chromeApi, sites, edits, didMigrate) {
+  return new Promise((resolve, reject) => {
+    chromeApi.storage.local.set({pdmExcludedSites: sites, pdmPendingExclusionEdits: exclusionValues(edits),
+      pdmExclusionsMigrated: didMigrate}, () => {
+      if (consumeLastError(chromeApi)) return reject();
+      pendingEdits = edits;
+      migrated = didMigrate;
+      applyExclusions(chromeApi, sites);
+      resolve();
+    });
+  });
+}
+
 function updateExclusions(chromeApi, action, site) {
-  // Each edit starts from the last successful save, including edits from other windows.
-  const save = () => new Promise((resolve, reject) => {
-    if (!interceptLoaded || !chromeApi.storage?.local) return reject();
+  const save = async () => {
+    if (!interceptLoaded || !chromeApi.storage?.local) throw new Error('Storage unavailable');
     const next = new Set(excludedSites);
     if (action === 'add') next.add(site);
     else next.delete(site);
-    const sites = [...next];
-    chromeApi.storage.local.set({pdmExcludedSites: sites}, () => {
-      if (consumeLastError(chromeApi)) return reject();
-      applyExclusions(chromeApi, sites);
-      resolve({ok: true, excludedSites});
-    });
-  });
+    // A fresh object distinguishes a later edit even if its boolean is unchanged.
+    await saveExclusions(chromeApi, [...next], {...pendingEdits, [site]: {add: action === 'add'}}, migrated);
+    notifyExclusions(chromeApi);
+    syncExclusions(chromeApi);
+    return {ok: true, excludedSites, syncPending: true};
+  };
   exclusionWrites = exclusionWrites.then(save).catch(() => ({ok: false, code: 'storage-unavailable'}));
   return exclusionWrites;
+}
+
+function notifyExclusions(chromeApi) {
+  chromeApi.runtime.sendMessage?.({type: 'exclusions.changed', ...interceptSettings()},
+    () => consumeLastError(chromeApi));
+}
+
+function retryPendingExclusions(chromeApi) {
+  if (!migrated || syncOffline || Object.keys(pendingEdits).length) syncExclusions(chromeApi, true);
+}
+
+function syncExclusions(chromeApi, reconnect = false) {
+  if (!chromeApi.runtime.sendNativeMessage) return;
+  if (syncRunning) {
+    retrySync ||= reconnect;
+    return;
+  }
+  syncRunning = true;
+  exclusionWrites.then(() => {
+    if (!interceptLoaded) {
+      syncRunning = false;
+      return;
+    }
+    // Before the first confirmed merge, seed additions from legacy storage.
+    // Explicit removals (including ones made offline) always take priority.
+    const snapshot = pendingEdits;
+    const snapshotValues = exclusionValues(snapshot);
+    const edits = migrated ? snapshotValues : {
+      ...Object.fromEntries(excludedSites.map((site) => [site, true])), ...snapshotValues,
+    };
+    const id = randomId();
+    const finish = async (reply) => {
+      const hasNewEdits = snapshot !== pendingEdits;
+      retrySync ||= hasNewEdits;
+      const sites = reply?.excludedSites;
+      if (reply?.id !== id || reply.ok !== true || !Array.isArray(sites) ||
+          sites.some((site) => typeof site !== 'string' || siteHostname(site) !== site)) return;
+      const unique = new Set(sites);
+      if (Object.entries(edits).some(([site, add]) => unique.has(site) !== add)) return;
+      // Retire acknowledged edits without replaying them over newer desktop changes.
+      // Overlay newer local edits on the reply; only a successful write retires edits.
+      const remaining = Object.fromEntries(Object.entries(pendingEdits)
+        .filter(([site, edit]) => !Object.hasOwn(snapshot, site) || snapshot[site] !== edit));
+      for (const [site, {add}] of Object.entries(remaining)) {
+        if (add) unique.add(site);
+        else unique.delete(site);
+      }
+      const merged = [...unique];
+      if (!migrated || Object.keys(snapshot).length || merged.length !== excludedSites.length ||
+          merged.some((site, i) => excludedSites[i] !== site)) {
+        await saveExclusions(chromeApi, merged, remaining, true);
+      }
+      syncOffline = hasNewEdits;
+    };
+    let settled = false;
+    const done = (reply) => {
+      const error = consumeLastError(chromeApi);
+      if (settled) return;
+      settled = true;
+      handoffTimers.clearTimeout(timer);
+      exclusionWrites = exclusionWrites.then(() => {
+        syncOffline = true;
+        return finish(error ? null : reply);
+      }).catch(() => { syncOffline = true; }).then(() => {
+        syncRunning = false;
+        notifyExclusions(chromeApi);
+        if (retrySync && syncOffline) syncExclusions(chromeApi);
+        retrySync = false;
+      });
+    };
+    // Leave room for the IPC handshake and request timeouts. A hung host
+    // must not permanently suppress retries or commit a late response.
+    const timer = handoffTimers.setTimeout(() => done(null), 20000);
+    try {
+      chromeApi.runtime.sendNativeMessage(HOST_NAME, {type: 'settings.exclusions.sync', id, edits}, done);
+    } catch {
+      done(null);
+    }
+  });
 }
 
 function setInterceptEnabled(chromeApi, enabled) {
@@ -1009,7 +1130,62 @@ async function currentPlaylist(chromeApi, candidateId) {
   if (current?.id !== tab.id || current.url !== tab.url) return null;
   // Re-read after checking the active tab; same-URL reloads invalidate IDs too.
   const candidate = (await playlistCapture.list(tab.id)).find(({id}) => id === candidateId);
-  return candidate ? {candidate, valid: () => view === activeViewVersion && valid()} : null;
+  return candidate ? {candidate, valid: () => view === activeViewVersion && valid() && candidate.expiresAt > Date.now()} : null;
+}
+
+const streamRequests = new Map();
+const streamCache = new Map();
+
+function requestHeights(chromeApi, {url, streamKind}) {
+  const id = randomId();
+  return new Promise((resolve) => {
+    let port, settled = false;
+    const finish = (result) => {
+      if (settled) return;
+      settled = true;
+      handoffTimers.clearTimeout(timer);
+      try { port?.disconnect(); } catch { /* Already disconnected. */ }
+      resolve(result);
+    };
+    const timer = handoffTimers.setTimeout(() => finish(null), 30000);
+    try {
+      port = chromeApi.runtime.connectNative(HOST_NAME);
+      port.onDisconnect.addListener(() => {
+        consumeLastError(chromeApi);
+        finish(null);
+      });
+      port.onMessage.addListener((reply) => {
+        if (settled || reply?.id !== id) return;
+        if (reply.ok !== true || !Array.isArray(reply.heights)) return finish(null);
+        retryPendingExclusions(chromeApi);
+        const heights = reply.heights.filter((h) => Number.isInteger(h) && h > 0 && h <= 16384);
+        finish([...new Set(heights)].sort((a, b) => b - a));
+      });
+      port.postMessage({type: 'stream.probe', id, url, streamKind});
+    } catch {
+      finish(null);
+    }
+  });
+}
+
+async function playlistHeights(chromeApi, candidateId) {
+  const match = await currentPlaylist(chromeApi, candidateId);
+  if (!match?.valid() || !['hls', 'dash'].includes(match.candidate.streamKind)) return null;
+  for (const [key, entry] of streamCache) {
+    if (!entry.valid()) streamCache.delete(key);
+  }
+  if (streamCache.has(candidateId)) return streamCache.get(candidateId).heights;
+  if (streamRequests.has(candidateId)) return streamRequests.get(candidateId);
+  if (streamRequests.size >= 2) return null;
+  const request = requestHeights(chromeApi, match.candidate).then(async (heights) => {
+    if (!heights || !match.valid()) return null;
+    const current = await currentPlaylist(chromeApi, candidateId);
+    if (!match.valid() || !current?.valid() || current.candidate.url !== match.candidate.url) return null;
+    if (heights.length) streamCache.set(candidateId, {heights, valid: match.valid});
+    return heights;
+  }).finally(() => streamRequests.delete(candidateId));
+  streamRequests.set(candidateId, request);
+  return request;
 }
 
 // Answers messages from the popup and from content scripts.
@@ -1060,7 +1236,15 @@ function handleMessage(chromeApi, message, sender, sendResponse) {
       });
       return true;
     }
+    case 'playlist.probe': {
+      if (sender?.tab || !playlistDownloadsEnabled || typeof message.candidateId !== 'string') return false;
+      playlistHeights(chromeApi, message.candidateId).then(
+        (heights) => sendResponse(heights ? {ok: true, heights} : {ok: false}),
+        () => sendResponse({ok: false}));
+      return true;
+    }
     case 'playlist.download': {
+      if (sender?.tab) return false;
       if (!playlistDownloadsEnabled) {
         sendResponse({ok: false, code: 'stream-download-disabled', message: 'Stream downloads are not enabled.'});
         return false;
@@ -1071,13 +1255,19 @@ function handleMessage(chromeApi, message, sender, sendResponse) {
         unavailable();
         return false;
       }
-      currentPlaylist(chromeApi, message.candidateId).then((match) => {
+      (async () => {
+        const {height, candidateId} = message;
+        if ('height' in message && (!Number.isInteger(height) || height < 1 || height > 16384 ||
+            !(await playlistHeights(chromeApi, candidateId))?.includes(height))) {
+          return sendResponse({ok: false, code: 'invalid-height', message: 'Select Auto or refresh qualities.'});
+        }
+        const match = await currentPlaylist(chromeApi, candidateId);
         const kind = match?.candidate.streamKind;
         if ((kind !== 'hls' && kind !== 'dash') || !match.valid()) return unavailable();
         sendDownload(chromeApi, match.candidate.url, undefined, undefined, undefined,
           ({ok, code, message}) => sendResponse(ok ? {ok} : {ok, code, message}),
-          {type: 'stream.download', streamKind: kind});
-      }, unavailable);
+          {type: 'stream.download', streamKind: kind, height});
+      })().catch(unavailable);
       return true;
     }
     case 'media.download': {
@@ -1164,6 +1354,7 @@ function handleMessage(chromeApi, message, sender, sendResponse) {
     }
     case 'intercept.get': {
       if (sender?.tab) return false;
+      syncExclusions(chromeApi);
       if (settingsWaiters) {
         settingsWaiters.push(sendResponse);
         return true;
@@ -1182,6 +1373,7 @@ function handleMessage(chromeApi, message, sender, sendResponse) {
       return true;
     }
     case 'intercept.set': {
+      if (sender?.tab) return false;
       setInterceptEnabled(chromeApi, message.enabled !== false);
       sendResponse({ok: true});
       return false;
@@ -1203,16 +1395,17 @@ function setupExtension(chromeApi, options) {
   loadInterceptSetting(chromeApi);
   recoverHandoffs(chromeApi);
   playlistDownloadsEnabled = options?.playlistDownloadsEnabled ?? PLAYLIST_DOWNLOADS_ENABLED_BY_DEFAULT;
-  const mediaChanged = () => {
-    if (!chromeApi.runtime.sendMessage) return;
-    chromeApi.runtime.sendMessage({type: 'media.changed'}, () => consumeLastError(chromeApi));
-  };
+  const mediaChanged = () => notifyMediaChanged(chromeApi);
+  streamCache.clear();
+  streamRequests.clear();
   playlistCapture = playlistCaptureHelpers.createPlaylistCapture(chromeApi, {onChange: mediaChanged});
   playlistCapture.setup();
   const changedView = () => { activeViewVersion++; mediaChanged(); };
   chromeApi.tabs?.onActivated?.addListener(changedView);
   chromeApi.windows?.onFocusChanged?.addListener(changedView);
+  chromeApi.runtime.onStartup?.addListener(() => syncExclusions(chromeApi));
   chromeApi.runtime.onInstalled.addListener(() => {
+    syncExclusions(chromeApi);
     chromeApi.contextMenus.create({
       id: 'pdm-download-link',
       title: 'Download with PDM',
@@ -1269,9 +1462,15 @@ function setupExtension(chromeApi, options) {
     }
     if (chromeApi.tabs.onUpdated) {
       chromeApi.tabs.onUpdated.addListener((tabId, changeInfo) => {
-        if (changeInfo.url) {
-          clearMediaForTab(chromeApi, tabId);
-        }
+        if (!changeInfo.url) return;
+        const url = changeInfo.url;
+        clearMediaForTab(chromeApi, tabId, () => {
+          mediaChanged();
+          // A same-document navigation keeps its content script and may not mutate the DOM.
+          // On a full navigation the new content script also scans when it loads.
+          chromeApi.tabs.sendMessage?.(tabId, {type: 'media.rescan', url}, {frameId: 0},
+            () => consumeLastError(chromeApi));
+        });
       });
     }
   }

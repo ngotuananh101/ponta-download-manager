@@ -5,6 +5,7 @@ import 'package:pdm/core/models/browser_extension_status.dart';
 import 'package:pdm/shared/theme/app_tokens.dart';
 
 import '../domain/browser_integration_snapshot.dart';
+import '../providers/settings_runtime_dependencies.dart';
 import 'providers/browser_integration_status.dart';
 
 /// Settings → Browser integration: which browsers have the extension, which
@@ -16,31 +17,135 @@ class BrowserIntegrationSection extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final async = ref.watch(browserIntegrationStatusProvider);
-    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-      Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        Expanded(child: Text(
-          'The extension sends downloads to PDM through the native host (com.ponta.pdm).',
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Expanded(
+              child: Text(
+                'The extension sends downloads to PDM through the native host (com.ponta.pdm).',
+                style: AppTextSize.xs.textStyle(
+                  color: Theme.of(context).colorScheme.onSurfaceVariant,
+                ),
+              ),
+            ),
+            const SizedBox(width: AppSpacing.s3),
+            TextButton(
+              onPressed: () => ref.invalidate(browserIntegrationStatusProvider),
+              child: const Text('Check again'),
+            ),
+          ],
+        ),
+        const SizedBox(height: AppSpacing.s2),
+        async.when(
+          loading: () => const Padding(
+            padding: EdgeInsets.symmetric(vertical: AppSpacing.s5),
+            child: Center(child: CircularProgressIndicator()),
+          ),
+          error: (error, _) => Text(
+            'Could not read the browser profiles: $error',
+            style: AppTextSize.xs.textStyle(),
+          ),
+          data: (snapshot) =>
+              BrowserIntegrationSnapshotView(snapshot: snapshot),
+        ),
+      ],
+    );
+  }
+}
+
+/// The parent owns the changes so switching sections keeps the draft.
+class ExcludedSitesEditor extends ConsumerStatefulWidget {
+  const ExcludedSitesEditor({
+    super.key,
+    required this.sites,
+    required this.onEdit,
+  });
+
+  final List<String> sites;
+  final void Function(String, bool)? onEdit;
+
+  @override
+  ConsumerState<ExcludedSitesEditor> createState() =>
+      _ExcludedSitesEditorState();
+}
+
+class _ExcludedSitesEditorState extends ConsumerState<ExcludedSitesEditor> {
+  final _input = TextEditingController();
+  String? _error;
+
+  @override
+  void dispose() {
+    _input.dispose();
+    super.dispose();
+  }
+
+  void _add() {
+    final site = ref.read(normalizeExcludedSiteProvider)(_input.text);
+    if (site == null) {
+      setState(() => _error = 'Enter a valid hostname or HTTP(S) URL');
+      return;
+    }
+    if (!widget.sites.contains(site)) widget.onEdit?.call(site, true);
+    _input.clear();
+    setState(() => _error = null);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final enabled = widget.onEdit != null;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Text(
+          'Excluded sites',
+          style: AppTextSize.xs.textStyle(weight: AppFontWeight.medium),
+        ),
+        const SizedBox(height: AppSpacing.s1),
+        Text(
+          'Downloads from these sites and their subdomains stay in the browser.',
           style: AppTextSize.xs.textStyle(
-            color: Theme.of(context).colorScheme.onSurfaceVariant))),
-        const SizedBox(width: AppSpacing.s3),
-        TextButton(
-          onPressed: () => ref.invalidate(browserIntegrationStatusProvider),
-          child: const Text('Check again'),
+            color: Theme.of(context).colorScheme.onSurfaceVariant,
+          ),
         ),
-      ]),
-      const SizedBox(height: AppSpacing.s2),
-      async.when(
-        loading: () => const Padding(
-          padding: EdgeInsets.symmetric(vertical: AppSpacing.s5),
-          child: Center(child: CircularProgressIndicator()),
+        const SizedBox(height: AppSpacing.s2),
+        Row(
+          children: [
+            Expanded(
+              child: TextField(
+                key: const Key('excluded-site'),
+                controller: _input,
+                enabled: enabled,
+                style: AppTextSize.xs.textStyle(),
+                decoration: InputDecoration(
+                  hintText: 'example.com',
+                  errorText: _error,
+                ),
+                onSubmitted: (_) => _add(),
+              ),
+            ),
+            const SizedBox(width: AppSpacing.s2),
+            TextButton(
+              onPressed: enabled ? _add : null,
+              child: const Text('Add'),
+            ),
+          ],
         ),
-        error: (error, _) => Text(
-          'Could not read the browser profiles: $error',
-          style: AppTextSize.xs.textStyle(),
-        ),
-        data: (snapshot) => BrowserIntegrationSnapshotView(snapshot: snapshot),
-      ),
-    ]);
+        for (final site in widget.sites)
+          Row(
+            children: [
+              Expanded(child: Text(site, style: AppTextSize.xs.textStyle())),
+              IconButton(
+                tooltip: 'Remove $site',
+                icon: const Icon(Icons.close, size: 16),
+                onPressed: enabled ? () => widget.onEdit!(site, false) : null,
+              ),
+            ],
+          ),
+      ],
+    );
   }
 }
 

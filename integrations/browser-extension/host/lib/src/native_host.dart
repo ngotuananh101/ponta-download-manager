@@ -18,15 +18,20 @@ class NativeHost {
   NativeHost({
     required Future<IpcClient> Function() clientFactory,
     required this.downloadDirectory,
+    this.runningClientFactory,
   }) : _clientFactory = clientFactory;
 
   final Future<IpcClient> Function() _clientFactory;
   final String downloadDirectory;
+  final Future<IpcClient> Function()? runningClientFactory;
   final _log = Logger('NativeHost');
 
   IpcClient? _client;
 
-  Future<void> run(Stream<List<int>> input, StreamSink<List<int>> output) async {
+  Future<void> run(
+    Stream<List<int>> input,
+    StreamSink<List<int>> output,
+  ) async {
     var queue = Future<void>.value();
     final done = Completer<void>();
     var stopped = false;
@@ -85,7 +90,32 @@ class NativeHost {
       return _error(id, IpcErrorCode.invalidMessage, 'Unknown message');
     }
     final type = message['type'];
-    if (type == 'stream.download') {
+    if (type == 'settings.exclusions.sync') {
+      final edits = parseExclusionEdits(message['edits']);
+      if (edits == null || message.length != 3) {
+        return _error(id, IpcErrorCode.invalidParams, 'Invalid site changes');
+      }
+      try {
+        // Settings maintenance must not launch the desktop app.
+        final connect = runningClientFactory;
+        if (connect == null && _client == null) {
+          return _error(id, 'settings-unavailable', 'Could not sync settings');
+        }
+        final client = _client ??= await connect!();
+        final result = await client.request('settings.exclusions.sync', {
+          'edits': edits,
+        });
+        final sites = result['excludedSites'];
+        if (sites is! List ||
+            sites.any((s) => s is! String || normalizeExcludedSite(s) != s)) {
+          return _error(id, 'settings-unavailable', 'Could not sync settings');
+        }
+        return {'id': id, 'ok': true, 'excludedSites': sites};
+      } catch (_) {
+        return _error(id, 'settings-unavailable', 'Could not sync settings');
+      }
+    }
+    if (type == 'stream.download' || type == 'stream.probe') {
       return _handleStream(id, message);
     }
     if (type == 'handoff.hello') {
@@ -97,7 +127,11 @@ class NativeHost {
     if (type == 'handoff.resolve') {
       try {
         final client = await _ensureClient();
-        return {'id': id, 'ok': true, 'downloadId': await client.resolveDownloadHandoff(id)};
+        return {
+          'id': id,
+          'ok': true,
+          'downloadId': await client.resolveDownloadHandoff(id),
+        };
       } catch (_) {
         return _error(id, 'handoff-unknown', 'Could not confirm the handoff');
       }
@@ -108,8 +142,17 @@ class NativeHost {
     return _error(id, IpcErrorCode.invalidMessage, 'Unknown message');
   }
 
-  Future<Map<String, Object?>> _handleStream(String id, Map<String, Object?> message) async {
-    const fields = {'type', 'id', 'url', 'streamKind'};
+  Future<Map<String, Object?>> _handleStream(
+    String id,
+    Map<String, Object?> message,
+  ) async {
+    final probe = message['type'] == 'stream.probe';
+    final fields = {'type', 'id', 'url', 'streamKind', if (!probe) 'height'};
+    final height = message['height'];
+    if (message.containsKey('height') &&
+        (height is! int || height < 1 || height > 16384)) {
+      return _error(id, IpcErrorCode.invalidParams, 'Invalid stream height');
+    }
     final kind = switch (message['streamKind']) {
       'hls' => StreamKind.hls,
       'dash' => StreamKind.dash,
@@ -117,30 +160,75 @@ class NativeHost {
     };
     final url = message['url'];
     final uri = url is String ? Uri.tryParse(url) : null;
-    if (kind == null || url is! String || uri == null || uri.host.isEmpty ||
-        uri.authority.contains('@') || (uri.scheme != 'http' && uri.scheme != 'https') ||
+    if (kind == null ||
+        url is! String ||
+        uri == null ||
+        uri.host.isEmpty ||
+        uri.authority.contains('@') ||
+        (uri.scheme != 'http' && uri.scheme != 'https') ||
         message.keys.any((key) => !fields.contains(key))) {
-      return _error(id, IpcErrorCode.invalidParams, 'Invalid stream parameters');
+      return _error(
+        id,
+        IpcErrorCode.invalidParams,
+        'Invalid stream parameters',
+      );
+    }
+    if (probe) {
+      try {
+        final client = await _ensureClient();
+        final result = await client.request('stream.probe', {
+          'url': url,
+        }, IpcClient.probeTimeout);
+        final heights = result['heights'];
+        if (heights is! List ||
+            heights.any((h) => h is! int || h < 1 || h > 16384)) {
+          return _error(
+            id,
+            'stream-probe-failed',
+            'No quality information available',
+          );
+        }
+        return {'id': id, 'ok': true, 'heights': heights};
+      } catch (_) {
+        return _error(
+          id,
+          'stream-probe-failed',
+          'No quality information available',
+        );
+      }
     }
     try {
       final client = await _ensureClient();
-      final result = await client.createDownload(CreateDownloadRequest(
-        url: url, destination: p.join(downloadDirectory, 'stream'),
-        conflictPolicy: FileConflictPolicy.rename, streamKind: kind,
-      ));
+      final result = await client.createDownload(
+        CreateDownloadRequest(
+          url: url,
+          destination: p.join(downloadDirectory, 'stream'),
+          conflictPolicy: FileConflictPolicy.rename,
+          streamKind: kind,
+        ),
+        streamHeight: height as int?,
+      );
       return {'id': id, 'ok': true, 'downloadId': result.id};
     } on DownloadError catch (e) {
       if (e.code == IpcErrorCode.unknownMethod) {
-        return _error(id, 'stream-upgrade-required',
-          'Update PDM and its browser host to download detected streams.');
+        return _error(
+          id,
+          'stream-upgrade-required',
+          'Update PDM and its browser host to download detected streams.',
+        );
       }
-      if (e.code != IpcErrorCode.timeout && e.code != IpcErrorCode.connectionClosed) {
+      if (e.code != IpcErrorCode.timeout &&
+          e.code != IpcErrorCode.connectionClosed) {
         return _error(id, e.code, 'PDM could not add the stream.');
       }
     } catch (_) {
       // The create may have reached the engine before the reply was lost.
     }
-    return _error(id, 'stream-outcome-unknown', 'PDM did not confirm whether the stream was added.');
+    return _error(
+      id,
+      'stream-outcome-unknown',
+      'PDM did not confirm whether the stream was added.',
+    );
   }
 
   Future<Map<String, Object?>> _handleCreate(
@@ -168,11 +256,7 @@ class NativeHost {
     }
     final cookie = message['cookie'];
     if (cookie != null && cookie is! String) {
-      return _error(
-        id,
-        IpcErrorCode.invalidParams,
-        'cookie must be a string',
-      );
+      return _error(id, IpcErrorCode.invalidParams, 'cookie must be a string');
     }
     final referrer = message['referrer'];
     if (referrer != null && referrer is! String) {
@@ -204,8 +288,11 @@ class NativeHost {
     } on DownloadError catch (e) {
       return _error(id, e.code, e.message);
     } catch (_) {
-      return _error(id, durable ? 'handoff-unknown' : IpcErrorCode.internal,
-          'Could not confirm whether PDM received the download');
+      return _error(
+        id,
+        durable ? 'handoff-unknown' : IpcErrorCode.internal,
+        'Could not confirm whether PDM received the download',
+      );
     }
   }
 
@@ -229,11 +316,7 @@ class NativeHost {
     }
     final cookie = message['cookie'];
     if (cookie != null && cookie is! String) {
-      return _error(
-        id,
-        IpcErrorCode.invalidParams,
-        'cookie must be a string',
-      );
+      return _error(id, IpcErrorCode.invalidParams, 'cookie must be a string');
     }
     final referrer = message['referrer'];
     if (referrer != null && referrer is! String) {
@@ -307,7 +390,8 @@ class NativeHost {
     try {
       return await client.createDownloadOnce(handoffId, request);
     } on DownloadError catch (e) {
-      if (e.code != IpcErrorCode.connectionClosed && e.code != IpcErrorCode.timeout) {
+      if (e.code != IpcErrorCode.connectionClosed &&
+          e.code != IpcErrorCode.timeout) {
         rethrow;
       }
       _client = null;
@@ -318,7 +402,10 @@ class NativeHost {
       } catch (_) {
         // Failure on the second connection says nothing about whether
         // the original request committed. Let the browser reconcile it.
-        throw const DownloadError('handoff-unknown', 'Could not confirm the handoff');
+        throw const DownloadError(
+          'handoff-unknown',
+          'Could not confirm the handoff',
+        );
       }
     }
   }

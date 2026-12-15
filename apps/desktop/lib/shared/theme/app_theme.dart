@@ -47,10 +47,7 @@ class AppTheme {
   const AppTheme._();
 
   static ThemeData get light => _theme(
-    ColorScheme.fromSeed(
-      seedColor: Colors.teal,
-      brightness: Brightness.light,
-    ),
+    ColorScheme.fromSeed(seedColor: Colors.teal, brightness: Brightness.light),
   );
 
   static ThemeData get dark =>

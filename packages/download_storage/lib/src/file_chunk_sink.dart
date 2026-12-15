@@ -43,12 +43,19 @@ class FileChunkSink implements ChunkSink {
           FileSystemEntityType.notFound) {
         rethrow;
       }
-      throw DownloadError('file-exists', 'Partial file already exists: $workPath');
+      throw DownloadError(
+        'file-exists',
+        'Partial file already exists: $workPath',
+      );
     }
     final file = await partial.open(mode: FileMode.append);
     _log.fine('Created partial file $workPath');
-    return FileChunkSink._(file,
-        filePath: finalPath, partialPath: workPath, overwrite: overwrite);
+    return FileChunkSink._(
+      file,
+      filePath: finalPath,
+      partialPath: workPath,
+      overwrite: overwrite,
+    );
   }
 
   /// Reopens an existing partial file without truncating it, so a
@@ -77,8 +84,12 @@ class FileChunkSink implements ChunkSink {
     }
     if (!overwrite) await _requireFreeDestination(filePath);
     final file = await File(partialPath).open(mode: FileMode.append);
-    return FileChunkSink._(file,
-        filePath: filePath, partialPath: partialPath, overwrite: overwrite);
+    return FileChunkSink._(
+      file,
+      filePath: filePath,
+      partialPath: partialPath,
+      overwrite: overwrite,
+    );
   }
 
   static Future<void> _requireFreeDestination(String path) async {
@@ -156,8 +167,10 @@ class FileChunkSink implements ChunkSink {
     if (expectedLength != null) {
       final actual = await partial.length();
       if (actual < expectedLength) {
-        throw DownloadError('size-mismatch',
-            'Partial has $actual bytes, expected $expectedLength');
+        throw DownloadError(
+          'size-mismatch',
+          'Partial has $actual bytes, expected $expectedLength',
+        );
       }
       if (actual > expectedLength) {
         final handle = await partial.open(mode: FileMode.append);

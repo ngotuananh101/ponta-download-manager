@@ -91,10 +91,7 @@ class IpcClient {
     }
     final channel = _channel;
     if (channel == null || channel.isClosed) {
-      throw DownloadError(
-        IpcErrorCode.connectionClosed,
-        'Not connected',
-      );
+      throw DownloadError(IpcErrorCode.connectionClosed, 'Not connected');
     }
     final id = 'req-${++_counter}';
     final completer = Completer<Map<String, Object?>>();
@@ -102,10 +99,7 @@ class IpcClient {
     timer = Timer(timeout ?? _requestTimeout, () {
       if (_pending.remove(id) != null && !completer.isCompleted) {
         completer.completeError(
-          DownloadError(
-            IpcErrorCode.timeout,
-            'Request $method timed out',
-          ),
+          DownloadError(IpcErrorCode.timeout, 'Request $method timed out'),
         );
       }
     });
@@ -136,49 +130,76 @@ class IpcClient {
     throw const DownloadError('handoff-unknown', 'Invalid handoff receipt');
   }
 
-  Future<String> createDownloadOnce(String id, CreateDownloadRequest request) async {
+  Future<String> createDownloadOnce(
+    String id,
+    CreateDownloadRequest request,
+  ) async {
     if (request.streamKind != null) {
-      throw const DownloadError(IpcErrorCode.invalidParams, 'Typed streams need stream.create');
+      throw const DownloadError(
+        IpcErrorCode.invalidParams,
+        'Typed streams need stream.create',
+      );
     }
     final result = await this.request('handoff.create', {
-      ..._createParams(request), 'handoffId': id,
+      ..._createParams(request),
+      'handoffId': id,
     });
     return result['downloadId'] as String;
   }
 
-  Future<DownloadInfo> createDownload(CreateDownloadRequest request) async {
+  Future<DownloadInfo> createDownload(
+    CreateDownloadRequest request, {
+    int? streamHeight,
+  }) async {
+    if (streamHeight != null &&
+        (request.streamKind == null ||
+            streamHeight < 1 ||
+            streamHeight > 16384)) {
+      throw const DownloadError(
+        IpcErrorCode.invalidParams,
+        'Invalid stream height',
+      );
+    }
     final kind = request.streamKind;
-    if (kind != null && (request.paused || request.ytDlpFormat != null ||
-        request.cookie != null || request.referrer != null)) {
-      throw const DownloadError(IpcErrorCode.invalidParams,
-        'stream.create does not accept paused, format, cookie, or referrer options');
+    if (kind != null &&
+        (request.paused ||
+            request.ytDlpFormat != null ||
+            request.cookie != null ||
+            request.referrer != null)) {
+      throw const DownloadError(
+        IpcErrorCode.invalidParams,
+        'stream.create does not accept paused, format, cookie, or referrer options',
+      );
     }
     final result = await this.request(
       kind == null ? 'download.create' : 'stream.create',
-      kind == null ? _createParams(request) : {
-        'url': request.url,
-        'destination': request.destination,
-        'streamKind': kind.name,
-        'maxConnections': ?request.maxConnections,
-        'priority': ?request.priority,
-        'conflictPolicy': ?request.conflictPolicy?.name,
-      },
+      kind == null
+          ? _createParams(request)
+          : {
+              'url': request.url,
+              'destination': request.destination,
+              'streamKind': kind.name,
+              'height': ?streamHeight,
+              'maxConnections': ?request.maxConnections,
+              'priority': ?request.priority,
+              'conflictPolicy': ?request.conflictPolicy?.name,
+            },
     );
     return downloadInfoFromJson(result);
   }
 
   Map<String, Object?> _createParams(CreateDownloadRequest request) => {
-      'url': request.url,
-      'destination': request.destination,
-      if (request.maxConnections != null)
-        'maxConnections': request.maxConnections,
-      if (request.priority != null) 'priority': request.priority,
-      if (request.conflictPolicy != null)
-        'conflictPolicy': request.conflictPolicy!.name,
-      if (request.cookie != null) 'cookie': request.cookie,
-      if (request.referrer != null) 'referrer': request.referrer,
-      if (request.ytDlpFormat != null) 'ytDlpFormat': request.ytDlpFormat,
-    };
+    'url': request.url,
+    'destination': request.destination,
+    if (request.maxConnections != null)
+      'maxConnections': request.maxConnections,
+    if (request.priority != null) 'priority': request.priority,
+    if (request.conflictPolicy != null)
+      'conflictPolicy': request.conflictPolicy!.name,
+    if (request.cookie != null) 'cookie': request.cookie,
+    if (request.referrer != null) 'referrer': request.referrer,
+    if (request.ytDlpFormat != null) 'ytDlpFormat': request.ytDlpFormat,
+  };
 
   /// Probes a URL with yt-dlp through the engine. A probe runs yt-dlp
   /// and waits for its JSON, so it uses [probeTimeout] instead of the
@@ -317,10 +338,7 @@ class IpcClient {
       if (hello != null && !hello.isCompleted) {
         _helloCompleter = null;
         hello.completeError(
-          DownloadError(
-            IpcErrorCode.timeout,
-            'Hello handshake timed out',
-          ),
+          DownloadError(IpcErrorCode.timeout, 'Hello handshake timed out'),
         );
       }
     });

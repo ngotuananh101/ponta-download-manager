@@ -149,17 +149,11 @@ Map<String, Object?> downloadEventToMessage(DownloadEvent event) {
     ),
     stateChanged: (downloadId, status) => (
       'download.stateChanged',
-      <String, Object?>{
-        'downloadId': downloadId,
-        'status': status.name,
-      },
+      <String, Object?>{'downloadId': downloadId, 'status': status.name},
     ),
     completed: (downloadId, filePath) => (
       'download.completed',
-      <String, Object?>{
-        'downloadId': downloadId,
-        'filePath': filePath,
-      },
+      <String, Object?>{'downloadId': downloadId, 'filePath': filePath},
     ),
     failed: (downloadId, code, message) => (
       'download.failed',
@@ -221,10 +215,7 @@ Map<String, Object?> ipcErrorMessage(String code, String message) {
   };
 }
 
-Map<String, Object?> ipcResponse(
-  String id,
-  Map<String, Object?> result,
-) {
+Map<String, Object?> ipcResponse(String id, Map<String, Object?> result) {
   return {
     'type': 'response',
     'v': ipcProtocolVersion,
@@ -233,11 +224,7 @@ Map<String, Object?> ipcResponse(
   };
 }
 
-Map<String, Object?> ipcErrorResponse(
-  String id,
-  String code,
-  String message,
-) {
+Map<String, Object?> ipcErrorResponse(String id, String code, String message) {
   return {
     'type': 'response',
     'v': ipcProtocolVersion,

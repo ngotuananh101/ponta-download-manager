@@ -5,11 +5,15 @@ import '../domain/settings_repository.dart';
 
 final settingsFilePathProvider = Provider<String?>((ref) => null);
 
-final _jsonSettingsRepositoryProvider = Provider<JsonSettingsRepository>((ref) =>
-    JsonSettingsRepository(filePath: ref.watch(settingsFilePathProvider)));
+final _jsonSettingsRepositoryProvider = Provider<JsonSettingsRepository>(
+  (ref) =>
+      JsonSettingsRepository(filePath: ref.watch(settingsFilePathProvider)),
+);
 
-final settingsRepositoryProvider = Provider<SettingsRepository>((ref) =>
-    ref.watch(_jsonSettingsRepositoryProvider));
+final settingsRepositoryProvider = Provider<SettingsRepository>(
+  (ref) => ref.watch(_jsonSettingsRepositoryProvider),
+);
 
-final settingsDirectoryProvider = Provider<String>((ref) =>
-    ref.watch(_jsonSettingsRepositoryProvider).directory);
+final settingsDirectoryProvider = Provider<String>(
+  (ref) => ref.watch(_jsonSettingsRepositoryProvider).directory,
+);

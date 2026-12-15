@@ -21,8 +21,7 @@ void main() {
     );
   });
 
-  test('a browser download is written under the OS Downloads folder',
-      () async {
+  test('a browser download is written under the OS Downloads folder', () async {
     // The regression: bin/native_host.dart built
     // p.join(USERPROFILE|HOME, 'Downloads') itself, so a Downloads folder
     // moved in Windows was ignored, and the old folder was recreated.
@@ -41,9 +40,9 @@ void main() {
     final input = StreamController<List<int>>();
     final output = StreamController<List<int>>();
     final replies = <Map<String, Object?>>[];
-    final replySub = NativeMessageCodec.decode(output.stream).listen(
-      replies.add,
-    );
+    final replySub = NativeMessageCodec.decode(
+      output.stream,
+    ).listen(replies.add);
     final run = runNativeHost(
       input: input.stream,
       output: output.sink,
@@ -126,52 +125,54 @@ void main() {
     expect(captured.destination, p.join('/tmp/dl', 'f.bin'));
   });
 
-  test('with neither seam set, the host asks the shared platform helper',
-      () async {
-    // Pins the wiring the other two tests bypass: no downloadDirectory, no
-    // resolver — the destination must still be an absolute path under the
-    // OS-reported Downloads folder, not a relative one beside the binary.
-    final client = MockIpcClient();
-    when(() => client.close()).thenAnswer((_) async {});
-    when(() => client.createDownload(any())).thenAnswer(
-      (_) async => const DownloadInfo(
-        id: 'dl-1',
-        url: 'http://127.0.0.1:9/f.bin',
-        fileName: 'f.bin',
-        status: DownloadStatus.queued,
-        totalBytes: 1000,
-      ),
-    );
+  test(
+    'with neither seam set, the host asks the shared platform helper',
+    () async {
+      // Pins the wiring the other two tests bypass: no downloadDirectory, no
+      // resolver — the destination must still be an absolute path under the
+      // OS-reported Downloads folder, not a relative one beside the binary.
+      final client = MockIpcClient();
+      when(() => client.close()).thenAnswer((_) async {});
+      when(() => client.createDownload(any())).thenAnswer(
+        (_) async => const DownloadInfo(
+          id: 'dl-1',
+          url: 'http://127.0.0.1:9/f.bin',
+          fileName: 'f.bin',
+          status: DownloadStatus.queued,
+          totalBytes: 1000,
+        ),
+      );
 
-    final input = StreamController<List<int>>();
-    final output = StreamController<List<int>>();
-    final replySub = NativeMessageCodec.decode(output.stream).listen((_) {});
-    final run = runNativeHost(
-      input: input.stream,
-      output: output.sink,
-      clientFactory: () async => client,
-    );
-    input.add(
-      NativeMessageCodec.encode({
-        'type': 'download.create',
-        'id': 'r1',
-        'url': 'http://127.0.0.1:9/f.bin',
-      }),
-    );
-    await Future<void>.delayed(const Duration(milliseconds: 100));
-    await input.close();
-    await run;
-    await replySub.cancel();
-    await output.close();
+      final input = StreamController<List<int>>();
+      final output = StreamController<List<int>>();
+      final replySub = NativeMessageCodec.decode(output.stream).listen((_) {});
+      final run = runNativeHost(
+        input: input.stream,
+        output: output.sink,
+        clientFactory: () async => client,
+      );
+      input.add(
+        NativeMessageCodec.encode({
+          'type': 'download.create',
+          'id': 'r1',
+          'url': 'http://127.0.0.1:9/f.bin',
+        }),
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      await input.close();
+      await run;
+      await replySub.cancel();
+      await output.close();
 
-    final captured =
-        verify(() => client.createDownload(captureAny())).captured.single
-            as CreateDownloadRequest;
-    final resolved = defaultDownloadDirectory();
-    // The comment above says "absolute", so assert it: a relative resolved
-    // path would put downloads next to the host binary. Joining with the
-    // host's context matches what NativeHost does.
-    expect(p.isAbsolute(resolved), isTrue);
-    expect(captured.destination, p.join(resolved, 'f.bin'));
-  });
+      final captured =
+          verify(() => client.createDownload(captureAny())).captured.single
+              as CreateDownloadRequest;
+      final resolved = defaultDownloadDirectory();
+      // The comment above says "absolute", so assert it: a relative resolved
+      // path would put downloads next to the host binary. Joining with the
+      // host's context matches what NativeHost does.
+      expect(p.isAbsolute(resolved), isTrue);
+      expect(captured.destination, p.join(resolved, 'f.bin'));
+    },
+  );
 }

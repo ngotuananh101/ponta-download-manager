@@ -13,15 +13,7 @@ enum DownloadSort {
 }
 
 /// Filters, matching Free Download Manager's filter menu.
-enum DownloadFilter {
-  all,
-  missing,
-  active,
-  completed,
-  torrent,
-  video,
-  music,
-}
+enum DownloadFilter { all, missing, active, completed, torrent, video, music }
 
 /// File extensions counted as video / music for the type filters.
 /// Compared case-insensitively against the file name's extension.
@@ -81,15 +73,11 @@ List<Download> visibleDownloads(
       break;
     case DownloadSort.nameAsc:
       visible.sort(
-        (a, b) => a.fileName.toLowerCase().compareTo(
-          b.fileName.toLowerCase(),
-        ),
+        (a, b) => a.fileName.toLowerCase().compareTo(b.fileName.toLowerCase()),
       );
     case DownloadSort.nameDesc:
       visible.sort(
-        (a, b) => b.fileName.toLowerCase().compareTo(
-          a.fileName.toLowerCase(),
-        ),
+        (a, b) => b.fileName.toLowerCase().compareTo(a.fileName.toLowerCase()),
       );
     case DownloadSort.sizeDesc:
       visible.sort(

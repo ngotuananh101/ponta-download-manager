@@ -24,21 +24,24 @@ Future<void> runNativeHost({
   String Function()? downloadDirectoryResolver,
 }) async {
   final socket = socketPath ?? defaultSocketPath();
+  Future<IpcClient> connectRunning() async {
+    final token = await File('$socket.token').readAsString();
+    return IpcClient.connect(
+      channelFactory: () => connectIpcChannel(socketPath: socket),
+      token: token,
+    );
+  }
+
   final host = NativeHost(
-    clientFactory: clientFactory ??
-        () async {
-          return connectWithAutoLaunch(
-            connect: () async {
-              final token = await File('$socket.token').readAsString();
-              return IpcClient.connect(
-                channelFactory: () => connectIpcChannel(socketPath: socket),
-                token: token,
-              );
-            },
-            launcher: AppLauncher(socketPath: socket),
-          );
-        },
-    downloadDirectory: downloadDirectory ??
+    runningClientFactory: clientFactory ?? connectRunning,
+    clientFactory:
+        clientFactory ??
+        () => connectWithAutoLaunch(
+          connect: connectRunning,
+          launcher: AppLauncher(socketPath: socket),
+        ),
+    downloadDirectory:
+        downloadDirectory ??
         (downloadDirectoryResolver ?? defaultDownloadDirectory)(),
   );
   await host.run(input, output);

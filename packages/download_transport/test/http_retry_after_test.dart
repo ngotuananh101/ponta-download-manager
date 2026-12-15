@@ -7,53 +7,83 @@ import 'package:logging/logging.dart';
 import 'package:test/test.dart';
 
 void main() {
-  test('HTTP diagnostics distinguish an HTML response from a redirected file', () async {
-    final previous = Logger.root.level;
-    Logger.root.level = Level.FINE;
-    final records = <LogRecord>[];
-    final listener = Logger.root.onRecord.listen(records.add);
-    addTearDown(() async {
-      await listener.cancel();
-      Logger.root.level = previous;
-    });
-    final transport = HttpTransport(client: FakeHttpClient((method, uri, headers) async =>
-      FakeHttpClientResponse(statusCode: 200, headers: {
-        'content-type': 'text/html; charset=utf-8',
-        'content-length': '4',
-      }, bodyChunks: method == 'HEAD' ? [] : [[60, 104, 62, 10]],
-        redirects: [_Redirect(Uri.parse('/landing'))])));
-    addTearDown(transport.close);
-    final url = Uri.parse('https://example.test/file');
-    await transport.probe(url, headers: {'cookie': 'do-not-log-cookie'});
-    await transport.openStream(url, headers: {'referer': 'https://example.test/?token=do-not-log-referrer'})
-        .drain<void>();
-    final messages = records.map((r) => r.message).join('\n');
-    expect(messages, contains('HEAD'));
-    expect(messages, contains('GET'));
-    expect(messages, contains('status=200'));
-    expect(messages, contains('contentType=text/html'));
-    expect(messages, contains('finalUrl=https://example.test/landing'));
-    expect(messages, contains('redirects=1'));
-    expect(messages, isNot(contains('do-not-log')));
-    expect(records.any((r) => r.level == Level.WARNING && r.message.contains('HTML')), isTrue);
-  });
+  test(
+    'HTTP diagnostics distinguish an HTML response from a redirected file',
+    () async {
+      final previous = Logger.root.level;
+      Logger.root.level = Level.FINE;
+      final records = <LogRecord>[];
+      final listener = Logger.root.onRecord.listen(records.add);
+      addTearDown(() async {
+        await listener.cancel();
+        Logger.root.level = previous;
+      });
+      final transport = HttpTransport(
+        client: FakeHttpClient(
+          (method, uri, headers) async => FakeHttpClientResponse(
+            statusCode: 200,
+            headers: {
+              'content-type': 'text/html; charset=utf-8',
+              'content-length': '4',
+            },
+            bodyChunks: method == 'HEAD'
+                ? []
+                : [
+                    [60, 104, 62, 10],
+                  ],
+            redirects: [_Redirect(Uri.parse('/landing'))],
+          ),
+        ),
+      );
+      addTearDown(transport.close);
+      final url = Uri.parse('https://example.test/file');
+      await transport.probe(url, headers: {'cookie': 'do-not-log-cookie'});
+      await transport
+          .openStream(
+            url,
+            headers: {
+              'referer': 'https://example.test/?token=do-not-log-referrer',
+            },
+          )
+          .drain<void>();
+      final messages = records.map((r) => r.message).join('\n');
+      expect(messages, contains('HEAD'));
+      expect(messages, contains('GET'));
+      expect(messages, contains('status=200'));
+      expect(messages, contains('contentType=text/html'));
+      expect(messages, contains('finalUrl=https://example.test/landing'));
+      expect(messages, contains('redirects=1'));
+      expect(messages, isNot(contains('do-not-log')));
+      expect(
+        records.any(
+          (r) => r.level == Level.WARNING && r.message.contains('HTML'),
+        ),
+        isTrue,
+      );
+    },
+  );
 
   test('rejects an ignored range without draining the response body', () async {
     final stopped = Completer<void>();
     final body = StreamController<List<int>>(onCancel: stopped.complete);
     final transport = HttpTransport(
       client: FakeHttpClient((method, uri, headers) async {
-        return FakeHttpClientResponse(statusCode: HttpStatus.ok, body: body.stream);
+        return FakeHttpClientResponse(
+          statusCode: HttpStatus.ok,
+          body: body.stream,
+        );
       }),
     );
     addTearDown(transport.close);
-    final request = transport.openStream(
-      Uri.parse('https://example.com/file'), start: 4, end: 7,
-    ).drain<void>();
+    final request = transport
+        .openStream(Uri.parse('https://example.com/file'), start: 4, end: 7)
+        .drain<void>();
     try {
       await expectLater(
         request.timeout(const Duration(seconds: 1)),
-        throwsA(isA<DownloadError>().having((e) => e.code, 'code', 'range-ignored')),
+        throwsA(
+          isA<DownloadError>().having((e) => e.code, 'code', 'range-ignored'),
+        ),
       );
       expect(stopped.isCompleted, isTrue);
     } finally {
@@ -61,43 +91,70 @@ void main() {
     }
   });
 
-  test('probe does not mistake a one-byte partial response for the total', () async {
-    final transport = HttpTransport(client: FakeHttpClient((method, _, _) async {
-      return method == 'HEAD'
-          ? FakeHttpClientResponse(statusCode: HttpStatus.methodNotAllowed)
-          : FakeHttpClientResponse(statusCode: HttpStatus.partialContent,
-              headers: {'content-range': 'bytes 0-0/*', 'content-length': '1'},
-              bodyChunks: [[0]]);
-    }));
-    addTearDown(transport.close);
-    final info = await transport.probe(Uri.parse('https://example.test/file'));
-    expect(info.contentLength, isNull);
-  });
+  test(
+    'probe does not mistake a one-byte partial response for the total',
+    () async {
+      final transport = HttpTransport(
+        client: FakeHttpClient((method, _, _) async {
+          return method == 'HEAD'
+              ? FakeHttpClientResponse(statusCode: HttpStatus.methodNotAllowed)
+              : FakeHttpClientResponse(
+                  statusCode: HttpStatus.partialContent,
+                  headers: {
+                    'content-range': 'bytes 0-0/*',
+                    'content-length': '1',
+                  },
+                  bodyChunks: [
+                    [0],
+                  ],
+                );
+        }),
+      );
+      addTearDown(transport.close);
+      final info = await transport.probe(
+        Uri.parse('https://example.test/file'),
+      );
+      expect(info.contentLength, isNull);
+    },
+  );
 
   for (final validate in [false, true]) {
-    test('${validate ? 'range validation' : 'range probe'} does not drain a full response', () async {
-      var cancelled = false;
-      final body = StreamController<List<int>>(onCancel: () => cancelled = true);
-      addTearDown(body.close);
-      final transport = HttpTransport(client: FakeHttpClient((method, _, _) async {
-        return method == 'HEAD'
-            ? FakeHttpClientResponse(statusCode: HttpStatus.methodNotAllowed)
-            : FakeHttpClientResponse(statusCode: HttpStatus.ok,
-                headers: {'content-length': '1024'}, body: body.stream);
-      }));
-      addTearDown(transport.close);
-      final url = Uri.parse('https://example.test/file');
-      const deadline = Duration(seconds: 1);
-      if (validate) {
-        final result = await transport.validateRange(url, start: 0, end: 0)
-            .timeout(deadline);
-        expect(result.valid, isFalse);
-      } else {
-        final result = await transport.probe(url).timeout(deadline);
-        expect(result.contentLength, 1024);
-      }
-      expect(cancelled, isTrue);
-    });
+    test(
+      '${validate ? 'range validation' : 'range probe'} does not drain a full response',
+      () async {
+        var cancelled = false;
+        final body = StreamController<List<int>>(
+          onCancel: () => cancelled = true,
+        );
+        addTearDown(body.close);
+        final transport = HttpTransport(
+          client: FakeHttpClient((method, _, _) async {
+            return method == 'HEAD'
+                ? FakeHttpClientResponse(
+                    statusCode: HttpStatus.methodNotAllowed,
+                  )
+                : FakeHttpClientResponse(
+                    statusCode: HttpStatus.ok,
+                    headers: {'content-length': '1024'},
+                    body: body.stream,
+                  );
+          }),
+        );
+        addTearDown(transport.close);
+        final url = Uri.parse('https://example.test/file');
+        const deadline = Duration(seconds: 1);
+        if (validate) {
+          final result = await transport
+              .validateRange(url, start: 0, end: 0)
+              .timeout(deadline);
+          expect(result.valid, isFalse);
+        } else {
+          final result = await transport.probe(url).timeout(deadline);
+          expect(result.contentLength, 1024);
+        }
+        expect(cancelled, isTrue);
+      },
+    );
   }
 
   group('HttpTransport response validation', () {
@@ -121,8 +178,7 @@ void main() {
               .drain<void>()
               .timeout(const Duration(seconds: 1)),
           throwsA(
-            isA<DownloadError>()
-                .having((e) => e.code, 'code', 'range-ignored'),
+            isA<DownloadError>().having((e) => e.code, 'code', 'range-ignored'),
           ),
         );
         expect(stopped.isCompleted, isTrue);
@@ -136,13 +192,8 @@ void main() {
         client: FakeHttpClient((method, uri, headers) async {
           return FakeHttpClientResponse(
             statusCode: HttpStatus.partialContent,
-            headers: {
-              'content-range': 'bytes 100-199/1024',
-              'etag': '"v2"',
-            },
-            bodyChunks: [
-              List<int>.filled(100, 1),
-            ],
+            headers: {'content-range': 'bytes 100-199/1024', 'etag': '"v2"'},
+            bodyChunks: [List<int>.filled(100, 1)],
           );
         }),
       );
@@ -168,13 +219,8 @@ void main() {
         client: FakeHttpClient((method, uri, headers) async {
           return FakeHttpClientResponse(
             statusCode: HttpStatus.partialContent,
-            headers: {
-              'content-range': 'bytes 100-199/1024',
-              'etag': '"v1"',
-            },
-            bodyChunks: [
-              List<int>.filled(100, 1),
-            ],
+            headers: {'content-range': 'bytes 100-199/1024', 'etag': '"v1"'},
+            bodyChunks: [List<int>.filled(100, 1)],
           );
         }),
       );
@@ -192,34 +238,34 @@ void main() {
     });
 
     for (final ifRange in ['W/"v1"', 'Wed, 21 Oct 2015 07:28:00 GMT']) {
-      test('a 206 with a different ETag is accepted for If-Range $ifRange',
-          () async {
-        final transport = HttpTransport(
-          client: FakeHttpClient((method, uri, headers) async {
-            return FakeHttpClientResponse(
-              statusCode: HttpStatus.partialContent,
-              headers: {
-                'content-range': 'bytes 100-199/1024',
-                'etag': '"v2"',
-              },
-              bodyChunks: [
-                List<int>.filled(100, 1),
-              ],
-            );
-          }),
-        );
-        addTearDown(transport.close);
+      test(
+        'a 206 with a different ETag is accepted for If-Range $ifRange',
+        () async {
+          final transport = HttpTransport(
+            client: FakeHttpClient((method, uri, headers) async {
+              return FakeHttpClientResponse(
+                statusCode: HttpStatus.partialContent,
+                headers: {
+                  'content-range': 'bytes 100-199/1024',
+                  'etag': '"v2"',
+                },
+                bodyChunks: [List<int>.filled(100, 1)],
+              );
+            }),
+          );
+          addTearDown(transport.close);
 
-        final bytes = await transport
-            .openStream(
-              Uri.parse('https://example.com/file'),
-              start: 100,
-              end: 199,
-              ifRange: ifRange,
-            )
-            .fold<List<int>>([], (acc, chunk) => acc..addAll(chunk));
-        expect(bytes, List<int>.filled(100, 1));
-      });
+          final bytes = await transport
+              .openStream(
+                Uri.parse('https://example.com/file'),
+                start: 100,
+                end: 199,
+                ifRange: ifRange,
+              )
+              .fold<List<int>>([], (acc, chunk) => acc..addAll(chunk));
+          expect(bytes, List<int>.filled(100, 1));
+        },
+      );
     }
 
     test('close force-closes the HTTP client', () {
@@ -232,13 +278,15 @@ void main() {
   });
 
   group('DownloadError', () {
-    test('preserves existing positional API and defaults retryAfter to null',
-        () {
-      const error = DownloadError('http-500', 'HTTP 500 for https://x');
-      expect(error.code, 'http-500');
-      expect(error.message, 'HTTP 500 for https://x');
-      expect(error.retryAfter, isNull);
-    });
+    test(
+      'preserves existing positional API and defaults retryAfter to null',
+      () {
+        const error = DownloadError('http-500', 'HTTP 500 for https://x');
+        expect(error.code, 'http-500');
+        expect(error.message, 'HTTP 500 for https://x');
+        expect(error.retryAfter, isNull);
+      },
+    );
 
     test('accepts optional named retryAfter', () {
       const error = DownloadError(
@@ -269,10 +317,16 @@ void main() {
         throwsA(
           isA<DownloadError>()
               .having((e) => e.code, 'code', 'http-429')
-              .having((e) => e.message, 'message',
-                  'HTTP 429 for https://example.com/file')
-              .having((e) => e.retryAfter, 'retryAfter',
-                  const Duration(seconds: 120)),
+              .having(
+                (e) => e.message,
+                'message',
+                'HTTP 429 for https://example.com/file',
+              )
+              .having(
+                (e) => e.retryAfter,
+                'retryAfter',
+                const Duration(seconds: 120),
+              ),
         ),
       );
     });
@@ -322,8 +376,11 @@ void main() {
         throwsA(
           isA<DownloadError>()
               .having((e) => e.code, 'code', 'http-503')
-              .having((e) => e.retryAfter, 'retryAfter',
-                  const Duration(seconds: 2147483648)),
+              .having(
+                (e) => e.retryAfter,
+                'retryAfter',
+                const Duration(seconds: 2147483648),
+              ),
         ),
       );
     });
@@ -353,28 +410,33 @@ void main() {
       );
     });
 
-    test('valid long delta-seconds is preserved (no early retry coercion)',
-        () async {
-      final transport = HttpTransport(
-        client: FakeHttpClient((method, uri, headers) async {
-          return FakeHttpClientResponse(
-            statusCode: HttpStatus.serviceUnavailable,
-            headers: {'retry-after': '86400'},
-          );
-        }),
-      );
-      addTearDown(transport.close);
+    test(
+      'valid long delta-seconds is preserved (no early retry coercion)',
+      () async {
+        final transport = HttpTransport(
+          client: FakeHttpClient((method, uri, headers) async {
+            return FakeHttpClientResponse(
+              statusCode: HttpStatus.serviceUnavailable,
+              headers: {'retry-after': '86400'},
+            );
+          }),
+        );
+        addTearDown(transport.close);
 
-      await expectLater(
-        transport.probe(Uri.parse('https://example.com/file')),
-        throwsA(
-          isA<DownloadError>()
-              .having((e) => e.code, 'code', 'http-503')
-              .having((e) => e.retryAfter, 'retryAfter',
-                  const Duration(seconds: 86400)),
-        ),
-      );
-    });
+        await expectLater(
+          transport.probe(Uri.parse('https://example.com/file')),
+          throwsA(
+            isA<DownloadError>()
+                .having((e) => e.code, 'code', 'http-503')
+                .having(
+                  (e) => e.retryAfter,
+                  'retryAfter',
+                  const Duration(seconds: 86400),
+                ),
+          ),
+        );
+      },
+    );
 
     for (final value in ['9223372036854775807', '9223372036854775808']) {
       test('saturates an oversized delta-seconds value ($value)', () async {
@@ -393,8 +455,11 @@ void main() {
           throwsA(
             isA<DownloadError>()
                 .having((e) => e.code, 'code', 'http-429')
-                .having((e) => e.retryAfter, 'retryAfter',
-                    const Duration(seconds: 2147483648)),
+                .having(
+                  (e) => e.retryAfter,
+                  'retryAfter',
+                  const Duration(seconds: 2147483648),
+                ),
           ),
         );
       });
@@ -480,10 +545,16 @@ void main() {
         throwsA(
           isA<DownloadError>()
               .having((e) => e.code, 'code', 'http-429')
-              .having((e) => e.message, 'message',
-                  'HTTP 429 for https://example.com/file')
-              .having((e) => e.retryAfter, 'retryAfter',
-                  const Duration(seconds: 7)),
+              .having(
+                (e) => e.message,
+                'message',
+                'HTTP 429 for https://example.com/file',
+              )
+              .having(
+                (e) => e.retryAfter,
+                'retryAfter',
+                const Duration(seconds: 7),
+              ),
         ),
       );
     });
@@ -508,8 +579,11 @@ void main() {
         throwsA(
           isA<DownloadError>()
               .having((e) => e.code, 'code', 'http-503')
-              .having((e) => e.retryAfter, 'retryAfter',
-                  const Duration(seconds: 15)),
+              .having(
+                (e) => e.retryAfter,
+                'retryAfter',
+                const Duration(seconds: 15),
+              ),
         ),
       );
     });
@@ -535,14 +609,16 @@ void main() {
         throwsA(
           isA<DownloadError>()
               .having((e) => e.code, 'code', 'http-429')
-              .having((e) => e.retryAfter, 'retryAfter',
-                  const Duration(seconds: 3)),
+              .having(
+                (e) => e.retryAfter,
+                'retryAfter',
+                const Duration(seconds: 3),
+              ),
         ),
       );
     });
 
-    test('non-429/503 HTTP errors do not get retryAfter from header',
-        () async {
+    test('non-429/503 HTTP errors do not get retryAfter from header', () async {
       final transport = HttpTransport(
         client: FakeHttpClient((method, uri, headers) async {
           return FakeHttpClientResponse(
@@ -575,11 +651,12 @@ class _Redirect implements RedirectInfo {
   int get statusCode => 302;
 }
 
-typedef _OpenHandler = Future<HttpClientResponse> Function(
-  String method,
-  Uri url,
-  FakeHttpHeaders requestHeaders,
-);
+typedef _OpenHandler =
+    Future<HttpClientResponse> Function(
+      String method,
+      Uri url,
+      FakeHttpHeaders requestHeaders,
+    );
 
 class _NoSuchMethodBase {
   @override
@@ -643,9 +720,9 @@ class FakeHttpClientResponse extends Stream<List<int>>
     List<List<int>>? bodyChunks,
     Stream<List<int>>? body,
     List<RedirectInfo>? redirects,
-  })  : _headers = FakeHttpHeaders(initial: headers),
-        _body = body ?? Stream<List<int>>.fromIterable(bodyChunks ?? const []),
-        _redirects = redirects ?? const [];
+  }) : _headers = FakeHttpHeaders(initial: headers),
+       _body = body ?? Stream<List<int>>.fromIterable(bodyChunks ?? const []),
+       _redirects = redirects ?? const [];
 
   @override
   final int statusCode;

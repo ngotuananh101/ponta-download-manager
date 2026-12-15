@@ -30,14 +30,22 @@ Future<void> initializeRunnerWindow({
   Future<int?> Function()? readHandle,
   Window? Function(int)? wrapHandle,
 }) async {
-  final handle = await (readHandle ?? () =>
-    const MethodChannel('pdm/window').invokeMethod<int>('getHandle'))();
+  final handle =
+      await (readHandle ??
+          () =>
+              const MethodChannel('pdm/window')
+                  .invokeMethod<int>('getHandle'))();
   if (handle == null || handle == 0) {
     throw StateError('The runner did not provide its application window');
   }
-  final window = (wrapHandle ?? (address) =>
-    Window.createWithNativeWindow(Pointer<Void>.fromAddress(address)))(handle);
-  if (window == null) throw StateError('Cannot adopt the runner application window');
+  final window =
+      (wrapHandle ??
+      (address) => Window.createWithNativeWindow(
+        Pointer<Void>.fromAddress(address),
+      ))(handle);
+  if (window == null) {
+    throw StateError('Cannot adopt the runner application window');
+  }
   _adopt(window);
 }
 

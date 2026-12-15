@@ -1,3 +1,4 @@
+export 'src/excluded_sites.dart';
 export 'src/ipc_channel.dart';
 export 'src/paths.dart';
 export 'src/ipc_client.dart';

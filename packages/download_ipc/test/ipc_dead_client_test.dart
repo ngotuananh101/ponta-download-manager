@@ -64,10 +64,7 @@ void main() {
               'v': 1,
               'id': 'req-1',
               'method': 'download.create',
-              'params': {
-                'url': 'http://127.0.0.1:9/f.bin',
-                'destination': '/tmp/f.bin',
-              },
+              'params': {'url': 'http://127.0.0.1:9/f.bin', 'destination': '/tmp/f.bin'},
             })}\n',
           ),
         );

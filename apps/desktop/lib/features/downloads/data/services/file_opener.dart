@@ -9,10 +9,7 @@ import 'package:path/path.dart' as p;
 /// except on Windows, where explorer commonly exits non-zero even on
 /// success, so its exit code is ignored (a failed spawn still throws).
 class FileOpener {
-  const FileOpener({
-    this._run,
-    this._operatingSystem,
-  });
+  const FileOpener({this._run, this._operatingSystem});
 
   final Future<ProcessResult> Function(String, List<String>)? _run;
   final String? _operatingSystem;

@@ -58,10 +58,7 @@ void main() {
     test('unknown total reports unknownSize', () async {
       final file = File(p.join(tempDir.path, 'f.bin'));
       await file.writeAsBytes(List<int>.generate(512, (i) => i % 256));
-      final result = await verifier.verify(
-        path: file.path,
-        expectedBytes: -1,
-      );
+      final result = await verifier.verify(path: file.path, expectedBytes: -1);
       expect(result, const IntegrityResult.unknownSize(bytes: 512));
     });
 
@@ -81,8 +78,9 @@ void main() {
       final bytes = List<int>.generate(256, (i) => i % 256);
       final file = File(p.join(tempDir.path, 'f.bin'));
       await file.writeAsBytes(bytes);
-      final wrong =
-          sha256.convert(List<int>.generate(256, (i) => 0)).toString();
+      final wrong = sha256
+          .convert(List<int>.generate(256, (i) => 0))
+          .toString();
       final result = await verifier.verify(
         path: file.path,
         expectedBytes: bytes.length,
@@ -117,10 +115,7 @@ void main() {
       await file.writeAsBytes([1, 2, 3]);
       await Process.run('chmod', ['000', file.path]);
       try {
-        final result = await verifier.verify(
-          path: file.path,
-          expectedBytes: 3,
-        );
+        final result = await verifier.verify(path: file.path, expectedBytes: 3);
         result.when(
           ok: (_) => fail('expected unreadable'),
           unknownSize: (_) => fail('expected unreadable'),

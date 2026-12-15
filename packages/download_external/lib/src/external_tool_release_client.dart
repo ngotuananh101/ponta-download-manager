@@ -7,8 +7,8 @@ import 'package:path/path.dart' as p;
 import 'external_tool_release.dart';
 import 'external_tool_versions.dart';
 
-typedef ToolHttpRequest = Future<ToolHttpResponse> Function(
-  Uri uri, Map<String, String> headers);
+typedef ToolHttpRequest =
+    Future<ToolHttpResponse> Function(Uri uri, Map<String, String> headers);
 
 class ToolHttpResponse {
   const ToolHttpResponse(this.statusCode, this.headers, this.body);
@@ -19,8 +19,10 @@ class ToolHttpResponse {
 }
 
 class ExternalToolReleaseClient {
-  ExternalToolReleaseClient({required this.cacheDirectory, ToolHttpRequest? request})
-      : _requestOverride = request;
+  ExternalToolReleaseClient({
+    required this.cacheDirectory,
+    ToolHttpRequest? request,
+  }) : _requestOverride = request;
 
   final Directory cacheDirectory;
   final ToolHttpRequest? _requestOverride;
@@ -30,7 +32,9 @@ class ExternalToolReleaseClient {
   static const _metadataLimit = 2 * 1024 * 1024;
   static const _artifactLimit = 512 * 1024 * 1024;
   static const _hosts = {
-    'api.github.com', 'github.com', 'release-assets.githubusercontent.com',
+    'api.github.com',
+    'github.com',
+    'release-assets.githubusercontent.com',
     'objects.githubusercontent.com',
   };
   static const _repositories = {
@@ -39,14 +43,26 @@ class ExternalToolReleaseClient {
     ExternalTool.quickjs: 'quickjs-ng/quickjs',
   };
 
-  Future<ExternalToolRelease> latest(ExternalTool tool, {required bool isWindows}) async {
-    final endpoint = Uri.https('api.github.com', '/repos/${_repositories[tool]}/releases/latest');
-    final cache = File(p.join(cacheDirectory.path, '${tool.name}-${isWindows ? 'windows' : 'linux'}.json'));
+  Future<ExternalToolRelease> latest(
+    ExternalTool tool, {
+    required bool isWindows,
+  }) async {
+    final endpoint = Uri.https(
+      'api.github.com',
+      '/repos/${_repositories[tool]}/releases/latest',
+    );
+    final cache = File(
+      p.join(
+        cacheDirectory.path,
+        '${tool.name}-${isWindows ? 'windows' : 'linux'}.json',
+      ),
+    );
     String? etag;
     ExternalToolRelease? cached;
     try {
       if (await cache.exists() && await cache.length() <= _metadataLimit * 2) {
-        final entry = jsonDecode(await cache.readAsString()) as Map<String, dynamic>;
+        final entry =
+            jsonDecode(await cache.readAsString()) as Map<String, dynamic>;
         cached = _parseRelease(tool, isWindows, entry['release']);
         etag = entry['etag'] as String;
         if (etag.isEmpty || etag.contains(RegExp(r'[\r\n]'))) etag = null;
@@ -60,11 +76,16 @@ class ExternalToolReleaseClient {
     if (response.statusCode == 304) {
       await _discard(response.body);
       if (etag != null && cached != null) return cached;
-      response = await _get(endpoint, {'Accept': 'application/vnd.github+json'});
+      response = await _get(endpoint, {
+        'Accept': 'application/vnd.github+json',
+      });
     }
     await _requireOk(response);
     final bytes = <int>[];
-    await for (final chunk in _timedBody(response, const Duration(minutes: 2))) {
+    await for (final chunk in _timedBody(
+      response,
+      const Duration(minutes: 2),
+    )) {
       if (bytes.length + chunk.length > _metadataLimit) {
         throw const FormatException('Release metadata is too large');
       }
@@ -84,7 +105,9 @@ class ExternalToolReleaseClient {
     try {
       await cacheDirectory.create(recursive: true);
       staging = await cacheDirectory.createTemp('.metadata-');
-      final file = await File(p.join(staging.path, 'release.json')).writeAsString(contents, flush: true);
+      final file = await File(
+        p.join(staging.path, 'release.json'),
+      ).writeAsString(contents, flush: true);
       await file.rename(cache.path);
     } on FileSystemException {
       // Metadata caching is optional, even if app data is not writable.
@@ -97,8 +120,14 @@ class ExternalToolReleaseClient {
     }
   }
 
-  ExternalToolRelease _parseRelease(ExternalTool tool, bool isWindows, Object? data) {
-    if (data is! Map<String, dynamic> || data['assets'] is! List || data['id'] is! int) {
+  ExternalToolRelease _parseRelease(
+    ExternalTool tool,
+    bool isWindows,
+    Object? data,
+  ) {
+    if (data is! Map<String, dynamic> ||
+        data['assets'] is! List ||
+        data['id'] is! int) {
       throw const FormatException('Invalid GitHub release metadata');
     }
     final assets = (data['assets'] as List).whereType<Map<String, dynamic>>();
@@ -110,11 +139,16 @@ class ExternalToolReleaseClient {
       format = isWindows ? ToolArchiveFormat.zip : ToolArchiveFormat.tarXz;
       final platform = isWindows ? 'win64' : 'linux64';
       final extension = isWindows ? r'zip' : r'tar\.xz';
-      final pattern = RegExp('^ffmpeg-n(\\d+(?:\\.\\d+)+)-latest-$platform-gpl-\\1\\.$extension\$');
+      final pattern = RegExp(
+        '^ffmpeg-n(\\d+(?:\\.\\d+)+)-latest-$platform-gpl-\\1\\.$extension\$',
+      );
       for (final asset in assets) {
         final name = asset['name'];
-        final candidate = name is String ? pattern.firstMatch(name)?.group(1) : null;
-        if (candidate != null && (version == null || compareToolVersions(candidate, version) > 0)) {
+        final candidate = name is String
+            ? pattern.firstMatch(name)?.group(1)
+            : null;
+        if (candidate != null &&
+            (version == null || compareToolVersions(candidate, version) > 0)) {
           version = candidate;
           selected = asset;
         }
@@ -138,7 +172,8 @@ class ExternalToolReleaseClient {
       throw const FormatException('No supported asset in the latest release');
     }
     final digest = selected['digest'];
-    if (digest is! String || !RegExp(r'^sha256:[a-fA-F0-9]{64}$').hasMatch(digest)) {
+    if (digest is! String ||
+        !RegExp(r'^sha256:[a-fA-F0-9]{64}$').hasMatch(digest)) {
       throw const FormatException('Release asset has no valid SHA-256 digest');
     }
     final size = selected['size'];
@@ -148,13 +183,22 @@ class ExternalToolReleaseClient {
       throw const FormatException('Invalid release asset size or URL');
     }
     _validateUri(url);
-    return ExternalToolRelease(tool: tool, version: version, url: url,
-      sha256: digest.substring(7).toLowerCase(), sizeBytes: size,
-      archiveFormat: format, releaseId: '${data['id']}:${selected['id']}');
+    return ExternalToolRelease(
+      tool: tool,
+      version: version,
+      url: url,
+      sha256: digest.substring(7).toLowerCase(),
+      sizeBytes: size,
+      archiveFormat: format,
+      releaseId: '${data['id']}:${selected['id']}',
+    );
   }
 
-  Future<void> download(ExternalToolRelease release, File target,
-      {void Function(int received, int? total)? onProgress}) async {
+  Future<void> download(
+    ExternalToolRelease release,
+    File target, {
+    void Function(int received, int? total)? onProgress,
+  }) async {
     if (release.sizeBytes <= 0 || release.sizeBytes > _artifactLimit) {
       throw const FormatException('Invalid release asset size');
     }
@@ -168,28 +212,44 @@ class ExternalToolReleaseClient {
     final file = await target.open(mode: FileMode.write);
     var received = 0;
     try {
-      await for (final chunk in _timedBody(response, const Duration(minutes: 15))) {
+      await for (final chunk in _timedBody(
+        response,
+        const Duration(minutes: 15),
+      )) {
         received += chunk.length;
-        if (received > release.sizeBytes) throw const FormatException('Release exceeds its declared size');
+        if (received > release.sizeBytes) {
+          throw const FormatException('Release exceeds its declared size');
+        }
         await file.writeFrom(chunk);
         onProgress?.call(received, release.sizeBytes);
       }
-      if (received != release.sizeBytes) throw const FormatException('Incomplete release download');
+      if (received != release.sizeBytes) {
+        throw const FormatException('Incomplete release download');
+      }
       await file.flush();
     } finally {
       await file.close();
     }
   }
 
-  Stream<List<int>> _timedBody(ToolHttpResponse response, Duration total) async* {
+  Stream<List<int>> _timedBody(
+    ToolHttpResponse response,
+    Duration total,
+  ) async* {
     final iterator = StreamIterator(response.body);
     final watch = Stopwatch()..start();
     try {
       while (true) {
         final remaining = total - watch.elapsed;
-        if (remaining <= Duration.zero) throw TimeoutException('Release transfer timed out');
+        if (remaining <= Duration.zero) {
+          throw TimeoutException('Release transfer timed out');
+        }
         const idle = Duration(seconds: 60);
-        if (!await iterator.moveNext().timeout(remaining < idle ? remaining : idle)) break;
+        if (!await iterator.moveNext().timeout(
+          remaining < idle ? remaining : idle,
+        )) {
+          break;
+        }
         yield iterator.current;
       }
     } finally {
@@ -198,8 +258,10 @@ class ExternalToolReleaseClient {
   }
 
   static void _validateUri(Uri uri) {
-    if (uri.scheme != 'https' || !_hosts.contains(uri.host) ||
-        uri.userInfo.isNotEmpty || uri.port != 443) {
+    if (uri.scheme != 'https' ||
+        !_hosts.contains(uri.host) ||
+        uri.userInfo.isNotEmpty ||
+        uri.port != 443) {
       throw const FormatException('Untrusted GitHub release URL');
     }
   }
@@ -209,39 +271,56 @@ class ExternalToolReleaseClient {
       if (_closed) throw StateError('Release client is closed');
       _validateUri(uri);
       final response = await (_requestOverride ?? _request)(uri, {
-        'User-Agent': 'DesktopUpdater', 'Accept-Encoding': 'identity', ...headers,
+        'User-Agent': 'DesktopUpdater',
+        'Accept-Encoding': 'identity',
+        ...headers,
       }).timeout(const Duration(seconds: 60));
-      if (![301, 302, 303, 307, 308].contains(response.statusCode)) return response;
+      if (![301, 302, 303, 307, 308].contains(response.statusCode)) {
+        return response;
+      }
       await _discard(response.body);
       final location = response.headers['location'];
-      if (location == null) throw const FormatException('Missing GitHub redirect location');
+      if (location == null) {
+        throw const FormatException('Missing GitHub redirect location');
+      }
       uri = uri.resolve(location);
     }
     throw const FormatException('Too many GitHub redirects');
   }
 
-  static Future<void> _discard(Stream<List<int>> body) => body.listen(null).cancel();
+  static Future<void> _discard(Stream<List<int>> body) =>
+      body.listen(null).cancel();
 
   static Future<void> _requireOk(ToolHttpResponse response) async {
     if (response.statusCode != 200) {
       await _discard(response.body);
-      throw FormatException('GitHub request failed (HTTP ${response.statusCode})');
+      throw FormatException(
+        'GitHub request failed (HTTP ${response.statusCode})',
+      );
     }
   }
 
-  Future<ToolHttpResponse> _request(Uri uri, Map<String, String> headers) async {
+  Future<ToolHttpResponse> _request(
+    Uri uri,
+    Map<String, String> headers,
+  ) async {
     final http = _http ??= HttpClient()
       ..connectionTimeout = const Duration(seconds: 20)
       ..autoUncompress = false;
     final request = await http.getUrl(uri);
     request.followRedirects = false;
     headers.forEach(request.headers.set);
-    final response = await request.close().timeout(const Duration(seconds: 60), onTimeout: () {
-      request.abort();
-      throw TimeoutException('GitHub did not respond');
-    });
+    final response = await request.close().timeout(
+      const Duration(seconds: 60),
+      onTimeout: () {
+        request.abort();
+        throw TimeoutException('GitHub did not respond');
+      },
+    );
     final resultHeaders = <String, String>{};
-    response.headers.forEach((name, values) => resultHeaders[name] = values.join(', '));
+    response.headers.forEach(
+      (name, values) => resultHeaders[name] = values.join(', '),
+    );
     return ToolHttpResponse(response.statusCode, resultHeaders, response);
   }
 

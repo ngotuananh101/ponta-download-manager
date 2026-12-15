@@ -34,7 +34,8 @@ class Recovery {
   final DownloadStore store;
 
   List<RecoveryDecision> reconcile({bool Function(DownloadRecord)? include}) {
-    return store.listNonTerminal()
+    return store
+        .listNonTerminal()
         .where((record) => include == null || include(record))
         .map(_decide)
         .toList();
@@ -56,8 +57,10 @@ class Recovery {
     // (the crash window between linking and removing the partial).
     if (record.hasOwnedPartialPath &&
         record.status == DownloadStatus.downloading &&
-        record.totalBytes > 0 && record.downloadedBytes == record.totalBytes &&
-        partial.existsSync() && finalFile.existsSync() &&
+        record.totalBytes > 0 &&
+        record.downloadedBytes == record.totalBytes &&
+        partial.existsSync() &&
+        finalFile.existsSync() &&
         FileSystemEntity.identicalSync(partial.path, finalFile.path) &&
         finalFile.lengthSync() == record.totalBytes) {
       final segments = store.getSegments(record.id);
@@ -131,8 +134,7 @@ class Recovery {
       }
       if (segment.end != null &&
           (segment.end! < segment.start ||
-              (record.totalBytes >= 0 &&
-                  segment.end! >= record.totalBytes))) {
+              (record.totalBytes >= 0 && segment.end! >= record.totalBytes))) {
         return RecoveryDecision(
           record: record,
           action: RecoveryAction.restart,

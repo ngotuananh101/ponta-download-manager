@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:download_api/download_api.dart';
 import 'package:logging/logging.dart';
 
+import 'excluded_sites.dart';
 import 'ipc_channel.dart';
 import 'protocol.dart';
 
@@ -22,6 +23,7 @@ class IpcServer {
     required DownloadEngine engine,
     required Stream<IpcChannel> connections,
     required this.token,
+    this.syncExclusions,
   }) : _engine = engine {
     _eventsSubscription = _engine.events.listen(_broadcastEvent);
     _connectionsSubscription = connections.listen(_handleConnection);
@@ -29,6 +31,7 @@ class IpcServer {
 
   final DownloadEngine _engine;
   final String token;
+  final Map<String, Object?> Function(Map<String, bool> edits)? syncExclusions;
   late final StreamSubscription<DownloadEvent> _eventsSubscription;
   late final StreamSubscription<IpcChannel> _connectionsSubscription;
   final _clients = <_ClientConnection>[];
@@ -81,10 +84,7 @@ class _ClientConnection {
     );
     _helloTimer = Timer(const Duration(seconds: 5), () {
       if (!_authenticated) {
-        _sendError(
-          IpcErrorCode.unauthorized,
-          'Hello handshake timed out',
-        );
+        _sendError(IpcErrorCode.unauthorized, 'Hello handshake timed out');
         close();
       }
     });
@@ -159,10 +159,7 @@ class _ClientConnection {
 
   Future<void> _handleHello(Map<String, Object?> message) async {
     if (message['type'] != 'hello') {
-      _sendError(
-        IpcErrorCode.invalidMessage,
-        'First message must be hello',
-      );
+      _sendError(IpcErrorCode.invalidMessage, 'First message must be hello');
       close();
       return;
     }
@@ -200,9 +197,7 @@ class _ClientConnection {
         'type': 'event',
         'v': ipcProtocolVersion,
         'event': 'download.sync',
-        'data': {
-          'downloads': downloads.map(downloadInfoToJson).toList(),
-        },
+        'data': {'downloads': downloads.map(downloadInfoToJson).toList()},
       });
     } catch (e) {
       _log.warning('Failed to send sync snapshot: $e');
@@ -214,10 +209,7 @@ class _ClientConnection {
       return;
     }
     if (message['type'] != 'request') {
-      _sendError(
-        IpcErrorCode.invalidMessage,
-        'Expected a request message',
-      );
+      _sendError(IpcErrorCode.invalidMessage, 'Expected a request message');
       return;
     }
     final id = message['id'];
@@ -260,7 +252,10 @@ class _ClientConnection {
   String _handoffId(Map<String, Object?> params) {
     final id = params['handoffId'];
     if (id is! String || id.isEmpty || id.length > 128) {
-      throw const DownloadError(IpcErrorCode.invalidParams, 'Invalid handoff ID');
+      throw const DownloadError(
+        IpcErrorCode.invalidParams,
+        'Invalid handoff ID',
+      );
     }
     return id;
   }
@@ -271,12 +266,64 @@ class _ClientConnection {
   ) async {
     final engine = _server._engine;
     switch (method) {
+      case 'settings.exclusions.sync':
+        final sync = _server.syncExclusions;
+        if (sync == null) {
+          throw const DownloadError(
+            IpcErrorCode.unknownMethod,
+            'Settings not available',
+          );
+        }
+        final edits = parseExclusionEdits(params['edits']);
+        if (params.length != 1 || edits == null) {
+          throw const DownloadError(
+            IpcErrorCode.invalidParams,
+            'Invalid site changes',
+          );
+        }
+        final sites = sync(edits)['excludedSites'];
+        if (sites is! List ||
+            sites.any((s) => s is! String || normalizeExcludedSite(s) != s)) {
+          throw const DownloadError(IpcErrorCode.internal, 'Invalid site list');
+        }
+        return {'excludedSites': sites};
+      case 'stream.probe':
+        final url = params['url'];
+        final uri = url is String ? Uri.tryParse(url) : null;
+        if (params.length != 1 ||
+            url is! String ||
+            uri == null ||
+            uri.host.isEmpty ||
+            uri.authority.contains('@') ||
+            !['http', 'https'].contains(uri.scheme)) {
+          throw const DownloadError(
+            IpcErrorCode.invalidParams,
+            'Invalid stream URL',
+          );
+        }
+        if (engine is! StreamProbeEngine) {
+          throw const DownloadError(
+            IpcErrorCode.unknownMethod,
+            'Stream probing not available',
+          );
+        }
+        final heights = await (engine as StreamProbeEngine).probeStreamHeights(
+          url,
+        );
+        return {
+          'heights': heights.where((h) => h > 0 && h <= 16384).toSet().toList()
+            ..sort((a, b) => b.compareTo(a)),
+        };
       case 'handoff.resolve':
         if (engine is! DownloadHandoffEngine) {
-          throw const DownloadError(IpcErrorCode.unknownMethod, 'Handoff reconciliation is unavailable');
+          throw const DownloadError(
+            IpcErrorCode.unknownMethod,
+            'Handoff reconciliation is unavailable',
+          );
         }
         final id = _handoffId(params);
-        final downloadId = (engine as DownloadHandoffEngine).resolveDownloadHandoff(id);
+        final downloadId = (engine as DownloadHandoffEngine)
+            .resolveDownloadHandoff(id);
         return {'downloadId': downloadId};
       case 'stream.create':
       case 'handoff.create':
@@ -288,11 +335,22 @@ class _ClientConnection {
           _ => null,
         };
         const streamFields = {
-          'url', 'destination', 'streamKind', 'maxConnections', 'priority', 'conflictPolicy',
+          'url',
+          'destination',
+          'streamKind',
+          'maxConnections',
+          'priority',
+          'conflictPolicy',
+          'height',
         };
-        if (typed ? kind == null || params.keys.any((key) => !streamFields.contains(key))
+        if (typed
+            ? kind == null ||
+                  params.keys.any((key) => !streamFields.contains(key))
             : params.containsKey('streamKind')) {
-          throw const DownloadError(IpcErrorCode.invalidParams, 'Invalid stream parameters');
+          throw const DownloadError(
+            IpcErrorCode.invalidParams,
+            'Invalid stream parameters',
+          );
         }
         final url = params['url'];
         final destination = params['destination'];
@@ -307,9 +365,14 @@ class _ClientConnection {
         }
         if (typed) {
           final uri = Uri.tryParse(url);
-          if (uri == null || uri.host.isEmpty || uri.authority.contains('@') ||
+          if (uri == null ||
+              uri.host.isEmpty ||
+              uri.authority.contains('@') ||
               (uri.scheme != 'http' && uri.scheme != 'https')) {
-            throw const DownloadError(IpcErrorCode.invalidParams, 'Invalid stream URL');
+            throw const DownloadError(
+              IpcErrorCode.invalidParams,
+              'Invalid stream URL',
+            );
           }
         }
         final maxConnections = params['maxConnections'];
@@ -355,7 +418,18 @@ class _ClientConnection {
             'referrer must be a string',
           );
         }
-        final ytDlpFormat = params['ytDlpFormat'];
+        final height = params['height'];
+        if (params.containsKey('height') &&
+            (!typed || height is! int || height < 1 || height > 16384)) {
+          throw const DownloadError(
+            IpcErrorCode.invalidParams,
+            'Invalid stream height',
+          );
+        }
+        // Never take a free-form yt-dlp selector from a detected stream.
+        final ytDlpFormat = height == null
+            ? params['ytDlpFormat']
+            : streamSelector(height as int);
         if (ytDlpFormat != null && ytDlpFormat is! String) {
           throw DownloadError(
             IpcErrorCode.invalidParams,
@@ -375,7 +449,10 @@ class _ClientConnection {
         );
         if (method == 'handoff.create') {
           if (engine is! DownloadHandoffEngine) {
-            throw const DownloadError(IpcErrorCode.unknownMethod, 'Durable handoffs are not supported');
+            throw const DownloadError(
+              IpcErrorCode.unknownMethod,
+              'Durable handoffs are not supported',
+            );
           }
           final downloadId = await (engine as DownloadHandoffEngine)
               .createDownloadOnce(_handoffId(params), request);
@@ -457,14 +534,10 @@ class _ClientConnection {
         return const {'ok': true};
       case 'download.list':
         final downloads = await engine.listDownloads();
-        return {
-          'downloads': downloads.map(downloadInfoToJson).toList(),
-        };
+        return {'downloads': downloads.map(downloadInfoToJson).toList()};
       case 'download.segments':
         final segments = await engine.getSegments(_downloadId(params));
-        return {
-          'segments': segments.map(downloadSegmentToJson).toList(),
-        };
+        return {'segments': segments.map(downloadSegmentToJson).toList()};
       default:
         throw DownloadError(
           IpcErrorCode.unknownMethod,

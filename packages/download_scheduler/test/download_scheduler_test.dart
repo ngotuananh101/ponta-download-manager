@@ -130,8 +130,13 @@ DownloadScheduler _makeScheduler(
         maxConnections: job.maxConnections,
         retryDelay: const Duration(milliseconds: 10),
       );
-      return ScheduledTask(task, sink, publish: publish,
-          beforePublish: beforePublish, afterPublish: afterPublish);
+      return ScheduledTask(
+        task,
+        sink,
+        publish: publish,
+        beforePublish: beforePublish,
+        afterPublish: afterPublish,
+      );
     },
   );
 }
@@ -188,8 +193,11 @@ class _GatedPublishSink implements FileChunkSink {
   }) async {
     publishing.complete();
     await release;
-    return sink.finish(expectedLength: expectedLength,
-        beforePublish: beforePublish, afterPublish: afterPublish);
+    return sink.finish(
+      expectedLength: expectedLength,
+      beforePublish: beforePublish,
+      afterPublish: afterPublish,
+    );
   }
 }
 
@@ -275,16 +283,21 @@ Future<void> waitForStatus(
 
 void main() {
   group('DownloadScheduler', () {
-
     test('injected publisher completes before the terminal event', () async {
       final order = <String>[];
-      final scheduler = _makeScheduler(_FakeTransport(data: bytesOf(16)),
-        publish: ({required expectedLength, required beforePublish, afterPublish}) async {
-          expect(expectedLength, 16);
-          beforePublish();
-          order.add('published');
-          afterPublish?.call();
-        },
+      final scheduler = _makeScheduler(
+        _FakeTransport(data: bytesOf(16)),
+        publish:
+            ({
+              required expectedLength,
+              required beforePublish,
+              afterPublish,
+            }) async {
+              expect(expectedLength, 16);
+              beforePublish();
+              order.add('published');
+              afterPublish?.call();
+            },
         beforePublish: (length) {
           expect(length, 16);
           order.add('fenced');
@@ -292,7 +305,9 @@ void main() {
         afterPublish: () => order.add('checkpointed'),
       );
       addTearDown(scheduler.dispose);
-      final completed = scheduler.events.firstWhere((e) => e is DownloadCompleted);
+      final completed = scheduler.events.firstWhere(
+        (e) => e is DownloadCompleted,
+      );
       scheduler.enqueue(url: 'http://example.test/a', fileName: 'a.bin');
       await completed;
       expect(order, ['fenced', 'published', 'checkpointed']);
@@ -303,14 +318,20 @@ void main() {
       final release = Completer<void>();
       var published = false;
       final events = <DownloadEvent>[];
-      final scheduler = _makeScheduler(_FakeTransport(data: bytesOf(16)),
-        publish: ({required expectedLength, required beforePublish, afterPublish}) async {
-          waiting.complete();
-          await release.future;
-          beforePublish();
-          published = true;
-          afterPublish?.call();
-        },
+      final scheduler = _makeScheduler(
+        _FakeTransport(data: bytesOf(16)),
+        publish:
+            ({
+              required expectedLength,
+              required beforePublish,
+              afterPublish,
+            }) async {
+              waiting.complete();
+              await release.future;
+              beforePublish();
+              published = true;
+              afterPublish?.call();
+            },
       );
       final subscription = scheduler.events.listen(events.add);
       addTearDown(() async {
@@ -318,7 +339,10 @@ void main() {
         await scheduler.dispose();
         await subscription.cancel();
       });
-      final id = scheduler.enqueue(url: 'http://example.test/a', fileName: 'a.bin');
+      final id = scheduler.enqueue(
+        url: 'http://example.test/a',
+        fileName: 'a.bin',
+      );
       await waiting.future.timeout(const Duration(seconds: 2));
       scheduler.cancel(id);
       release.complete();
@@ -328,34 +352,57 @@ void main() {
       expect(events.whereType<DownloadCompleted>(), isEmpty);
     });
 
-    test('publisher failure produces a failure and makes room for the next job', () async {
-      var attempts = 0;
-      final scheduler = _makeScheduler(_FakeTransport(data: bytesOf(16)), maxConcurrent: 1,
-        publish: ({required expectedLength, required beforePublish, afterPublish}) async {
-          if (++attempts == 1) throw StateError('publication failed');
-          beforePublish();
-          afterPublish?.call();
-        },
-      );
-      addTearDown(scheduler.dispose);
-      final failure = scheduler.events.firstWhere((event) => event is DownloadFailed);
-      final a = scheduler.enqueue(url: 'http://example.test/a', fileName: 'a.bin');
-      final b = scheduler.enqueue(url: 'http://example.test/b', fileName: 'b.bin');
-      expect(await failure, isA<DownloadFailed>()
-          .having((event) => event.downloadId, 'downloadId', a)
-          .having((event) => event.code, 'code', 'finish-failed'));
-      await waitForStatus(scheduler, a, DownloadStatus.failed);
-      await waitForStatus(scheduler, b, DownloadStatus.completed);
-      expect(attempts, 2);
-    });
+    test(
+      'publisher failure produces a failure and makes room for the next job',
+      () async {
+        var attempts = 0;
+        final scheduler = _makeScheduler(
+          _FakeTransport(data: bytesOf(16)),
+          maxConcurrent: 1,
+          publish:
+              ({
+                required expectedLength,
+                required beforePublish,
+                afterPublish,
+              }) async {
+                if (++attempts == 1) throw StateError('publication failed');
+                beforePublish();
+                afterPublish?.call();
+              },
+        );
+        addTearDown(scheduler.dispose);
+        final failure = scheduler.events.firstWhere(
+          (event) => event is DownloadFailed,
+        );
+        final a = scheduler.enqueue(
+          url: 'http://example.test/a',
+          fileName: 'a.bin',
+        );
+        final b = scheduler.enqueue(
+          url: 'http://example.test/b',
+          fileName: 'b.bin',
+        );
+        expect(
+          await failure,
+          isA<DownloadFailed>()
+              .having((event) => event.downloadId, 'downloadId', a)
+              .having((event) => event.code, 'code', 'finish-failed'),
+        );
+        await waitForStatus(scheduler, a, DownloadStatus.failed);
+        await waitForStatus(scheduler, b, DownloadStatus.completed);
+        expect(attempts, 2);
+      },
+    );
 
-    test('a file-backed task carries the job headers',
-        () async {
+    test('a file-backed task carries the job headers', () async {
       final transport = _FakeTransport(data: bytesOf(1024));
-      final tempDir =
-          await Directory.systemTemp.createTemp('pdm-sched-headers-');
+      final tempDir = await Directory.systemTemp.createTemp(
+        'pdm-sched-headers-',
+      );
       addTearDown(() => tempDir.delete(recursive: true));
-      final scheduler = DownloadScheduler(taskFactory: fileTaskFactory(transport));
+      final scheduler = DownloadScheduler(
+        taskFactory: fileTaskFactory(transport),
+      );
       addTearDown(scheduler.dispose);
       final id = scheduler.enqueue(
         url: 'http://example.test/a',
@@ -404,10 +451,10 @@ void main() {
       await waitForStatus(scheduler, b, DownloadStatus.completed);
       await waitForStatus(scheduler, c, DownloadStatus.completed);
       expect(transport.maxOpenStreams, 2);
-      expect(
-        transport.startedUrls.take(2).toSet(),
-        {'http://example.test/a', 'http://example.test/b'},
-      );
+      expect(transport.startedUrls.take(2).toSet(), {
+        'http://example.test/a',
+        'http://example.test/b',
+      });
       expect(transport.startedUrls.last, 'http://example.test/c');
       expect(infoOf(scheduler, a).downloadedBytes, 4096);
     });
@@ -442,8 +489,7 @@ void main() {
       ]);
     });
 
-    test('a throwing sink.close() reports failed and frees the slot',
-        () async {
+    test('a throwing sink.close() reports failed and frees the slot', () async {
       final transport = _FakeTransport(data: bytesOf(1024));
       final scheduler = _makeSchedulerWithThrowingClose(
         transport,
@@ -474,149 +520,153 @@ void main() {
       );
     });
 
-    test('an erroring attempt cannot settle the job that replaced it',
-        () async {
-      // A failed task emits its failed event before its run() future
-      // completes: it is still closing its sink. A consumer reacts to
-      // that event by starting a new attempt for the same id (the
-      // engine's mirror failover and a retry both do). By the time the
-      // old attempt's error reaches _onTaskError, _running[id] is the
-      // *new* job — and an id-only remove and status write threw the
-      // live attempt away and marked its row failed while it was still
-      // transferring.
-      final closed = Completer<void>();
-      var builds = 0;
-      var restarted = false;
-      late DownloadScheduler scheduler;
-      final transport = _FakeTransport(
-        data: bytesOf(4096),
-        chunkDelay: const Duration(milliseconds: 40),
-      );
-      transport.failPaths.add('/fail');
-      scheduler = DownloadScheduler(
-        maxConcurrent: 2,
-        taskFactory: (job) async {
-          builds++;
-          final ChunkSink sink = job.url.endsWith('/fail')
-              ? _GatedCloseSink(closed.future)
-              : _NullSink();
-          final task = DownloadTask(
-            transport: transport,
-            sink: sink,
-            url: Uri.parse(job.url),
-            id: job.id,
-            maxConnections: 1,
-            retryDelay: const Duration(milliseconds: 10),
-          );
-          if (job.url.endsWith('/fail')) {
-            // Fire the replacement while the failing attempt is still
-            // tearing down, exactly like a failover on the failed event.
-            final guard = task.events.listen((event) {
-              event.maybeWhen(
-                failed: (downloadId, _, _) {
-                  if (restarted) {
-                    return;
-                  }
-                  restarted = true;
-                  scheduler.enqueue(
-                    url: 'http://example.test/good',
-                    fileName: 'f.bin',
-                    maxConnections: 1,
-                    id: downloadId,
-                  );
-                },
-                orElse: () {},
-              );
-            });
-            addTearDown(guard.cancel);
-          }
-          return ScheduledTask(task, sink);
-        },
-      );
-      addTearDown(scheduler.dispose);
-      final id = scheduler.enqueue(
-        url: 'http://example.test/fail',
-        fileName: 'f.bin',
-        maxConnections: 1,
-        id: 'dl-1',
-      );
-      await waitFor(
-        () => transport.startedUrls.contains('http://example.test/good'),
-      );
-      await waitFor(() => infoOf(scheduler, id).downloadedBytes > 0);
-      expect(builds, 2);
-      // The failing attempt finishes tearing down only now: its error
-      // must not touch the attempt that replaced it.
-      closed.complete();
-      await Future<void>.delayed(const Duration(milliseconds: 150));
-      expect(
-        infoOf(scheduler, id).status,
-        DownloadStatus.downloading,
-        reason: 'the failed attempt marked the replacement failed',
-      );
-      await waitForStatus(scheduler, id, DownloadStatus.completed);
-      expect(infoOf(scheduler, id).downloadedBytes, 4096);
-    });
+    test(
+      'an erroring attempt cannot settle the job that replaced it',
+      () async {
+        // A failed task emits its failed event before its run() future
+        // completes: it is still closing its sink. A consumer reacts to
+        // that event by starting a new attempt for the same id (the
+        // engine's mirror failover and a retry both do). By the time the
+        // old attempt's error reaches _onTaskError, _running[id] is the
+        // *new* job — and an id-only remove and status write threw the
+        // live attempt away and marked its row failed while it was still
+        // transferring.
+        final closed = Completer<void>();
+        var builds = 0;
+        var restarted = false;
+        late DownloadScheduler scheduler;
+        final transport = _FakeTransport(
+          data: bytesOf(4096),
+          chunkDelay: const Duration(milliseconds: 40),
+        );
+        transport.failPaths.add('/fail');
+        scheduler = DownloadScheduler(
+          maxConcurrent: 2,
+          taskFactory: (job) async {
+            builds++;
+            final ChunkSink sink = job.url.endsWith('/fail')
+                ? _GatedCloseSink(closed.future)
+                : _NullSink();
+            final task = DownloadTask(
+              transport: transport,
+              sink: sink,
+              url: Uri.parse(job.url),
+              id: job.id,
+              maxConnections: 1,
+              retryDelay: const Duration(milliseconds: 10),
+            );
+            if (job.url.endsWith('/fail')) {
+              // Fire the replacement while the failing attempt is still
+              // tearing down, exactly like a failover on the failed event.
+              final guard = task.events.listen((event) {
+                event.maybeWhen(
+                  failed: (downloadId, _, _) {
+                    if (restarted) {
+                      return;
+                    }
+                    restarted = true;
+                    scheduler.enqueue(
+                      url: 'http://example.test/good',
+                      fileName: 'f.bin',
+                      maxConnections: 1,
+                      id: downloadId,
+                    );
+                  },
+                  orElse: () {},
+                );
+              });
+              addTearDown(guard.cancel);
+            }
+            return ScheduledTask(task, sink);
+          },
+        );
+        addTearDown(scheduler.dispose);
+        final id = scheduler.enqueue(
+          url: 'http://example.test/fail',
+          fileName: 'f.bin',
+          maxConnections: 1,
+          id: 'dl-1',
+        );
+        await waitFor(
+          () => transport.startedUrls.contains('http://example.test/good'),
+        );
+        await waitFor(() => infoOf(scheduler, id).downloadedBytes > 0);
+        expect(builds, 2);
+        // The failing attempt finishes tearing down only now: its error
+        // must not touch the attempt that replaced it.
+        closed.complete();
+        await Future<void>.delayed(const Duration(milliseconds: 150));
+        expect(
+          infoOf(scheduler, id).status,
+          DownloadStatus.downloading,
+          reason: 'the failed attempt marked the replacement failed',
+        );
+        await waitForStatus(scheduler, id, DownloadStatus.completed);
+        expect(infoOf(scheduler, id).downloadedBytes, 4096);
+      },
+    );
 
-    test('a new attempt for an id discards the paused one it replaces',
-        () async {
-      // Pausing keeps the task alive: it is in _pausedRunning with its
-      // sink open, waiting for a resume. Enqueueing a new attempt for
-      // the same id (a retry of a paused row, a failover) used to leave
-      // it there forever: two live tasks for one id, the paused one
-      // still holding its sink and its segments, and a resume would
-      // then start the attempt the row no longer belongs to.
-      final closed = <String>[];
-      final transport = _FakeTransport(
-        data: bytesOf(4096),
-        chunkDelay: const Duration(milliseconds: 50),
-      );
-      var builds = 0;
-      final scheduler = DownloadScheduler(
-        maxConcurrent: 2,
-        taskFactory: (job) async {
-          builds++;
-          final attempt = builds;
-          final sink = _RecordingSink(
-            () => closed.add('${job.url}#$attempt'),
-          );
-          final task = DownloadTask(
-            transport: transport,
-            sink: sink,
-            url: Uri.parse(job.url),
-            id: job.id,
-            maxConnections: 1,
-            retryDelay: const Duration(milliseconds: 10),
-          );
-          return ScheduledTask(task, sink);
-        },
-      );
-      addTearDown(scheduler.dispose);
-      final id = scheduler.enqueue(
-        url: 'http://example.test/slow',
-        fileName: 'f.bin',
-        maxConnections: 1,
-        id: 'dl-1',
-      );
-      await waitFor(() => infoOf(scheduler, id).downloadedBytes > 0);
-      scheduler.pause(id);
-      await waitForStatus(scheduler, id, DownloadStatus.paused);
-      // The retry: a second attempt for the id the paused one still
-      // holds.
-      scheduler.enqueue(
-        url: 'http://example.test/fast',
-        fileName: 'f.bin',
-        maxConnections: 1,
-        id: 'dl-1',
-      );
-      await waitForStatus(scheduler, id, DownloadStatus.completed);
-      expect(builds, 2);
-      await waitFor(
-        () => closed.contains('http://example.test/slow#1'),
-        timeout: const Duration(seconds: 2),
-      );
-      expect(infoOf(scheduler, id).downloadedBytes, 4096);
-    });
+    test(
+      'a new attempt for an id discards the paused one it replaces',
+      () async {
+        // Pausing keeps the task alive: it is in _pausedRunning with its
+        // sink open, waiting for a resume. Enqueueing a new attempt for
+        // the same id (a retry of a paused row, a failover) used to leave
+        // it there forever: two live tasks for one id, the paused one
+        // still holding its sink and its segments, and a resume would
+        // then start the attempt the row no longer belongs to.
+        final closed = <String>[];
+        final transport = _FakeTransport(
+          data: bytesOf(4096),
+          chunkDelay: const Duration(milliseconds: 50),
+        );
+        var builds = 0;
+        final scheduler = DownloadScheduler(
+          maxConcurrent: 2,
+          taskFactory: (job) async {
+            builds++;
+            final attempt = builds;
+            final sink = _RecordingSink(
+              () => closed.add('${job.url}#$attempt'),
+            );
+            final task = DownloadTask(
+              transport: transport,
+              sink: sink,
+              url: Uri.parse(job.url),
+              id: job.id,
+              maxConnections: 1,
+              retryDelay: const Duration(milliseconds: 10),
+            );
+            return ScheduledTask(task, sink);
+          },
+        );
+        addTearDown(scheduler.dispose);
+        final id = scheduler.enqueue(
+          url: 'http://example.test/slow',
+          fileName: 'f.bin',
+          maxConnections: 1,
+          id: 'dl-1',
+        );
+        await waitFor(() => infoOf(scheduler, id).downloadedBytes > 0);
+        scheduler.pause(id);
+        await waitForStatus(scheduler, id, DownloadStatus.paused);
+        // The retry: a second attempt for the id the paused one still
+        // holds.
+        scheduler.enqueue(
+          url: 'http://example.test/fast',
+          fileName: 'f.bin',
+          maxConnections: 1,
+          id: 'dl-1',
+        );
+        await waitForStatus(scheduler, id, DownloadStatus.completed);
+        expect(builds, 2);
+        await waitFor(
+          () => closed.contains('http://example.test/slow#1'),
+          timeout: const Duration(seconds: 2),
+        );
+        expect(infoOf(scheduler, id).downloadedBytes, 4096);
+      },
+    );
 
     test('cancelling a resumed task cancels it instead of the sink', () async {
       // A job parked before its run (paused during the start window) is
@@ -685,135 +735,137 @@ void main() {
       expect(infoOf(scheduler, id).status, DownloadStatus.cancelled);
     });
 
-    test('a finishing attempt does not settle a replacement still queued',
-        () async {
-      // The replacement does not have to be running yet: with one slot
-      // and the old attempt still in _running, enqueue() puts it in
-      // _pending, and _infos[id] already says queued. The old entry is
-      // still the one in _running, so an ownership test that only looks
-      // at _running says "mine" and the old attempt reports completed
-      // for a job that has not even started — the row is finished
-      // before the retry transfers anything.
-      final transport = _FakeTransport(
-        data: bytesOf(1024),
-        chunkDelay: const Duration(milliseconds: 10),
-      );
-      final releaseReplacement = Completer<void>();
-      var restarted = false;
-      late DownloadScheduler scheduler;
-      scheduler = DownloadScheduler(
-        maxConcurrent: 1,
-        taskFactory: (job) async {
-          if (job.url.endsWith('/slow')) {
-            // The replacement's factory is held, so nothing about it can
-            // be blamed for the old attempt's report.
-            await releaseReplacement.future;
-          }
-          final sink = _NullSink();
-          final task = DownloadTask(
-            transport: transport,
-            sink: sink,
-            url: Uri.parse(job.url),
-            id: job.id,
-            maxConnections: 1,
-            retryDelay: const Duration(milliseconds: 10),
-          );
-          if (job.url.endsWith('/a')) {
-            final guard = task.events.listen((event) {
-              event.maybeWhen(
-                completed: (downloadId, _) {
-                  if (restarted) {
-                    return;
-                  }
-                  restarted = true;
-                  scheduler.enqueue(
-                    url: 'http://example.test/slow',
-                    fileName: 'f.bin',
-                    maxConnections: 1,
-                    id: downloadId,
-                  );
-                },
-                orElse: () {},
-              );
-            });
-            addTearDown(guard.cancel);
-          }
-          return ScheduledTask(task, sink);
-        },
-      );
-      addTearDown(scheduler.dispose);
-      final id = scheduler.enqueue(
-        url: 'http://example.test/a',
-        fileName: 'f.bin',
-        maxConnections: 1,
-        id: 'dl-1',
-      );
-      addTearDown(() => releaseReplacement.complete());
-      await waitFor(() => restarted);
-      await Future<void>.delayed(const Duration(milliseconds: 150));
-      expect(
-        infoOf(scheduler, id).status,
-        isNot(DownloadStatus.completed),
-        reason: 'the finished attempt settled the replacement',
-      );
-      expect(infoOf(scheduler, id).downloadedBytes, isNot(1024));
-    });
-
-    test('a replaced paused attempt tells its owner to stop tracking it',
-        () async {
-      // The attempt being replaced already ran: its task keeps
-      // checkpointing until it is told otherwise, and cancelling it
-      // makes it emit cancelled — which the owner writes to the row the
-      // retry now owns, leaving the retry's download shown (and stored)
-      // as cancelled while it transfers. runStarted is not the point:
-      // either way the task no longer owns the id.
-      final abandoned = <String>[];
-      final transport = _FakeTransport(
-        data: bytesOf(8192),
-        chunkDelay: const Duration(milliseconds: 40),
-      );
-      final scheduler = DownloadScheduler(
-        maxConcurrent: 2,
-        taskFactory: (job) async {
-          final sink = _NullSink();
-          return ScheduledTask(
-            DownloadTask(
+    test(
+      'a finishing attempt does not settle a replacement still queued',
+      () async {
+        // The replacement does not have to be running yet: with one slot
+        // and the old attempt still in _running, enqueue() puts it in
+        // _pending, and _infos[id] already says queued. The old entry is
+        // still the one in _running, so an ownership test that only looks
+        // at _running says "mine" and the old attempt reports completed
+        // for a job that has not even started — the row is finished
+        // before the retry transfers anything.
+        final transport = _FakeTransport(
+          data: bytesOf(1024),
+          chunkDelay: const Duration(milliseconds: 10),
+        );
+        final releaseReplacement = Completer<void>();
+        var restarted = false;
+        late DownloadScheduler scheduler;
+        scheduler = DownloadScheduler(
+          maxConcurrent: 1,
+          taskFactory: (job) async {
+            if (job.url.endsWith('/slow')) {
+              // The replacement's factory is held, so nothing about it can
+              // be blamed for the old attempt's report.
+              await releaseReplacement.future;
+            }
+            final sink = _NullSink();
+            final task = DownloadTask(
               transport: transport,
               sink: sink,
               url: Uri.parse(job.url),
               id: job.id,
               maxConnections: 1,
               retryDelay: const Duration(milliseconds: 10),
-            ),
-            sink,
-            onAbandoned: () => abandoned.add(job.url),
-          );
-        },
-      );
-      addTearDown(scheduler.dispose);
-      final id = scheduler.enqueue(
-        url: 'http://example.test/slow',
-        fileName: 'f.bin',
-        maxConnections: 1,
-        id: 'dl-1',
-      );
-      await waitFor(() => infoOf(scheduler, id).downloadedBytes > 0);
-      scheduler.pause(id);
-      await waitForStatus(scheduler, id, DownloadStatus.paused);
-      expect(abandoned, isEmpty);
-      scheduler.enqueue(
-        url: 'http://example.test/fast',
-        fileName: 'f.bin',
-        maxConnections: 1,
-        id: 'dl-1',
-      );
-      await waitForStatus(scheduler, id, DownloadStatus.completed);
-      expect(
-        abandoned,
-        ['http://example.test/slow'],
-        reason: 'the paused attempt kept writing the retry\'s row',
-      );
-    });
+            );
+            if (job.url.endsWith('/a')) {
+              final guard = task.events.listen((event) {
+                event.maybeWhen(
+                  completed: (downloadId, _) {
+                    if (restarted) {
+                      return;
+                    }
+                    restarted = true;
+                    scheduler.enqueue(
+                      url: 'http://example.test/slow',
+                      fileName: 'f.bin',
+                      maxConnections: 1,
+                      id: downloadId,
+                    );
+                  },
+                  orElse: () {},
+                );
+              });
+              addTearDown(guard.cancel);
+            }
+            return ScheduledTask(task, sink);
+          },
+        );
+        addTearDown(scheduler.dispose);
+        final id = scheduler.enqueue(
+          url: 'http://example.test/a',
+          fileName: 'f.bin',
+          maxConnections: 1,
+          id: 'dl-1',
+        );
+        addTearDown(() => releaseReplacement.complete());
+        await waitFor(() => restarted);
+        await Future<void>.delayed(const Duration(milliseconds: 150));
+        expect(
+          infoOf(scheduler, id).status,
+          isNot(DownloadStatus.completed),
+          reason: 'the finished attempt settled the replacement',
+        );
+        expect(infoOf(scheduler, id).downloadedBytes, isNot(1024));
+      },
+    );
+
+    test(
+      'a replaced paused attempt tells its owner to stop tracking it',
+      () async {
+        // The attempt being replaced already ran: its task keeps
+        // checkpointing until it is told otherwise, and cancelling it
+        // makes it emit cancelled — which the owner writes to the row the
+        // retry now owns, leaving the retry's download shown (and stored)
+        // as cancelled while it transfers. runStarted is not the point:
+        // either way the task no longer owns the id.
+        final abandoned = <String>[];
+        final transport = _FakeTransport(
+          data: bytesOf(8192),
+          chunkDelay: const Duration(milliseconds: 40),
+        );
+        final scheduler = DownloadScheduler(
+          maxConcurrent: 2,
+          taskFactory: (job) async {
+            final sink = _NullSink();
+            return ScheduledTask(
+              DownloadTask(
+                transport: transport,
+                sink: sink,
+                url: Uri.parse(job.url),
+                id: job.id,
+                maxConnections: 1,
+                retryDelay: const Duration(milliseconds: 10),
+              ),
+              sink,
+              onAbandoned: () => abandoned.add(job.url),
+            );
+          },
+        );
+        addTearDown(scheduler.dispose);
+        final id = scheduler.enqueue(
+          url: 'http://example.test/slow',
+          fileName: 'f.bin',
+          maxConnections: 1,
+          id: 'dl-1',
+        );
+        await waitFor(() => infoOf(scheduler, id).downloadedBytes > 0);
+        scheduler.pause(id);
+        await waitForStatus(scheduler, id, DownloadStatus.paused);
+        expect(abandoned, isEmpty);
+        scheduler.enqueue(
+          url: 'http://example.test/fast',
+          fileName: 'f.bin',
+          maxConnections: 1,
+          id: 'dl-1',
+        );
+        await waitForStatus(scheduler, id, DownloadStatus.completed);
+        expect(abandoned, [
+          'http://example.test/slow',
+        ], reason: 'the paused attempt kept writing the retry\'s row');
+      },
+    );
 
     test('a cancelled start is not a current attempt', () async {
       // The factory asks this after its awaits before registering the
@@ -865,63 +917,62 @@ void main() {
       );
     });
 
-    test('a retry discards a paused attempt still waiting in the queue',
-        () async {
-      // A download created paused never reaches _pausedRunning: it sits
-      // in _pending, flagged paused, until resume() un-pauses it. A
-      // retry for the same id enqueues a second attempt, and both are
-      // then queued under one id — the retried one runs, the paused one
-      // keeps its place. The row is settled by the retry, and the next
-      // resume() finds the stale attempt first: it announces queued for
-      // a finished download and starts it over the file the retry owns.
-      final transport = _FakeTransport(data: bytesOf(256));
-      final scheduler = _makeScheduler(transport);
-      addTearDown(scheduler.dispose);
-      final id = scheduler.enqueue(
-        url: 'http://example.test/a',
-        fileName: 'f.bin',
-        maxConnections: 1,
-        paused: true,
-      );
-      scheduler.enqueue(
-        id: id,
-        url: 'http://example.test/b',
-        fileName: 'f.bin',
-        maxConnections: 1,
-      );
-      await waitForStatus(scheduler, id, DownloadStatus.completed);
-      // A settled row: resuming it must be a no-op, and the datasource
-      // learns state only from events, so an event here would put the
-      // finished row back on Queued.
-      final seen = <DownloadStatus>[];
-      final subscription = scheduler.events.listen((event) {
-        event.maybeWhen(
-          stateChanged: (downloadId, status) {
-            if (downloadId == id) {
-              seen.add(status);
-            }
-          },
-          orElse: () {},
+    test(
+      'a retry discards a paused attempt still waiting in the queue',
+      () async {
+        // A download created paused never reaches _pausedRunning: it sits
+        // in _pending, flagged paused, until resume() un-pauses it. A
+        // retry for the same id enqueues a second attempt, and both are
+        // then queued under one id — the retried one runs, the paused one
+        // keeps its place. The row is settled by the retry, and the next
+        // resume() finds the stale attempt first: it announces queued for
+        // a finished download and starts it over the file the retry owns.
+        final transport = _FakeTransport(data: bytesOf(256));
+        final scheduler = _makeScheduler(transport);
+        addTearDown(scheduler.dispose);
+        final id = scheduler.enqueue(
+          url: 'http://example.test/a',
+          fileName: 'f.bin',
+          maxConnections: 1,
+          paused: true,
         );
-      });
-      addTearDown(subscription.cancel);
-      scheduler.resume(id);
-      await Future<void>.delayed(Duration.zero);
-      expect(
-        seen,
-        isEmpty,
-        reason: 'the paused attempt the retry replaced was resumed',
-      );
-      expect(
-        transport.startedUrls,
-        ['http://example.test/b'],
-        reason: 'the replaced attempt ran a second download',
-      );
-      expect(infoOf(scheduler, id).status, DownloadStatus.completed);
-    });
+        scheduler.enqueue(
+          id: id,
+          url: 'http://example.test/b',
+          fileName: 'f.bin',
+          maxConnections: 1,
+        );
+        await waitForStatus(scheduler, id, DownloadStatus.completed);
+        // A settled row: resuming it must be a no-op, and the datasource
+        // learns state only from events, so an event here would put the
+        // finished row back on Queued.
+        final seen = <DownloadStatus>[];
+        final subscription = scheduler.events.listen((event) {
+          event.maybeWhen(
+            stateChanged: (downloadId, status) {
+              if (downloadId == id) {
+                seen.add(status);
+              }
+            },
+            orElse: () {},
+          );
+        });
+        addTearDown(subscription.cancel);
+        scheduler.resume(id);
+        await Future<void>.delayed(Duration.zero);
+        expect(
+          seen,
+          isEmpty,
+          reason: 'the paused attempt the retry replaced was resumed',
+        );
+        expect(transport.startedUrls, [
+          'http://example.test/b',
+        ], reason: 'the replaced attempt ran a second download');
+        expect(infoOf(scheduler, id).status, DownloadStatus.completed);
+      },
+    );
 
-    test('a retry discards a resumed attempt waiting in the queue',
-        () async {
+    test('a retry discards a resumed attempt waiting in the queue', () async {
       // The other parked shape: an attempt that was paused while it ran
       // and then resumed still has its task, sink and subscription, and
       // waits in _pending until a slot frees. A retry that replaces it
@@ -982,143 +1033,147 @@ void main() {
       expect(infoOf(scheduler, a).status, DownloadStatus.completed);
     });
 
-    test('a retry discards an unpaused attempt still waiting in the queue',
-        () async {
-      // The third parked shape: an attempt with no slot free, so it sits
-      // in _pending with no task at all. Nothing else ever removes it,
-      // and when a slot frees the pump picks it first — it has the lower
-      // sequence — so its factory opens the destination's partial for a
-      // download the retry owns, and the retry waits behind a build that
-      // is thrown away.
-      final transport = _FakeTransport(data: bytesOf(256));
-      final builtUrls = <String>[];
-      final scheduler = DownloadScheduler(
-        maxConcurrent: 1,
-        taskFactory: (job) async {
-          builtUrls.add(job.url);
-          final sink = _NullSink();
-          final task = DownloadTask(
-            transport: transport,
-            sink: sink,
-            url: Uri.parse(job.url),
-            id: job.id,
-            maxConnections: 1,
-          );
-          return ScheduledTask(task, sink);
-        },
-      );
-      addTearDown(scheduler.dispose);
-      // c takes the only slot, so a waits behind it.
-      final c = scheduler.enqueue(
-        url: 'http://example.test/c',
-        fileName: 'c.bin',
-        maxConnections: 1,
-      );
-      final a = scheduler.enqueue(
-        url: 'http://example.test/a',
-        fileName: 'a.bin',
-        maxConnections: 1,
-        id: 'dl-1',
-      );
-      scheduler.enqueue(
-        id: a,
-        url: 'http://example.test/b',
-        fileName: 'a.bin',
-        maxConnections: 1,
-      );
-      await waitForStatus(scheduler, c, DownloadStatus.completed);
-      await waitForStatus(scheduler, a, DownloadStatus.completed);
-      expect(
-        builtUrls.where((u) => u.endsWith('/a')),
-        isEmpty,
-        reason: 'the replaced attempt was built, then thrown away',
-      );
-      expect(
-        transport.startedUrls.where((u) => u.endsWith('/a')),
-        isEmpty,
-        reason: 'the replaced attempt ran a second download',
-      );
-      expect(infoOf(scheduler, a).status, DownloadStatus.completed);
-    });
+    test(
+      'a retry discards an unpaused attempt still waiting in the queue',
+      () async {
+        // The third parked shape: an attempt with no slot free, so it sits
+        // in _pending with no task at all. Nothing else ever removes it,
+        // and when a slot frees the pump picks it first — it has the lower
+        // sequence — so its factory opens the destination's partial for a
+        // download the retry owns, and the retry waits behind a build that
+        // is thrown away.
+        final transport = _FakeTransport(data: bytesOf(256));
+        final builtUrls = <String>[];
+        final scheduler = DownloadScheduler(
+          maxConcurrent: 1,
+          taskFactory: (job) async {
+            builtUrls.add(job.url);
+            final sink = _NullSink();
+            final task = DownloadTask(
+              transport: transport,
+              sink: sink,
+              url: Uri.parse(job.url),
+              id: job.id,
+              maxConnections: 1,
+            );
+            return ScheduledTask(task, sink);
+          },
+        );
+        addTearDown(scheduler.dispose);
+        // c takes the only slot, so a waits behind it.
+        final c = scheduler.enqueue(
+          url: 'http://example.test/c',
+          fileName: 'c.bin',
+          maxConnections: 1,
+        );
+        final a = scheduler.enqueue(
+          url: 'http://example.test/a',
+          fileName: 'a.bin',
+          maxConnections: 1,
+          id: 'dl-1',
+        );
+        scheduler.enqueue(
+          id: a,
+          url: 'http://example.test/b',
+          fileName: 'a.bin',
+          maxConnections: 1,
+        );
+        await waitForStatus(scheduler, c, DownloadStatus.completed);
+        await waitForStatus(scheduler, a, DownloadStatus.completed);
+        expect(
+          builtUrls.where((u) => u.endsWith('/a')),
+          isEmpty,
+          reason: 'the replaced attempt was built, then thrown away',
+        );
+        expect(
+          transport.startedUrls.where((u) => u.endsWith('/a')),
+          isEmpty,
+          reason: 'the replaced attempt ran a second download',
+        );
+        expect(infoOf(scheduler, a).status, DownloadStatus.completed);
+      },
+    );
 
-    test('a retry waits for the attempt it replaced to leave its factory',
-        () async {
-      // The engine's task factory opens the destination's .partial
-      // exclusively and discards it when the start was replaced. With
-      // slots to spare, _pump starts the retry while the replaced
-      // attempt is still inside its factory: the retry's exclusive
-      // create runs against a file the old attempt has not released
-      // yet, so it fails `file-exists` before its first request and
-      // the retry — the attempt that owns the row — is the one marked
-      // failed.
-      final transport = _FakeTransport(data: bytesOf(256));
-      final factoryEntered = Completer<void>();
-      final releaseFactory = Completer<void>();
-      var partialTaken = false;
-      late DownloadScheduler scheduler;
-      scheduler = DownloadScheduler(
-        maxConcurrent: 3,
-        taskFactory: (job) async {
-          if (job.url.endsWith('/a')) {
-            // The attempt the retry replaces: it takes the partial and
-            // holds the factory open while the retry is enqueued.
-            if (partialTaken) {
+    test(
+      'a retry waits for the attempt it replaced to leave its factory',
+      () async {
+        // The engine's task factory opens the destination's .partial
+        // exclusively and discards it when the start was replaced. With
+        // slots to spare, _pump starts the retry while the replaced
+        // attempt is still inside its factory: the retry's exclusive
+        // create runs against a file the old attempt has not released
+        // yet, so it fails `file-exists` before its first request and
+        // the retry — the attempt that owns the row — is the one marked
+        // failed.
+        final transport = _FakeTransport(data: bytesOf(256));
+        final factoryEntered = Completer<void>();
+        final releaseFactory = Completer<void>();
+        var partialTaken = false;
+        late DownloadScheduler scheduler;
+        scheduler = DownloadScheduler(
+          maxConcurrent: 3,
+          taskFactory: (job) async {
+            if (job.url.endsWith('/a')) {
+              // The attempt the retry replaces: it takes the partial and
+              // holds the factory open while the retry is enqueued.
+              if (partialTaken) {
+                throw const DownloadError(
+                  'file-exists',
+                  'Partial file already exists',
+                );
+              }
+              partialTaken = true;
+              factoryEntered.complete();
+              await releaseFactory.future;
+              if (!scheduler.isCurrentAttempt(job)) {
+                // What the engine does with a start it no longer owns.
+                partialTaken = false;
+              }
+            } else if (partialTaken) {
               throw const DownloadError(
                 'file-exists',
                 'Partial file already exists',
               );
             }
-            partialTaken = true;
-            factoryEntered.complete();
-            await releaseFactory.future;
-            if (!scheduler.isCurrentAttempt(job)) {
-              // What the engine does with a start it no longer owns.
-              partialTaken = false;
-            }
-          } else if (partialTaken) {
-            throw const DownloadError(
-              'file-exists',
-              'Partial file already exists',
+            final sink = _NullSink();
+            final task = DownloadTask(
+              transport: transport,
+              sink: sink,
+              url: Uri.parse(job.url),
+              id: job.id,
+              maxConnections: 1,
+              retryDelay: const Duration(milliseconds: 10),
             );
-          }
-          final sink = _NullSink();
-          final task = DownloadTask(
-            transport: transport,
-            sink: sink,
-            url: Uri.parse(job.url),
-            id: job.id,
-            maxConnections: 1,
-            retryDelay: const Duration(milliseconds: 10),
-          );
-          return ScheduledTask(task, sink);
-        },
-      );
-      addTearDown(scheduler.dispose);
-      final id = scheduler.enqueue(
-        url: 'http://example.test/a',
-        fileName: 'f.bin',
-        maxConnections: 1,
-        id: 'dl-1',
-      );
-      await factoryEntered.future.timeout(const Duration(seconds: 5));
-      scheduler.enqueue(
-        id: id,
-        url: 'http://example.test/b',
-        fileName: 'f.bin',
-        maxConnections: 1,
-      );
-      // The retry must be waiting, not racing the replaced attempt for
-      // the partial.
-      await Future<void>.delayed(const Duration(milliseconds: 100));
-      expect(
-        infoOf(scheduler, id).status,
-        isNot(DownloadStatus.failed),
-        reason: 'the retry started inside the replaced attempt\'s factory',
-      );
-      releaseFactory.complete();
-      await waitForStatus(scheduler, id, DownloadStatus.completed);
-      expect(transport.startedUrls, ['http://example.test/b']);
-    });
+            return ScheduledTask(task, sink);
+          },
+        );
+        addTearDown(scheduler.dispose);
+        final id = scheduler.enqueue(
+          url: 'http://example.test/a',
+          fileName: 'f.bin',
+          maxConnections: 1,
+          id: 'dl-1',
+        );
+        await factoryEntered.future.timeout(const Duration(seconds: 5));
+        scheduler.enqueue(
+          id: id,
+          url: 'http://example.test/b',
+          fileName: 'f.bin',
+          maxConnections: 1,
+        );
+        // The retry must be waiting, not racing the replaced attempt for
+        // the partial.
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+        expect(
+          infoOf(scheduler, id).status,
+          isNot(DownloadStatus.failed),
+          reason: 'the retry started inside the replaced attempt\'s factory',
+        );
+        releaseFactory.complete();
+        await waitForStatus(scheduler, id, DownloadStatus.completed);
+        expect(transport.startedUrls, ['http://example.test/b']);
+      },
+    );
 
     test('a pause does not leave a failed task holding its slot', () async {
       // Pausing moves the attempt from _running to _pausedRunning. The
@@ -1192,8 +1247,7 @@ void main() {
       await waitForStatus(scheduler, b, DownloadStatus.completed);
     });
 
-    test('a retry of a paused attempt announces no cancelled for it',
-        () async {
+    test('a retry of a paused attempt announces no cancelled for it', () async {
       // Discarding the paused attempt cancels its task so it stops
       // writing. That cancellation emits its own cancelled event, and
       // the UI learns state only from events: forwarding it would put
@@ -1239,93 +1293,94 @@ void main() {
       await waitForStatus(scheduler, id, DownloadStatus.completed);
       expect(
         seen.whereType<DownloadStateChanged>().where(
-              (e) =>
-                  e.downloadId == id &&
-                  e.status == DownloadStatus.cancelled,
-            ),
+          (e) => e.downloadId == id && e.status == DownloadStatus.cancelled,
+        ),
         isEmpty,
         reason: 'the retry was announced as cancelled',
       );
     });
 
-    test('a finishing attempt cannot settle the job that replaced it',
-        () async {
-      // The same window on the success side. The task reports completed
-      // before its run() future resolves, and changeNotifier-style
-      // consumers react by enqueueing a new attempt for the id. The
-      // scheduler's own bookkeeping then ran against whatever attempt
-      // held the id, so the finished attempt reported completed for a
-      // job that had already been replaced and its own _pump() raced
-      // the new one.
-      final finished = Completer<void>();
-      var builds = 0;
-      var restarted = false;
-      late DownloadScheduler scheduler;
-      // Slow enough that the replacement is still transferring when
-      // the finished attempt reports.
-      final transport = _FakeTransport(
-        data: bytesOf(4096),
-        chunkDelay: const Duration(milliseconds: 25),
-      );
-      scheduler = DownloadScheduler(
-        maxConcurrent: 2,
-        taskFactory: (job) async {
-          builds++;
-          final ChunkSink sink = job.url.endsWith('/a')
-              ? _GatedCloseSink(finished.future)
-              : _NullSink();
-          final task = DownloadTask(
-            transport: transport,
-            sink: sink,
-            url: Uri.parse(job.url),
-            id: job.id,
-            maxConnections: 1,
-            retryDelay: const Duration(milliseconds: 10),
-          );
-          if (job.url.endsWith('/a')) {
-            final guard = task.events.listen((event) {
-              event.maybeWhen(
-                completed: (downloadId, _) {
-                  if (restarted) {
-                    return;
-                  }
-                  restarted = true;
-                  scheduler.enqueue(
-                    url: 'http://example.test/slow',
-                    fileName: 'f.bin',
-                    maxConnections: 1,
-                    id: downloadId,
-                  );
-                },
-                orElse: () {},
-              );
-            });
-            addTearDown(guard.cancel);
-          }
-          return ScheduledTask(task, sink);
-        },
-      );
-      addTearDown(scheduler.dispose);
-      final id = scheduler.enqueue(
-        url: 'http://example.test/a',
-        fileName: 'f.bin',
-        maxConnections: 1,
-        id: 'dl-1',
-      );
-      await waitFor(
-        () => transport.startedUrls.contains('http://example.test/slow'),
-      );
-      await waitFor(() => infoOf(scheduler, id).downloadedBytes > 0);
-      expect(builds, 2);
-      // The finished attempt reports now, with the replacement live.
-      finished.complete();
-      await Future<void>.delayed(const Duration(milliseconds: 100));
-      expect(
-        infoOf(scheduler, id).status,
-        DownloadStatus.downloading,
-        reason: 'the finished attempt reported completed over the replacement',
-      );
-    });
+    test(
+      'a finishing attempt cannot settle the job that replaced it',
+      () async {
+        // The same window on the success side. The task reports completed
+        // before its run() future resolves, and changeNotifier-style
+        // consumers react by enqueueing a new attempt for the id. The
+        // scheduler's own bookkeeping then ran against whatever attempt
+        // held the id, so the finished attempt reported completed for a
+        // job that had already been replaced and its own _pump() raced
+        // the new one.
+        final finished = Completer<void>();
+        var builds = 0;
+        var restarted = false;
+        late DownloadScheduler scheduler;
+        // Slow enough that the replacement is still transferring when
+        // the finished attempt reports.
+        final transport = _FakeTransport(
+          data: bytesOf(4096),
+          chunkDelay: const Duration(milliseconds: 25),
+        );
+        scheduler = DownloadScheduler(
+          maxConcurrent: 2,
+          taskFactory: (job) async {
+            builds++;
+            final ChunkSink sink = job.url.endsWith('/a')
+                ? _GatedCloseSink(finished.future)
+                : _NullSink();
+            final task = DownloadTask(
+              transport: transport,
+              sink: sink,
+              url: Uri.parse(job.url),
+              id: job.id,
+              maxConnections: 1,
+              retryDelay: const Duration(milliseconds: 10),
+            );
+            if (job.url.endsWith('/a')) {
+              final guard = task.events.listen((event) {
+                event.maybeWhen(
+                  completed: (downloadId, _) {
+                    if (restarted) {
+                      return;
+                    }
+                    restarted = true;
+                    scheduler.enqueue(
+                      url: 'http://example.test/slow',
+                      fileName: 'f.bin',
+                      maxConnections: 1,
+                      id: downloadId,
+                    );
+                  },
+                  orElse: () {},
+                );
+              });
+              addTearDown(guard.cancel);
+            }
+            return ScheduledTask(task, sink);
+          },
+        );
+        addTearDown(scheduler.dispose);
+        final id = scheduler.enqueue(
+          url: 'http://example.test/a',
+          fileName: 'f.bin',
+          maxConnections: 1,
+          id: 'dl-1',
+        );
+        await waitFor(
+          () => transport.startedUrls.contains('http://example.test/slow'),
+        );
+        await waitFor(() => infoOf(scheduler, id).downloadedBytes > 0);
+        expect(builds, 2);
+        // The finished attempt reports now, with the replacement live.
+        finished.complete();
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+        expect(
+          infoOf(scheduler, id).status,
+          DownloadStatus.downloading,
+          reason:
+              'the finished attempt reported completed over the replacement',
+        );
+      },
+    );
 
     test('pause frees a slot and resume finishes the download', () async {
       final transport = _FakeTransport(
@@ -1551,115 +1606,119 @@ void main() {
       expect(finalStatus, isNot(DownloadStatus.paused));
     });
 
-    test('a pause during a failing start does not stick to the retry',
-        () async {
-      final transport = _FakeTransport(data: bytesOf(1024));
-      final factoryStarted = Completer<void>();
-      final failFactory = Completer<void>();
-      var factoryCalls = 0;
-      final scheduler = DownloadScheduler(
-        maxConcurrent: 1,
-        taskFactory: (job) async {
-          factoryCalls++;
-          if (factoryCalls == 1) {
-            factoryStarted.complete();
-            await failFactory.future;
-            throw StateError('factory boom');
-          }
-          final sink = _NullSink();
-          final task = DownloadTask(
-            transport: transport,
-            sink: sink,
-            url: Uri.parse(job.url),
-            id: job.id,
-            maxConnections: job.maxConnections,
-            retryDelay: const Duration(milliseconds: 10),
-          );
-          return ScheduledTask(task, sink);
-        },
-      );
-      addTearDown(scheduler.dispose);
-      final id = scheduler.enqueue(
-        url: 'http://example.test/a',
-        fileName: 'a.bin',
-        maxConnections: 1,
-        id: 'dl-1',
-      );
-      await factoryStarted.future.timeout(const Duration(seconds: 5));
-      scheduler.pause(id);
-      failFactory.complete();
-      await waitForStatus(scheduler, id, DownloadStatus.failed);
-      // Retry the same id: it must run instead of sitting paused
-      // on the stale flag from the failed start.
-      scheduler.enqueue(
-        url: 'http://example.test/a',
-        fileName: 'a.bin',
-        maxConnections: 1,
-        id: 'dl-1',
-      );
-      await waitFor(
-        () => infoOf(scheduler, id).status == DownloadStatus.completed,
-        timeout: const Duration(seconds: 3),
-      );
-      expect(infoOf(scheduler, id).downloadedBytes, 1024);
-    });
-
-    test('a pause and cancel during a start do not stick to the retry',
-        () async {
-      // The row can be paused and then cancelled while the factory is
-      // still building: cancel settles it, but it was paused first.
-      // The pause flag has to be dropped with the cancelled job, or
-      // the next attempt for the same id (a retry) is parked as paused
-      // and never runs — with no event to correct the row either.
-      final transport = _FakeTransport(data: bytesOf(1024));
-      final factoryStarted = Completer<void>();
-      final releaseFactory = Completer<void>();
-      final scheduler = DownloadScheduler(
-        maxConcurrent: 1,
-        taskFactory: (job) async {
-          if (!factoryStarted.isCompleted) {
-            factoryStarted.complete();
-            await releaseFactory.future;
-          }
-          final sink = _NullSink();
-          return ScheduledTask(
-            DownloadTask(
+    test(
+      'a pause during a failing start does not stick to the retry',
+      () async {
+        final transport = _FakeTransport(data: bytesOf(1024));
+        final factoryStarted = Completer<void>();
+        final failFactory = Completer<void>();
+        var factoryCalls = 0;
+        final scheduler = DownloadScheduler(
+          maxConcurrent: 1,
+          taskFactory: (job) async {
+            factoryCalls++;
+            if (factoryCalls == 1) {
+              factoryStarted.complete();
+              await failFactory.future;
+              throw StateError('factory boom');
+            }
+            final sink = _NullSink();
+            final task = DownloadTask(
               transport: transport,
               sink: sink,
               url: Uri.parse(job.url),
               id: job.id,
               maxConnections: job.maxConnections,
-            ),
-            sink,
-          );
-        },
-      );
-      addTearDown(scheduler.dispose);
-      final id = scheduler.enqueue(
-        url: 'http://example.test/a',
-        fileName: 'a.bin',
-        maxConnections: 1,
-        id: 'dl-1',
-      );
-      await factoryStarted.future.timeout(const Duration(seconds: 5));
-      scheduler.pause(id);
-      scheduler.cancel(id);
-      releaseFactory.complete();
-      await waitForStatus(scheduler, id, DownloadStatus.cancelled);
-      // Retry the same id: it must actually run, not sit queued
-      // forever on the pause intent of a job that was cancelled.
-      scheduler.enqueue(
-        url: 'http://example.test/a',
-        fileName: 'a.bin',
-        maxConnections: 1,
-        id: 'dl-1',
-      );
-      await waitFor(
-        () => infoOf(scheduler, id).status == DownloadStatus.completed,
-        timeout: const Duration(seconds: 3),
-      );
-      expect(infoOf(scheduler, id).downloadedBytes, 1024);
-    });
+              retryDelay: const Duration(milliseconds: 10),
+            );
+            return ScheduledTask(task, sink);
+          },
+        );
+        addTearDown(scheduler.dispose);
+        final id = scheduler.enqueue(
+          url: 'http://example.test/a',
+          fileName: 'a.bin',
+          maxConnections: 1,
+          id: 'dl-1',
+        );
+        await factoryStarted.future.timeout(const Duration(seconds: 5));
+        scheduler.pause(id);
+        failFactory.complete();
+        await waitForStatus(scheduler, id, DownloadStatus.failed);
+        // Retry the same id: it must run instead of sitting paused
+        // on the stale flag from the failed start.
+        scheduler.enqueue(
+          url: 'http://example.test/a',
+          fileName: 'a.bin',
+          maxConnections: 1,
+          id: 'dl-1',
+        );
+        await waitFor(
+          () => infoOf(scheduler, id).status == DownloadStatus.completed,
+          timeout: const Duration(seconds: 3),
+        );
+        expect(infoOf(scheduler, id).downloadedBytes, 1024);
+      },
+    );
+
+    test(
+      'a pause and cancel during a start do not stick to the retry',
+      () async {
+        // The row can be paused and then cancelled while the factory is
+        // still building: cancel settles it, but it was paused first.
+        // The pause flag has to be dropped with the cancelled job, or
+        // the next attempt for the same id (a retry) is parked as paused
+        // and never runs — with no event to correct the row either.
+        final transport = _FakeTransport(data: bytesOf(1024));
+        final factoryStarted = Completer<void>();
+        final releaseFactory = Completer<void>();
+        final scheduler = DownloadScheduler(
+          maxConcurrent: 1,
+          taskFactory: (job) async {
+            if (!factoryStarted.isCompleted) {
+              factoryStarted.complete();
+              await releaseFactory.future;
+            }
+            final sink = _NullSink();
+            return ScheduledTask(
+              DownloadTask(
+                transport: transport,
+                sink: sink,
+                url: Uri.parse(job.url),
+                id: job.id,
+                maxConnections: job.maxConnections,
+              ),
+              sink,
+            );
+          },
+        );
+        addTearDown(scheduler.dispose);
+        final id = scheduler.enqueue(
+          url: 'http://example.test/a',
+          fileName: 'a.bin',
+          maxConnections: 1,
+          id: 'dl-1',
+        );
+        await factoryStarted.future.timeout(const Duration(seconds: 5));
+        scheduler.pause(id);
+        scheduler.cancel(id);
+        releaseFactory.complete();
+        await waitForStatus(scheduler, id, DownloadStatus.cancelled);
+        // Retry the same id: it must actually run, not sit queued
+        // forever on the pause intent of a job that was cancelled.
+        scheduler.enqueue(
+          url: 'http://example.test/a',
+          fileName: 'a.bin',
+          maxConnections: 1,
+          id: 'dl-1',
+        );
+        await waitFor(
+          () => infoOf(scheduler, id).status == DownloadStatus.completed,
+          timeout: const Duration(seconds: 3),
+        );
+        expect(infoOf(scheduler, id).downloadedBytes, 1024);
+      },
+    );
 
     test('a retry during the aborted start is not cancelled by it', () async {
       // The job was paused then cancelled while its factory was still
@@ -1735,8 +1794,7 @@ void main() {
       expect(infoOf(scheduler, id).downloadedBytes, 1024);
     });
 
-    test('a pause on the retry survives the aborted start finishing',
-        () async {
+    test('a pause on the retry survives the aborted start finishing', () async {
       // Same window, the other half: the retry is building its task
       // when the pause lands, and the aborted attempt finishes around
       // it. That attempt used to clear the id's _starting membership,
@@ -1847,11 +1905,9 @@ void main() {
       await Future<void>.delayed(const Duration(milliseconds: 100));
       scheduler.cancel(id);
       await Future<void>.delayed(const Duration(milliseconds: 100));
-      expect(
-        abandoned,
-        [id],
-        reason: 'the parked task stayed tracked after its cancel',
-      );
+      expect(abandoned, [
+        id,
+      ], reason: 'the parked task stayed tracked after its cancel');
     });
 
     test('dispose tells the owner about a task that never ran', () async {
@@ -1897,11 +1953,9 @@ void main() {
       );
       await Future<void>.delayed(const Duration(milliseconds: 100));
       await scheduler.dispose();
-      expect(
-        abandoned,
-        [id],
-        reason: 'dispose left a never-run task tracked in its owner',
-      );
+      expect(abandoned, [
+        id,
+      ], reason: 'dispose left a never-run task tracked in its owner');
     });
 
     test('isCurrentAttempt is false once a retry replaced the job', () async {
@@ -1959,11 +2013,10 @@ void main() {
       );
       releaseFirst.complete();
       await waitForStatus(scheduler, id, DownloadStatus.completed);
-      expect(
-        seen,
-        [false, true],
-        reason: 'the abandoned attempt reported itself as current',
-      );
+      expect(seen, [
+        false,
+        true,
+      ], reason: 'the abandoned attempt reported itself as current');
     });
 
     test('an abandoned start tells its owner to stop tracking it', () async {
@@ -2021,11 +2074,9 @@ void main() {
       );
       releases.first.complete();
       await waitForStatus(scheduler, id, DownloadStatus.completed);
-      expect(
-        abandoned,
-        [id],
-        reason: 'the abandoned start kept writing its snapshot over the row',
-      );
+      expect(abandoned, [
+        id,
+      ], reason: 'the abandoned start kept writing its snapshot over the row');
     });
 
     test('a retry does not leave the aborted start running too', () async {
@@ -2087,118 +2138,144 @@ void main() {
       expect(infoOf(scheduler, id).status, DownloadStatus.completed);
     });
 
-    test('a discarded start frees its slot for the retry waiting behind it',
-        () async {
-      // With one slot, the aborted start occupies it from the moment
-      // _start begins until its factory resolves: the retry enqueued in
-      // that window cannot start and waits in _pending. When the
-      // aborted factory finally resolves, _start throws the task away
-      // and returns — without _pump(), nothing restarts the queue, and
-      // the retry sits in _pending forever with no task and no event.
-      final transport = _FakeTransport(data: bytesOf(1024));
-      final releases = <Completer<void>>[];
-      final scheduler = DownloadScheduler(
-        maxConcurrent: 1,
-        taskFactory: (job) async {
-          final release = Completer<void>();
-          releases.add(release);
-          if (releases.length == 1) {
-            await release.future;
-          }
-          final sink = _NullSink();
-          return ScheduledTask(
-            DownloadTask(
-              transport: transport,
-              sink: sink,
-              url: Uri.parse(job.url),
-              id: job.id,
-              maxConnections: 1,
-            ),
-            sink,
-          );
-        },
-      );
-      addTearDown(scheduler.dispose);
-      final id = scheduler.enqueue(
-        url: 'http://example.test/a',
-        fileName: 'a.bin',
-        maxConnections: 1,
-        id: 'dl-1',
-      );
-      await waitFor(() => releases.length == 1);
-      // The retry cannot start yet: the aborted start still holds the
-      // only slot.
-      scheduler.enqueue(
-        url: 'http://example.test/a',
-        fileName: 'a.bin',
-        maxConnections: 1,
-        id: 'dl-1',
-      );
-      await waitFor(() => releases.length == 1);
-      expect(
-        infoOf(scheduler, id).status,
-        isNot(DownloadStatus.completed),
-        reason: 'the retry started while the aborted start held the slot',
-      );
-      // Free the slot by letting the aborted factory finish.
-      releases.first.complete();
-      await waitFor(
-        () => releases.length == 2,
-        timeout: const Duration(seconds: 2),
-      );
-      await waitForStatus(scheduler, id, DownloadStatus.completed);
-    });
+    test(
+      'a discarded start frees its slot for the retry waiting behind it',
+      () async {
+        // With one slot, the aborted start occupies it from the moment
+        // _start begins until its factory resolves: the retry enqueued in
+        // that window cannot start and waits in _pending. When the
+        // aborted factory finally resolves, _start throws the task away
+        // and returns — without _pump(), nothing restarts the queue, and
+        // the retry sits in _pending forever with no task and no event.
+        final transport = _FakeTransport(data: bytesOf(1024));
+        final releases = <Completer<void>>[];
+        final scheduler = DownloadScheduler(
+          maxConcurrent: 1,
+          taskFactory: (job) async {
+            final release = Completer<void>();
+            releases.add(release);
+            if (releases.length == 1) {
+              await release.future;
+            }
+            final sink = _NullSink();
+            return ScheduledTask(
+              DownloadTask(
+                transport: transport,
+                sink: sink,
+                url: Uri.parse(job.url),
+                id: job.id,
+                maxConnections: 1,
+              ),
+              sink,
+            );
+          },
+        );
+        addTearDown(scheduler.dispose);
+        final id = scheduler.enqueue(
+          url: 'http://example.test/a',
+          fileName: 'a.bin',
+          maxConnections: 1,
+          id: 'dl-1',
+        );
+        await waitFor(() => releases.length == 1);
+        // The retry cannot start yet: the aborted start still holds the
+        // only slot.
+        scheduler.enqueue(
+          url: 'http://example.test/a',
+          fileName: 'a.bin',
+          maxConnections: 1,
+          id: 'dl-1',
+        );
+        await waitFor(() => releases.length == 1);
+        expect(
+          infoOf(scheduler, id).status,
+          isNot(DownloadStatus.completed),
+          reason: 'the retry started while the aborted start held the slot',
+        );
+        // Free the slot by letting the aborted factory finish.
+        releases.first.complete();
+        await waitFor(
+          () => releases.length == 2,
+          timeout: const Duration(seconds: 2),
+        );
+        await waitForStatus(scheduler, id, DownloadStatus.completed);
+      },
+    );
 
     for (final cancel in [false, true]) {
-    test(cancel ? 'cancel stops an attempt before file publication'
-        : 'publishing attempt cannot publish or complete for its replacement', () async {
-      final directory = await Directory.systemTemp.createTemp('pdm-publish-');
-      addTearDown(() => directory.delete(recursive: true));
-      final publishing = Completer<void>();
-      final release = Completer<void>();
-      final transport = _FakeTransport(data: bytesOf(128));
-      final scheduler = DownloadScheduler(taskFactory: (job) async {
-        final sink = job.url.endsWith('/first')
-            ? _GatedPublishSink(
-                await FileChunkSink.create(
-                  directory: directory.path,
-                  fileName: 'first.bin',
+      test(
+        cancel
+            ? 'cancel stops an attempt before file publication'
+            : 'publishing attempt cannot publish or complete for its replacement',
+        () async {
+          final directory = await Directory.systemTemp.createTemp(
+            'pdm-publish-',
+          );
+          addTearDown(() => directory.delete(recursive: true));
+          final publishing = Completer<void>();
+          final release = Completer<void>();
+          final transport = _FakeTransport(data: bytesOf(128));
+          final scheduler = DownloadScheduler(
+            taskFactory: (job) async {
+              final sink = job.url.endsWith('/first')
+                  ? _GatedPublishSink(
+                      await FileChunkSink.create(
+                        directory: directory.path,
+                        fileName: 'first.bin',
+                      ),
+                      publishing,
+                      release.future,
+                    )
+                  : _NullSink();
+              return ScheduledTask(
+                DownloadTask(
+                  transport: transport,
+                  sink: sink,
+                  url: Uri.parse(job.url),
+                  id: job.id,
+                  maxConnections: 1,
                 ),
-                publishing,
-                release.future,
-              )
-            : _NullSink();
-        return ScheduledTask(
-          DownloadTask(transport: transport, sink: sink, url: Uri.parse(job.url),
-              id: job.id, maxConnections: 1),
-          sink,
-          publish: sink is FileChunkSink ? publishFileSink(sink) : null,
-        );
-      });
-      final completions = <String>[];
-      final sub = scheduler.events.listen((event) {
-        event.whenOrNull(completed: (_, filePath) => completions.add(filePath));
-      });
-      addTearDown(sub.cancel);
-      addTearDown(scheduler.dispose);
-      addTearDown(() {
-        if (!release.isCompleted) release.complete();
-      });
-      final id = scheduler.enqueue(url: 'http://example.test/first', fileName: 'first.bin');
-      await publishing.future.timeout(const Duration(seconds: 2));
-      if (cancel) {
-        scheduler.cancel(id);
-      } else {
-        scheduler.enqueue(id: id, url: 'http://example.test/second',
-            fileName: 'second.bin', paused: true);
-      }
-      release.complete();
-      await scheduler.dispose();
-      expect(File('${directory.path}/first.bin').existsSync(), isFalse);
-      expect(infoOf(scheduler, id).status,
-          cancel ? DownloadStatus.cancelled : DownloadStatus.paused);
-      expect(completions, isEmpty);
-    });
+                sink,
+                publish: sink is FileChunkSink ? publishFileSink(sink) : null,
+              );
+            },
+          );
+          final completions = <String>[];
+          final sub = scheduler.events.listen((event) {
+            event.whenOrNull(
+              completed: (_, filePath) => completions.add(filePath),
+            );
+          });
+          addTearDown(sub.cancel);
+          addTearDown(scheduler.dispose);
+          addTearDown(() {
+            if (!release.isCompleted) release.complete();
+          });
+          final id = scheduler.enqueue(
+            url: 'http://example.test/first',
+            fileName: 'first.bin',
+          );
+          await publishing.future.timeout(const Duration(seconds: 2));
+          if (cancel) {
+            scheduler.cancel(id);
+          } else {
+            scheduler.enqueue(
+              id: id,
+              url: 'http://example.test/second',
+              fileName: 'second.bin',
+              paused: true,
+            );
+          }
+          release.complete();
+          await scheduler.dispose();
+          expect(File('${directory.path}/first.bin').existsSync(), isFalse);
+          expect(
+            infoOf(scheduler, id).status,
+            cancel ? DownloadStatus.cancelled : DownloadStatus.paused,
+          );
+          expect(completions, isEmpty);
+        },
+      );
     }
 
     test('pauseAll pauses everything and resumeAll restarts it', () async {
@@ -2358,10 +2435,8 @@ void main() {
       final scheduler = _makeScheduler(transport);
       await scheduler.dispose();
       expect(
-        () => scheduler.enqueue(
-          url: 'http://example.test/a',
-          fileName: 'a.bin',
-        ),
+        () =>
+            scheduler.enqueue(url: 'http://example.test/a', fileName: 'a.bin'),
         throwsStateError,
       );
     });
@@ -2412,7 +2487,8 @@ void main() {
       final transport = HttpTransport();
       addTearDown(transport.close);
       final scheduler = DownloadScheduler(
-        maxConcurrent: 2, taskFactory: fileTaskFactory(transport),
+        maxConcurrent: 2,
+        taskFactory: fileTaskFactory(transport),
       );
       addTearDown(scheduler.dispose);
       final base = 'http://127.0.0.1:${server.port}';
@@ -2477,7 +2553,8 @@ void main() {
       final transport = HttpTransport();
       addTearDown(transport.close);
       final scheduler = DownloadScheduler(
-        maxConcurrent: 2, taskFactory: fileTaskFactory(transport),
+        maxConcurrent: 2,
+        taskFactory: fileTaskFactory(transport),
       );
       addTearDown(scheduler.dispose);
       final id = scheduler.enqueue(
@@ -2535,7 +2612,8 @@ void main() {
       final transport = HttpTransport();
       addTearDown(transport.close);
       final scheduler = DownloadScheduler(
-        maxConcurrent: 2, taskFactory: fileTaskFactory(transport),
+        maxConcurrent: 2,
+        taskFactory: fileTaskFactory(transport),
       );
       addTearDown(scheduler.dispose);
       final id = scheduler.enqueue(
@@ -2556,44 +2634,43 @@ void main() {
       expect(await File(p.join(tempDir.path, 'a.bin')).readAsBytes(), data);
     });
 
-    test('three jobs run together up to maxConcurrent with no total cap',
-        () async {
-      final transport = _FakeTransport(
-        data: bytesOf(4096),
-        chunkDelay: const Duration(milliseconds: 50),
-      );
-      final scheduler = _makeScheduler(transport, maxConcurrent: 3);
-      addTearDown(scheduler.dispose);
-      final a = scheduler.enqueue(
-        url: 'http://example.test/a',
-        fileName: 'a.bin',
-        maxConnections: 8,
-      );
-      final b = scheduler.enqueue(
-        url: 'http://example.test/b',
-        fileName: 'b.bin',
-        maxConnections: 8,
-      );
-      final c = scheduler.enqueue(
-        url: 'http://example.test/c',
-        fileName: 'c.bin',
-        maxConnections: 8,
-      );
-      // No total connection cap: a free download slot starts the third
-      // job even though 2 x 8 connections are already reserved.
-      await Future<void>.delayed(const Duration(milliseconds: 100));
-      expect(
-        transport.startedUrls.toSet(),
-        {
+    test(
+      'three jobs run together up to maxConcurrent with no total cap',
+      () async {
+        final transport = _FakeTransport(
+          data: bytesOf(4096),
+          chunkDelay: const Duration(milliseconds: 50),
+        );
+        final scheduler = _makeScheduler(transport, maxConcurrent: 3);
+        addTearDown(scheduler.dispose);
+        final a = scheduler.enqueue(
+          url: 'http://example.test/a',
+          fileName: 'a.bin',
+          maxConnections: 8,
+        );
+        final b = scheduler.enqueue(
+          url: 'http://example.test/b',
+          fileName: 'b.bin',
+          maxConnections: 8,
+        );
+        final c = scheduler.enqueue(
+          url: 'http://example.test/c',
+          fileName: 'c.bin',
+          maxConnections: 8,
+        );
+        // No total connection cap: a free download slot starts the third
+        // job even though 2 x 8 connections are already reserved.
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+        expect(transport.startedUrls.toSet(), {
           'http://example.test/a',
           'http://example.test/b',
           'http://example.test/c',
-        },
-      );
-      await waitForStatus(scheduler, a, DownloadStatus.completed);
-      await waitForStatus(scheduler, b, DownloadStatus.completed);
-      await waitForStatus(scheduler, c, DownloadStatus.completed);
-      expect(transport.maxOpenStreams, 24);
-    });
+        });
+        await waitForStatus(scheduler, a, DownloadStatus.completed);
+        await waitForStatus(scheduler, b, DownloadStatus.completed);
+        await waitForStatus(scheduler, c, DownloadStatus.completed);
+        expect(transport.maxOpenStreams, 24);
+      },
+    );
   });
 }

@@ -1506,6 +1506,49 @@ test('closing a tab clears its stored media', () => {
   assert.deepEqual(reply.response(), {items: []});
 });
 
+test('same-document navigation repopulates unchanged media after the tab cache is cleared', () => {
+  const {chromeApi, listeners, sessionValues, setActiveTabUrl} = fakeChrome();
+  const first = 'https://example.com/watch/1';
+  const next = 'https://example.com/watch/2';
+  const video = {tagName: 'VIDEO', getAttribute: (name) => name === 'src' ? 'movie.mp4' : null,
+    querySelectorAll: () => [], videoWidth: 1280, videoHeight: 720};
+  const document = {baseURI: 'https://example.com/', location: {href: first}, addEventListener() {},
+    querySelectorAll: (selector) => selector === 'video, audio' ? [video] : []};
+  const contentListeners = [];
+  const contentRuntime = {id: 'test', onMessage: {addListener: (fn) => contentListeners.push(fn)},
+    sendMessage: (message) => emitMessage(listeners, message, {tab: {id: 1}})};
+  const requests = [];
+  chromeApi.tabs.sendMessage = (tabId, message, options, callback) => {
+    requests.push({tabId, message, options});
+    assert.deepEqual(sessionValues.mediaByTab, {});
+    for (const listener of contentListeners) listener(message, {id: 'test'});
+    callback();
+  };
+  installed(chromeApi, listeners);
+  setActiveTabUrl(first);
+  require('node:vm').runInNewContext(require('node:fs').readFileSync(require.resolve('../content.js'), 'utf8'), {
+    document, URL, chrome: {runtime: contentRuntime},
+  });
+  assert.equal(emitMessage(listeners, {type: 'media.list'}).response().items[0].height, 720);
+  let commitClear;
+  const setSession = chromeApi.storage.session.set;
+  chromeApi.storage.session.set = (items, done) => {
+    chromeApi.storage.session.set = setSession;
+    commitClear = () => setSession(items, done);
+  };
+  setActiveTabUrl(next);
+  document.location.href = next;
+  for (const listener of listeners.tabUpdated) listener(1, {url: next});
+  assert.ok(commitClear);
+  assert.deepEqual(requests, []);
+  commitClear();
+  assert.deepEqual(requests, [{tabId: 1, message: {type: 'media.rescan', url: next}, options: {frameId: 0}}]);
+  const {items} = emitMessage(listeners, {type: 'media.list'}).response();
+  assert.equal(items.length, 1);
+  assert.equal(items[0].url, 'https://example.com/movie.mp4');
+  assert.equal(items[0].height, 720);
+});
+
 test('media.found persists items in chrome.storage.session', () => {
   const {chromeApi, listeners, sessionValues} = fakeChrome();
   installed(chromeApi, listeners);
@@ -1652,21 +1695,21 @@ test('exclusions normalize, deduplicate, persist across startup and can be remov
   const second = updateSite(f.listeners, 'add', 'another.example');
   assert.equal(first.async, true);
   assert.equal(second.async, true);
-  assert.deepEqual(await first.completed, {ok: true, excludedSites: ['files.example.com']});
-  assert.deepEqual(await second.completed, {ok: true, excludedSites: ['files.example.com', 'another.example']});
+  assert.deepEqual(await first.completed, {ok: true, syncPending: true, excludedSites: ['files.example.com']});
+  assert.deepEqual(await second.completed, {ok: true, syncPending: true, excludedSites: ['files.example.com', 'another.example']});
   assert.deepEqual(await updateSite(f.listeners, 'add', 'FILES.example.com').completed,
-    {ok: true, excludedSites: ['files.example.com', 'another.example']});
+    {ok: true, syncPending: true, excludedSites: ['files.example.com', 'another.example']});
 
   const restarted = fakeChrome();
   Object.assign(restarted.storageValues, f.storageValues);
   installed(restarted.chromeApi, restarted.listeners);
   const info = emitMessage(restarted.listeners, {type: 'intercept.get'}).response();
-  assert.deepEqual(info, {enabled: true, excludedSites: ['files.example.com', 'another.example']});
+  assert.deepEqual(info, {enabled: true, syncPending: true, excludedSites: ['files.example.com', 'another.example']});
   const item = exclusionDownload(1, 'https://files.example.com/file.zip');
   emitDownloadCreated(restarted.listeners, item);
   assert.deepEqual(restarted.paused, []);
   assert.deepEqual(await updateSite(restarted.listeners, 'remove', 'files.example.com').completed,
-    {ok: true, excludedSites: ['another.example']});
+    {ok: true, syncPending: true, excludedSites: ['another.example']});
   emitDownloadCreated(restarted.listeners, exclusionDownload(2, item.url));
   assert.deepEqual(restarted.paused, [2]);
 });
@@ -1795,7 +1838,7 @@ test('exclusion updates during worker wake-up wait for startup storage load', as
   await Promise.resolve();
   finishGet();
   assert.deepEqual(await update.completed, {
-    ok: true,
+    ok: true, syncPending: true,
     excludedSites: ['existing.example', 'files.example.com'],
   });
   assert.deepEqual(f.storageValues.pdmExcludedSites, ['existing.example', 'files.example.com']);
@@ -1980,4 +2023,253 @@ test('a probe reply with a different id is ignored', () => {
   const probe = {supported: true, title: 'Some video', formats: []};
   ports[0]._emitMessage({id: message.id, ok: true, probe});
   assert.deepEqual(reply.response(), {ok: true, probe});
+});
+
+function syncBrowser(values = {}) {
+  const f = fakeChrome();
+  Object.assign(f.storageValues, values);
+  const requests = [];
+  const events = [];
+  f.chromeApi.runtime.sendMessage = (message) => events.push(message);
+  f.chromeApi.runtime.onStartup = {addListener: (fn) => { f.startBrowser = fn; }};
+  f.chromeApi.runtime.sendNativeMessage = (_, message, done) => {
+    requests.push({message, answer: (reply) => done({id: message.id, ...reply})});
+  };
+  setupExtension(f.chromeApi, {timers: f.fakeTimers});
+  return {...f, requests, events, open: () => emitMessage(f.listeners, {type: 'intercept.get'})};
+}
+
+test('migration merges legacy sites once; desktop-only changes affect local interception', async () => {
+  const f = syncBrowser({pdmExcludedSites: ['legacy.test']});
+  f.open();
+  await drainBrowserCallbacks();
+  assert.equal(f.requests.length, 1);
+  const {message, answer} = f.requests[0];
+  assert.deepEqual(message, {type: 'settings.exclusions.sync', id: message.id, edits: {'legacy.test': true}});
+  answer({ok: true, excludedSites: ['desktop.test', 'legacy.test']});
+  await drainBrowserCallbacks();
+  assert.equal(f.storageValues.pdmExclusionsMigrated, true);
+  emitDownloadCreated(f.listeners, exclusionDownload(71, 'https://desktop.test/d.zip'));
+  assert.deepEqual(f.paused, []);
+  f.open();
+  await drainBrowserCallbacks();
+  assert.deepEqual(f.requests[1].message.edits, {});
+  f.requests[1].answer({ok: true, excludedSites: []});
+  await drainBrowserCallbacks();
+  assert.deepEqual(f.storageValues.pdmExcludedSites, []);
+});
+
+test('offline deltas survive worker restart and retry on a successful connection', async () => {
+  const f = syncBrowser({pdmExcludedSites: ['removed.test']});
+  await updateSite(f.listeners, 'remove', 'removed.test').completed;
+  await updateSite(f.listeners, 'add', 'new.test').completed;
+  assert.deepEqual(f.storageValues.pdmExcludedSites, ['new.test']);
+  const edits = {'new.test': true, 'removed.test': false};
+  assert.deepEqual(f.storageValues.pdmPendingExclusionEdits, edits);
+  const next = syncBrowser(f.storageValues);
+  next.open();
+  await drainBrowserCallbacks();
+  assert.deepEqual(next.requests[0].message.edits, edits);
+  next.requests[0].answer({ok: false, code: 'settings-unavailable'});
+  await drainBrowserCallbacks();
+  emitMessage(next.listeners, {type: 'media.download', url: 'https://a.test/song.mp3'});
+  const port = next.ports[0];
+  port._emitMessage({id: port.posted[0].id, ok: true});
+  await drainBrowserCallbacks();
+  assert.deepEqual(next.requests[1].message.edits, edits);
+  next.requests[1].answer({ok: true, excludedSites: ['new.test']});
+  await drainBrowserCallbacks();
+  assert.deepEqual(next.storageValues.pdmPendingExclusionEdits, {});
+});
+
+test('stale ack cannot undo a removal; failed persistence cannot acknowledge it', async () => {
+  const f = syncBrowser();
+  await updateSite(f.listeners, 'add', 'a.test').completed;
+  await drainBrowserCallbacks();
+  await updateSite(f.listeners, 'remove', 'a.test').completed;
+  assert.equal(f.requests.length, 1);
+  f.requests[0].answer({ok: true, excludedSites: ['a.test']});
+  await drainBrowserCallbacks();
+  assert.deepEqual(f.storageValues.pdmExcludedSites, []);
+  assert.deepEqual(f.requests[1].message.edits, {'a.test': false});
+  f.chromeApi.storage.local.set = (_, cb) => {
+    f.chromeApi.runtime.lastError = {message: 'quota'};
+    cb();
+    f.chromeApi.runtime.lastError = null;
+  };
+  f.requests[1].answer({ok: true, excludedSites: []});
+  await drainBrowserCallbacks();
+  assert.deepEqual(f.storageValues.pdmPendingExclusionEdits, {'a.test': false});
+  f.open();
+  await drainBrowserCallbacks();
+  assert.deepEqual(f.requests[2].message.edits, {'a.test': false});
+});
+
+test('an overlapping edit does not replay additions already acknowledged by desktop', async () => {
+  const f = syncBrowser({pdmExcludedSites: ['legacy.test']});
+  await updateSite(f.listeners, 'add', 'a.test').completed;
+  await drainBrowserCallbacks();
+  assert.deepEqual(f.requests[0].message.edits, {'legacy.test': true, 'a.test': true});
+  await updateSite(f.listeners, 'add', 'b.test').completed;
+
+  // Desktop accepted the first request, then removed both sites before the retry.
+  f.requests[0].answer({ok: true, excludedSites: ['legacy.test', 'a.test', 'desktop.test']});
+  await drainBrowserCallbacks();
+  assert.equal(f.storageValues.pdmExclusionsMigrated, true);
+  assert.deepEqual(f.storageValues.pdmPendingExclusionEdits, {'b.test': true});
+  assert.deepEqual(f.requests[1].message.edits, {'b.test': true});
+  f.requests[1].answer({ok: true, excludedSites: ['b.test', 'desktop.test']});
+  await drainBrowserCallbacks();
+  assert.deepEqual(f.storageValues.pdmExcludedSites, ['b.test', 'desktop.test']);
+  assert.deepEqual(f.storageValues.pdmPendingExclusionEdits, {});
+});
+
+test('an acknowledgement does not clear a newer edit with the same boolean value', async () => {
+  const f = syncBrowser({pdmExclusionsMigrated: true});
+  await updateSite(f.listeners, 'add', 'a.test').completed;
+  await drainBrowserCallbacks();
+  await updateSite(f.listeners, 'remove', 'a.test').completed;
+  await updateSite(f.listeners, 'add', 'a.test').completed;
+  f.requests[0].answer({ok: true, excludedSites: ['a.test']});
+  await drainBrowserCallbacks();
+  assert.deepEqual(f.storageValues.pdmPendingExclusionEdits, {'a.test': true});
+  assert.deepEqual(f.requests[1].message.edits, {'a.test': true});
+  f.requests[1].answer({ok: true, excludedSites: ['a.test']});
+  await drainBrowserCallbacks();
+  assert.deepEqual(f.storageValues.pdmPendingExclusionEdits, {});
+});
+
+test('old host or inconsistent ack keeps pending sites; content scripts cannot change settings', async () => {
+  const f = syncBrowser();
+  for (const type of ['intercept.set', 'intercept.get', 'settings.exclusions.sync']) {
+    assert.equal(emitMessage(f.listeners, {type, enabled: false}, {tab: {id: 3}}).response(), undefined);
+  }
+  await updateSite(f.listeners, 'add', 'local.test').completed;
+  await drainBrowserCallbacks();
+  f.requests[0].answer({ok: true, excludedSites: []});
+  await drainBrowserCallbacks();
+  assert.deepEqual(f.storageValues.pdmPendingExclusionEdits, {'local.test': true});
+  assert.deepEqual(f.storageValues.pdmExcludedSites, ['local.test']);
+});
+
+test('updated HTML5 metadata notifies open popups after media is stored', async () => {
+  const f = fakeChrome();
+  const sent = [];
+  f.chromeApi.runtime.sendMessage = (msg) => sent.push(msg.type);
+  setupExtension(f.chromeApi);
+  emitMessage(f.listeners, {type: 'media.found', items: [{type: 'video', height: 720}]}, {tab: {id: 1}});
+  assert.ok(sent.includes('media.changed'));
+  assert.equal((await emitMessage(f.listeners, {type: 'media.list'}).completed).items[0].height, 720);
+});
+
+const probeStream = (f, candidateId = 'pick-1', sender) => emitMessage(f.listeners,
+  {type: 'playlist.probe', candidateId}, sender);
+
+test('stream qualities are shared, private, validated and required for explicit selection', async () => {
+  const f = withPlaylistCapture();
+  assert.equal(probeStream(f, 'pick-1', {tab: {id: 1}}).async, false);
+  const first = probeStream(f), second = probeStream(f);
+  await drainBrowserCallbacks();
+  assert.equal(f.ports.length, 1);
+  const port = f.ports[0], {id} = port.posted[0];
+  assert.deepEqual(port.posted, [{type: 'stream.probe', url: f.url, streamKind: 'hls', id}]);
+  port._emitMessage({id, ok: true, heights: [720, 1080, 720, -1, 3.5, 16385, '480'], diagnostics: f.url});
+  for (const request of [first, second, probeStream(f)]) {
+    assert.deepEqual(await request.completed, {ok: true, heights: [1080, 720]});
+  }
+  for (const height of [480, '720', null, 720.5, 0]) {
+    const result = await emitMessage(f.listeners, {type: 'playlist.download', candidateId: 'pick-1', height}).completed;
+    assert.equal(result.ok, false);
+  }
+  assert.equal(f.ports.length, 1);
+  const sent = emitMessage(f.listeners, {type: 'playlist.download', candidateId: 'pick-1', height: 720});
+  await drainBrowserCallbacks();
+  const download = f.ports[1], request = download.posted[0];
+  assert.deepEqual(request, {type: 'stream.download', id: request.id, url: f.url, streamKind: 'hls', height: 720});
+  assert.deepEqual(f.cookieRequests, []);
+  download._emitMessage({id: request.id, ok: true});
+  assert.deepEqual(await sent.completed, {ok: true});
+});
+
+for (const reason of ['expiry', 'tab', 'permission', 'capture', 'disconnect', 'timeout', 'failure']) {
+  test(`stream probe drops private or stale results after ${reason}`, async () => {
+    const f = withPlaylistCapture();
+    const read = probeStream(f);
+    await drainBrowserCallbacks();
+    assert.equal(f.ports.length, 1);
+    const port = f.ports[0];
+    if (reason === 'expiry') f.sessionValues['pdmPlaylists:1'].items[0].lastSeenAt = 0;
+    if (reason === 'tab') { f.setActiveTabId(2); f.setActiveTabId(1); }
+    if (reason === 'permission') f.revoke();
+    if (reason === 'capture') await emitMessage(f.listeners, {type: 'playlist.capture.set', enabled: false}).completed;
+    if (reason === 'disconnect') port._emitDisconnect();
+    if (reason === 'timeout') f.fireTimer();
+    port._emitMessage({id: port.posted[0].id, ok: reason !== 'failure', heights: [480], message: f.url});
+    assert.deepEqual(await read.completed, {ok: false});
+  });
+}
+
+test('DASH empty results can be retried; bound simultaneous probes', async () => {
+  const f = withPlaylistCapture();
+  const items = f.sessionValues['pdmPlaylists:1'].items;
+  items[0].streamKind = 'dash';
+  for (const id of ['two', 'three']) items.push({...items[0], id, url: f.url + id});
+  const results = ['pick-1', 'two', 'three'].map((id) => probeStream(f, id));
+  await drainBrowserCallbacks();
+  assert.equal(f.ports.length, 2);
+  assert.equal(f.ports[0].posted[0].streamKind, 'dash');
+  for (const port of f.ports) port._emitMessage({id: port.posted[0].id, ok: true, heights: []});
+  assert.deepEqual(await results[0].completed, {ok: true, heights: []});
+  const retry = probeStream(f);
+  await drainBrowserCallbacks();
+  const port = f.ports.at(-1);
+  port._emitMessage({id: port.posted[0].id, ok: true, heights: [720]});
+  assert.deepEqual(await retry.completed, {ok: true, heights: [720]});
+});
+
+test('a silent host cannot block future sync or apply an expired acknowledgement', async () => {
+  const f = syncBrowser();
+  await updateSite(f.listeners, 'add', 'pending.test').completed;
+  await drainBrowserCallbacks();
+  assert.equal(f.requests.length, 1);
+  f.fireTimer();
+  await drainBrowserCallbacks();
+  assert.deepEqual(f.storageValues.pdmPendingExclusionEdits, {'pending.test': true});
+  f.open();
+  await drainBrowserCallbacks();
+  assert.equal(f.requests.length, 2);
+  f.requests[1].answer({ok: true, excludedSites: ['pending.test', 'new.test']});
+  await drainBrowserCallbacks();
+  f.requests[0].answer({ok: true, excludedSites: ['pending.test', 'old.test']});
+  await drainBrowserCallbacks();
+  assert.deepEqual(f.storageValues.pdmExcludedSites, ['pending.test', 'new.test']);
+  assert.deepEqual(f.storageValues.pdmPendingExclusionEdits, {});
+});
+
+test('browser startup reads desktop even when no browser rules exist', async () => {
+  const f = syncBrowser();
+  f.startBrowser();
+  await drainBrowserCallbacks();
+  assert.deepEqual(f.requests[0].message.edits, {});
+  f.requests[0].answer({ok: true, excludedSites: ['desktop.test']});
+  await drainBrowserCallbacks();
+  assert.deepEqual(f.storageValues.pdmExcludedSites, ['desktop.test']);
+});
+
+test('other popups receive local edits immediately even if the desktop is silent', async () => {
+  const f = syncBrowser();
+  await updateSite(f.listeners, 'add', 'local.test').completed;
+  await drainBrowserCallbacks();
+  assert.ok(f.events.some((event) => event.type === 'exclusions.changed' &&
+    event.syncPending && event.excludedSites.includes('local.test')));
+});
+
+test('a successful connection retries a legacy migration after worker restart', async () => {
+  const f = syncBrowser({pdmExcludedSites: ['legacy.test']});
+  emitMessage(f.listeners, {type: 'media.download', url: 'https://example.test/song.mp3'});
+  const port = f.ports[0];
+  port._emitMessage({id: port.posted[0].id, ok: true});
+  await drainBrowserCallbacks();
+  assert.equal(f.requests.length, 1);
+  assert.deepEqual(f.requests[0].message.edits, {'legacy.test': true});
 });

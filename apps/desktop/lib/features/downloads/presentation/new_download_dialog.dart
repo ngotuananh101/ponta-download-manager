@@ -80,9 +80,7 @@ class _NewDownloadDialogState extends State<NewDownloadDialog> {
     _fileNameController = TextEditingController(text: widget.probe.fileName);
     _directories = [
       widget.defaultDirectory,
-      ...widget.recentDirectories.where(
-        (d) => d != widget.defaultDirectory,
-      ),
+      ...widget.recentDirectories.where((d) => d != widget.defaultDirectory),
     ];
     _directory = widget.defaultDirectory;
     _refreshFreeSpace();
@@ -105,9 +103,7 @@ class _NewDownloadDialogState extends State<NewDownloadDialog> {
 
   bool get _fileNameValid {
     final name = _fileNameController.text.trim();
-    return name.isNotEmpty &&
-        !name.contains('/') &&
-        !name.contains('\\');
+    return name.isNotEmpty && !name.contains('/') && !name.contains('\\');
   }
 
   String get _sizeText {
@@ -213,10 +209,7 @@ class _NewDownloadDialogState extends State<NewDownloadDialog> {
               const SizedBox(width: AppSpacing.s2),
               GestureDetector(
                 onTap: () => setState(() => _scheduled = !_scheduled),
-                child: Text(
-                  'Scheduler',
-                  style: AppTextSize.xs.textStyle(),
-                ),
+                child: Text('Scheduler', style: AppTextSize.xs.textStyle()),
               ),
               Expanded(
                 child: Text(

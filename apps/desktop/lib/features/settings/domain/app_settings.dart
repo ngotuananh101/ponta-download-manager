@@ -3,6 +3,7 @@ import 'package:path/path.dart' as p;
 
 /// The action shared by the minimize and close controls.
 enum WindowAction { tray, quit }
+
 enum StartupState { normal, tray }
 
 /// What the Delete button does with the download's finished file.
@@ -20,6 +21,7 @@ class AppSettings {
     this.windowAction = WindowAction.tray,
     this.startupState = StartupState.normal,
     this.deleteAction = DeleteAction.ask,
+    this.excludedSites = const [],
   });
 
   final String? downloadDirectory;
@@ -31,6 +33,54 @@ class AppSettings {
   final WindowAction windowAction;
   final StartupState startupState;
   final DeleteAction deleteAction;
+  final List<String> excludedSites;
+
+  bool hasSameExclusions(List<String> other) {
+    final sites = excludedSites.toSet();
+    return other.length == excludedSites.length && other.every(sites.contains);
+  }
+
+  List<String> editedSites(Map<String, bool> edits) {
+    final sites = excludedSites.toSet();
+    for (final entry in edits.entries) {
+      if (entry.value) {
+        sites.add(entry.key);
+      } else {
+        sites.remove(entry.key);
+      }
+    }
+    return List.unmodifiable(sites);
+  }
+
+  /// Only the conflict dialog and browser can write while Settings is open.
+  /// Rebase those fields at commit time, after any async startup changes.
+  AppSettings mergeConcurrentChanges(
+    AppSettings latest,
+    Map<String, bool> edits, {
+    required bool keepLatestConflict,
+  }) => AppSettings(
+    downloadDirectory: downloadDirectory,
+    maxConcurrentDownloads: maxConcurrentDownloads,
+    maxConnectionsPerDownload: maxConnectionsPerDownload,
+    fileConflictPolicy: keepLatestConflict
+        ? latest.fileConflictPolicy
+        : fileConflictPolicy,
+    launchAtStartup: launchAtStartup,
+    systemLoggingEnabled: systemLoggingEnabled,
+    windowAction: windowAction,
+    startupState: startupState,
+    deleteAction: deleteAction,
+    excludedSites: latest.editedSites(edits),
+  );
+
+  Map<String, bool> exclusionChangesFrom(AppSettings previous) {
+    final before = previous.excludedSites.toSet();
+    final after = excludedSites.toSet();
+    return {
+      for (final site in before.difference(after)) site: false,
+      for (final site in after.difference(before)) site: true,
+    };
+  }
 
   void validate() {
     for (final value in [maxConcurrentDownloads, maxConnectionsPerDownload]) {

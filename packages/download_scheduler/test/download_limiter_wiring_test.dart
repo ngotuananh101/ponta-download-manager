@@ -62,9 +62,7 @@ void main() {
       response.add(data);
       await response.close();
     });
-    final tempDir = await Directory.systemTemp.createTemp(
-      'pdm-limiter-test-',
-    );
+    final tempDir = await Directory.systemTemp.createTemp('pdm-limiter-test-');
     addTearDown(() async {
       if (await tempDir.exists()) {
         await tempDir.delete(recursive: true);

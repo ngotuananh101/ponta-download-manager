@@ -29,9 +29,13 @@ class ExternalTools {
     this.ytDlpSupportsJsRuntimes = true,
   }) : _origins = const {};
 
-  ExternalTools._({required this.ffmpegPath, required this.ytDlpPath,
-    required this.qjsPath, required this.ytDlpSupportsJsRuntimes,
-    required Map<ExternalTool, ExternalToolOrigin> origins}) : _origins = origins;
+  ExternalTools._({
+    required this.ffmpegPath,
+    required this.ytDlpPath,
+    required this.qjsPath,
+    required this.ytDlpSupportsJsRuntimes,
+    required Map<ExternalTool, ExternalToolOrigin> origins,
+  }) : _origins = origins;
 
   final Map<ExternalTool, ExternalToolOrigin> _origins;
 
@@ -41,8 +45,11 @@ class ExternalTools {
     ExternalTool.quickjs => qjsPath,
   };
 
-  ExternalToolOrigin originOf(ExternalTool tool) => _origins[tool] ??
-      (pathOf(tool) == null ? ExternalToolOrigin.missing : ExternalToolOrigin.system);
+  ExternalToolOrigin originOf(ExternalTool tool) =>
+      _origins[tool] ??
+      (pathOf(tool) == null
+          ? ExternalToolOrigin.missing
+          : ExternalToolOrigin.system);
 
   final String? ffmpegPath;
   final String? ytDlpPath;
@@ -90,11 +97,14 @@ class ExternalTools {
     final check = versionCheck ?? _defaultVersionCheck;
     final results = <ExternalTool, (String?, ExternalToolOrigin)>{};
     for (final tool in ExternalTool.values) {
-      final name = tool.executableName(isWindows: isWindows ?? Platform.isWindows);
+      final name = tool.executableName(
+        isWindows: isWindows ?? Platform.isWindows,
+      );
       if (userToolsDir != null) {
         final user = p.join(userToolsDir, name);
         if (await FileSystemEntity.type(user, followLinks: false) ==
-            FileSystemEntityType.file && await check(user)) {
+                FileSystemEntityType.file &&
+            await check(user)) {
           results[tool] = (user, ExternalToolOrigin.downloaded);
           continue;
         }
@@ -114,10 +124,13 @@ class ExternalTools {
       ffmpegPath: results[ExternalTool.ffmpeg]!.$1,
       ytDlpPath: ytDlp,
       qjsPath: results[ExternalTool.quickjs]!.$1,
-      ytDlpSupportsJsRuntimes: ytDlp == null ||
+      ytDlpSupportsJsRuntimes:
+          ytDlp == null ||
           ytDlpOrigin == ExternalToolOrigin.bundled ||
           await (jsRuntimeSupportCheck ?? _defaultJsRuntimeSupportCheck)(ytDlp),
-      origins: Map.unmodifiable(results.map((tool, result) => MapEntry(tool, result.$2))),
+      origins: Map.unmodifiable(
+        results.map((tool, result) => MapEntry(tool, result.$2)),
+      ),
     );
   }
 

@@ -44,10 +44,7 @@ void main() {
     test('decodes a line split across two chunks', () async {
       final sender = StreamController<List<int>>();
       final receiver = StreamController<List<int>>();
-      final channel = IpcChannel(
-        receiver.stream,
-        sender.sink,
-      );
+      final channel = IpcChannel(receiver.stream, sender.sink);
       addTearDown(channel.close);
       final message = utf8.encode(
         jsonEncode({'type': 'event', 'v': 1, 'event': 'ping'}),
@@ -73,21 +70,23 @@ void main() {
       expect(messages.single['event'], 'ping');
     });
 
-    test('a malformed line yields an invalid-message error to the peer',
-        () async {
-      final aInbound = StreamController<List<int>>();
-      final bInbound = StreamController<List<int>>();
-      final aSide = IpcChannel(aInbound.stream, bInbound.sink);
-      final bSide = IpcChannel(bInbound.stream, aInbound.sink);
-      addTearDown(aSide.close);
-      addTearDown(bSide.close);
-      final errors = collect(aSide.messages, 1);
-      bInbound.add(utf8.encode('this is not json\n'));
-      final messages = await errors;
-      expect(messages.single['type'], 'error');
-      final error = messages.single['error'] as Map<String, Object?>;
-      expect(error['code'], 'invalid-message');
-    });
+    test(
+      'a malformed line yields an invalid-message error to the peer',
+      () async {
+        final aInbound = StreamController<List<int>>();
+        final bInbound = StreamController<List<int>>();
+        final aSide = IpcChannel(aInbound.stream, bInbound.sink);
+        final bSide = IpcChannel(bInbound.stream, aInbound.sink);
+        addTearDown(aSide.close);
+        addTearDown(bSide.close);
+        final errors = collect(aSide.messages, 1);
+        bInbound.add(utf8.encode('this is not json\n'));
+        final messages = await errors;
+        expect(messages.single['type'], 'error');
+        final error = messages.single['error'] as Map<String, Object?>;
+        expect(error['code'], 'invalid-message');
+      },
+    );
 
     test('a line over the cap closes the channel', () async {
       final inbound = StreamController<List<int>>();
@@ -106,8 +105,7 @@ void main() {
       expect(channel.isClosed, isTrue);
     });
 
-    test('a single over-cap line with a newline closes the channel',
-        () async {
+    test('a single over-cap line with a newline closes the channel', () async {
       final inbound = StreamController<List<int>>();
       final outbound = StreamController<List<int>>();
       final channel = IpcChannel(
@@ -132,8 +130,7 @@ void main() {
       expect(text, contains('invalid-message'));
     });
 
-    test('an over-cap line split across chunks closes the channel',
-        () async {
+    test('an over-cap line split across chunks closes the channel', () async {
       final inbound = StreamController<List<int>>();
       final outbound = StreamController<List<int>>();
       final channel = IpcChannel(
@@ -184,16 +181,24 @@ void main() {
       if (message['type'] == 'hello') {
         await server.send({'type': 'hello-ok', 'v': ipcProtocolVersion});
       } else {
-        await server.send({'type': 'response', 'v': ipcProtocolVersion,
-          'id': message['id'], 'result': <String, Object?>{}});
+        await server.send({
+          'type': 'response',
+          'v': ipcProtocolVersion,
+          'id': message['id'],
+          'result': <String, Object?>{},
+        });
       }
     });
     addTearDown(sub.cancel);
-    final client = await IpcClient.connect(channelFactory: () async => channel,
-        token: 'test-token');
+    final client = await IpcClient.connect(
+      channelFactory: () async => channel,
+      token: 'test-token',
+    );
     addTearDown(client.close);
-    await expectLater(client.resolveDownloadHandoff('r1'),
-        throwsA(isA<DownloadError>()));
+    await expectLater(
+      client.resolveDownloadHandoff('r1'),
+      throwsA(isA<DownloadError>()),
+    );
   });
 
   group('IpcServer + IpcClient over an in-memory channel', () {
@@ -202,11 +207,15 @@ void main() {
     late IpcServer server;
 
     setUp(() {
-      engine = FakeEngine();
+      engine = _PlaylistEngine();
       connections = StreamController<IpcChannel>();
       server = IpcServer(
         engine: engine,
         connections: connections.stream,
+        syncExclusions: (edits) => {
+          'excludedSites': edits.keys.where((k) => edits[k]!).toList(),
+          'otherPreference': 'must stay on desktop',
+        },
         token: 'test-token',
       );
     });
@@ -233,43 +242,192 @@ void main() {
       return client;
     }
 
-    test('typed stream IPC forwards kind and rejects legacy downgrade', () async {
-      final client = await connectClient();
-      const request = CreateDownloadRequest(url: 'https://media.example/feed',
-        destination: '/tmp/stream', streamKind: StreamKind.dash);
-      final result = await client.createDownload(request);
-      expect(result.id, 'dl-1');
-      expect(engine.createdRequests.single.streamKind, StreamKind.dash);
-      final invalid = throwsA(isA<DownloadError>().having(
-        (error) => error.code, 'code', IpcErrorCode.invalidParams));
-      const raw = {'url': 'https://media.example/feed', 'destination': '/tmp/stream'};
-      for (final params in [raw, {...raw, 'streamKind': 'other'}, {...raw, 'streamKind': 1},
-        {...raw, 'streamKind': 'hls', 'cookie': 'ignored'}]) {
-        await expectLater(client.request('stream.create', params), invalid);
-      }
-      for (final method in ['download.create', 'handoff.create']) {
-        await expectLater(client.request(method, {...raw, 'streamKind': 'hls'}), invalid);
-      }
-      await expectLater(client.createDownloadOnce('no-downgrade', request), invalid);
-      expect(engine.createdRequests, hasLength(1));
-    });
+    test(
+      'settings sync accepts only canonical hostname changes, never arbitrary settings',
+      () async {
+        final client = await connectClient();
+        expect(
+          normalizeExcludedSite(' https://Files.EXAMPLE.org.:443/doc?foo '),
+          'files.example.org',
+        );
+        expect(normalizeExcludedSite('[::1]:8080'), '[::1]');
+        expect(
+          normalizeExcludedSite('[2001:0db8:0:0:0:0:0:1]'),
+          '[2001:db8::1]',
+        );
+        expect(normalizeExcludedSite('999.999.999.999'), isNull);
+        for (final value in [
+          'https://user@host',
+          '*.site.org',
+          'foo/dir',
+          'a..b',
+          'https://',
+          'bad domain',
+        ]) {
+          expect(normalizeExcludedSite(value), isNull);
+        }
+        final result = await client.request('settings.exclusions.sync', {
+          'edits': {'files.example.org': true, 'remove.example': false},
+        });
+        expect(result, {
+          'excludedSites': ['files.example.org'],
+        });
+        for (final bad in [
+          {
+            'edits': {'site': 1},
+          },
+          {
+            'edits': {'https://site/path': true},
+          },
+          {'edits': {}, 'downloadDirectory': '/bad'},
+        ]) {
+          await expectLater(
+            client.request('settings.exclusions.sync', bad),
+            throwsA(
+              isA<DownloadError>().having(
+                (e) => e.code,
+                'code',
+                IpcErrorCode.invalidParams,
+              ),
+            ),
+          );
+        }
+      },
+    );
 
-    test('typed stream IPC rejects unsupported options without creating a job', () async {
-      final client = await connectClient();
-      const request = CreateDownloadRequest(url: 'https://media.example/feed',
-        destination: '/tmp/stream', streamKind: StreamKind.hls);
-      final invalid = throwsA(isA<DownloadError>().having(
-        (error) => error.code, 'code', IpcErrorCode.invalidParams));
-      for (final invalidRequest in [
-        request.copyWith(paused: true),
-        request.copyWith(ytDlpFormat: 'best'),
-        request.copyWith(cookie: 'secret-sentinel'),
-        request.copyWith(referrer: 'https://media.example/player'),
-      ]) {
-        await expectLater(client.createDownload(invalidRequest), invalid);
-      }
-      expect(engine.createdRequests, isEmpty);
-    });
+    test(
+      'stream probing forwards only a playlist URL and returns valid distinct heights',
+      () async {
+        final client = await connectClient();
+        const url = 'https://example.com/media/manifest';
+        for (final params in [
+          {'url': url, 'referrer': 'https://example.com'},
+          {'url': url, 'cookie': 'ignored'},
+          {'url': 'https://name@example.com/manifest'},
+          {'url': 'file:///manifest'},
+        ]) {
+          await expectLater(
+            client.request('stream.probe', params),
+            throwsA(
+              isA<DownloadError>().having(
+                (e) => e.code,
+                'code',
+                IpcErrorCode.invalidParams,
+              ),
+            ),
+          );
+        }
+        final result = await client.request('stream.probe', {'url': url});
+        expect(engine.calls, ['stream:$url']);
+        expect(result, {
+          'heights': [1080, 720],
+        });
+      },
+    );
+
+    test(
+      'stream height builds a fixed selector, never accepts raw selectors',
+      () async {
+        final client = await connectClient();
+        const raw = {
+          'url': 'https://media.example/feed',
+          'destination': '/tmp/stream',
+          'streamKind': 'hls',
+        };
+        await client.createDownload(
+          const CreateDownloadRequest(
+            url: 'https://media.example/feed',
+            destination: '/tmp/stream',
+            streamKind: StreamKind.hls,
+          ),
+          streamHeight: 720,
+        );
+        expect(
+          engine.createdRequests.single.ytDlpFormat,
+          'bv[height=720]+ba/b[height=720]/bv[height=720]',
+        );
+        for (final value in [0, -1, '720', 999999, 1.5]) {
+          await expectLater(
+            client.request('stream.create', {...raw, 'height': value}),
+            throwsA(isA<DownloadError>()),
+          );
+        }
+        expect(engine.createdRequests, hasLength(1));
+      },
+    );
+
+    test(
+      'typed stream IPC forwards kind and rejects legacy downgrade',
+      () async {
+        final client = await connectClient();
+        const request = CreateDownloadRequest(
+          url: 'https://media.example/feed',
+          destination: '/tmp/stream',
+          streamKind: StreamKind.dash,
+        );
+        final result = await client.createDownload(request);
+        expect(result.id, 'dl-1');
+        expect(engine.createdRequests.single.streamKind, StreamKind.dash);
+        final invalid = throwsA(
+          isA<DownloadError>().having(
+            (error) => error.code,
+            'code',
+            IpcErrorCode.invalidParams,
+          ),
+        );
+        const raw = {
+          'url': 'https://media.example/feed',
+          'destination': '/tmp/stream',
+        };
+        for (final params in [
+          raw,
+          {...raw, 'streamKind': 'other'},
+          {...raw, 'streamKind': 1},
+          {...raw, 'streamKind': 'hls', 'cookie': 'ignored'},
+        ]) {
+          await expectLater(client.request('stream.create', params), invalid);
+        }
+        for (final method in ['download.create', 'handoff.create']) {
+          await expectLater(
+            client.request(method, {...raw, 'streamKind': 'hls'}),
+            invalid,
+          );
+        }
+        await expectLater(
+          client.createDownloadOnce('no-downgrade', request),
+          invalid,
+        );
+        expect(engine.createdRequests, hasLength(1));
+      },
+    );
+
+    test(
+      'typed stream IPC rejects unsupported options without creating a job',
+      () async {
+        final client = await connectClient();
+        const request = CreateDownloadRequest(
+          url: 'https://media.example/feed',
+          destination: '/tmp/stream',
+          streamKind: StreamKind.hls,
+        );
+        final invalid = throwsA(
+          isA<DownloadError>().having(
+            (error) => error.code,
+            'code',
+            IpcErrorCode.invalidParams,
+          ),
+        );
+        for (final invalidRequest in [
+          request.copyWith(paused: true),
+          request.copyWith(ytDlpFormat: 'best'),
+          request.copyWith(cookie: 'secret-sentinel'),
+          request.copyWith(referrer: 'https://media.example/player'),
+        ]) {
+          await expectLater(client.createDownload(invalidRequest), invalid);
+        }
+        expect(engine.createdRequests, isEmpty);
+      },
+    );
 
     test('hello-ok then a sync snapshot, then create + events', () async {
       final client = await connectClient();
@@ -318,37 +476,39 @@ void main() {
       expect(events[1], isA<DownloadCompleted>());
     });
 
-    test('pause, resume, cancel, retry, priority and limits round-trip',
-        () async {
-      final client = await connectClient();
-      final info = await client.createDownload(
-        CreateDownloadRequest(
-          url: 'http://127.0.0.1:9/f.bin',
-          destination: '/tmp/f.bin',
-        ),
-      );
-      await client.pauseDownload(info.id);
-      await client.resumeDownload(info.id);
-      await client.cancelDownload(info.id);
-      await client.retryDownload(info.id);
-      await client.setPriority(info.id, 5);
-      await client.setGlobalBandwidthLimit(1024);
-      await client.setDownloadBandwidthLimit(info.id, 512);
-      await client.setGlobalBandwidthLimit(null);
-      expect(engine.calls, [
-        'create:http://127.0.0.1:9/f.bin',
-        'pause:dl-1',
-        'resume:dl-1',
-        'cancel:dl-1',
-        'retry:dl-1',
-        'setPriority:dl-1:5',
-        'setGlobal:1024',
-        'setDownload:dl-1:512',
-        'setGlobal:null',
-      ]);
-      final downloads = await client.listDownloads();
-      expect(downloads.map((d) => d.id), ['dl-1']);
-    });
+    test(
+      'pause, resume, cancel, retry, priority and limits round-trip',
+      () async {
+        final client = await connectClient();
+        final info = await client.createDownload(
+          CreateDownloadRequest(
+            url: 'http://127.0.0.1:9/f.bin',
+            destination: '/tmp/f.bin',
+          ),
+        );
+        await client.pauseDownload(info.id);
+        await client.resumeDownload(info.id);
+        await client.cancelDownload(info.id);
+        await client.retryDownload(info.id);
+        await client.setPriority(info.id, 5);
+        await client.setGlobalBandwidthLimit(1024);
+        await client.setDownloadBandwidthLimit(info.id, 512);
+        await client.setGlobalBandwidthLimit(null);
+        expect(engine.calls, [
+          'create:http://127.0.0.1:9/f.bin',
+          'pause:dl-1',
+          'resume:dl-1',
+          'cancel:dl-1',
+          'retry:dl-1',
+          'setPriority:dl-1:5',
+          'setGlobal:1024',
+          'setDownload:dl-1:512',
+          'setGlobal:null',
+        ]);
+        final downloads = await client.listDownloads();
+        expect(downloads.map((d) => d.id), ['dl-1']);
+      },
+    );
 
     test('segments round-trip through the server and client', () async {
       final client = await connectClient();
@@ -359,8 +519,18 @@ void main() {
         ),
       );
       engine.segments[info.id] = [
-        const DownloadSegment(segmentId: 0, start: 0, end: 499, downloaded: 500),
-        const DownloadSegment(segmentId: 1, start: 500, end: 999, downloaded: 0),
+        const DownloadSegment(
+          segmentId: 0,
+          start: 0,
+          end: 499,
+          downloaded: 500,
+        ),
+        const DownloadSegment(
+          segmentId: 1,
+          start: 500,
+          end: 999,
+          downloaded: 0,
+        ),
       ];
       final segments = await client.getSegments(info.id);
       expect(segments.length, 2);
@@ -373,23 +543,25 @@ void main() {
       expect(engine.calls, contains('segments:${info.id}'));
     });
 
-    test('a second client gets the current downloads in its sync snapshot',
-        () async {
-      final first = await connectClient();
-      await first.createDownload(
-        CreateDownloadRequest(
-          url: 'http://127.0.0.1:9/f.bin',
-          destination: '/tmp/f.bin',
-        ),
-      );
-      final second = await connectClient();
-      final syncs = <List<DownloadInfo>>[];
-      final sub = second.syncSnapshots.listen(syncs.add);
-      addTearDown(sub.cancel);
-      await Future<void>.delayed(const Duration(milliseconds: 100));
-      expect(syncs, hasLength(1));
-      expect(syncs.single.map((d) => d.id), ['dl-1']);
-    });
+    test(
+      'a second client gets the current downloads in its sync snapshot',
+      () async {
+        final first = await connectClient();
+        await first.createDownload(
+          CreateDownloadRequest(
+            url: 'http://127.0.0.1:9/f.bin',
+            destination: '/tmp/f.bin',
+          ),
+        );
+        final second = await connectClient();
+        final syncs = <List<DownloadInfo>>[];
+        final sub = second.syncSnapshots.listen(syncs.add);
+        addTearDown(sub.cancel);
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+        expect(syncs, hasLength(1));
+        expect(syncs.single.map((d) => d.id), ['dl-1']);
+      },
+    );
 
     test('an event emitted while the sync snapshot is pending arrives '
         'after the sync', () async {
@@ -443,11 +615,7 @@ void main() {
       await expectLater(
         client.request('download.nope', {}),
         throwsA(
-          isA<DownloadError>().having(
-            (e) => e.code,
-            'code',
-            'unknown-method',
-          ),
+          isA<DownloadError>().having((e) => e.code, 'code', 'unknown-method'),
         ),
       );
     });
@@ -476,14 +644,10 @@ void main() {
       );
       expect(engine.createdRequests, hasLength(1));
       expect(engine.createdRequests.single.cookie, 'session=abc');
-      expect(
-        engine.createdRequests.single.referrer,
-        'http://127.0.0.1:9/page',
-      );
+      expect(engine.createdRequests.single.referrer, 'http://127.0.0.1:9/page');
     });
 
-    test('create with a non-string cookie fails with invalid-params',
-        () async {
+    test('create with a non-string cookie fails with invalid-params', () async {
       final client = await connectClient();
       await expectLater(
         client.request('download.create', {
@@ -492,34 +656,31 @@ void main() {
           'cookie': 42,
         }),
         throwsA(
-          isA<DownloadError>().having(
-            (e) => e.code,
-            'code',
-            'invalid-params',
-          ),
+          isA<DownloadError>().having((e) => e.code, 'code', 'invalid-params'),
         ),
       );
     });
 
-    test('create with a non-string referrer fails with invalid-params',
-        () async {
-      final client = await connectClient();
-      await expectLater(
-        client.request('download.create', {
-          'url': 'http://127.0.0.1:9/f.bin',
-          'destination': '/tmp/f.bin',
-          'referrer': 42,
-        }),
-        throwsA(
-          isA<DownloadError>().having(
-            (e) => e.code,
-            'code',
-            'invalid-params',
+    test(
+      'create with a non-string referrer fails with invalid-params',
+      () async {
+        final client = await connectClient();
+        await expectLater(
+          client.request('download.create', {
+            'url': 'http://127.0.0.1:9/f.bin',
+            'destination': '/tmp/f.bin',
+            'referrer': 42,
+          }),
+          throwsA(
+            isA<DownloadError>().having(
+              (e) => e.code,
+              'code',
+              'invalid-params',
+            ),
           ),
-        ),
-      );
-    });
-
+        );
+      },
+    );
 
     test('probe round-trips through the server and client', () async {
       final client = await connectClient();
@@ -578,17 +739,12 @@ void main() {
       await expectLater(
         client.request('ytdlp.probe', {'cookie': 'session=abc'}),
         throwsA(
-          isA<DownloadError>().having(
-            (e) => e.code,
-            'code',
-            'invalid-params',
-          ),
+          isA<DownloadError>().having((e) => e.code, 'code', 'invalid-params'),
         ),
       );
     });
 
-    test('probe with a non-string cookie fails with invalid-params',
-        () async {
+    test('probe with a non-string cookie fails with invalid-params', () async {
       final client = await connectClient();
       await expectLater(
         client.request('ytdlp.probe', {
@@ -596,32 +752,30 @@ void main() {
           'cookie': 42,
         }),
         throwsA(
-          isA<DownloadError>().having(
-            (e) => e.code,
-            'code',
-            'invalid-params',
-          ),
+          isA<DownloadError>().having((e) => e.code, 'code', 'invalid-params'),
         ),
       );
     });
 
-    test('probe with a non-string referrer fails with invalid-params',
-        () async {
-      final client = await connectClient();
-      await expectLater(
-        client.request('ytdlp.probe', {
-          'url': 'https://example.com/watch?v=abc',
-          'referrer': 42,
-        }),
-        throwsA(
-          isA<DownloadError>().having(
-            (e) => e.code,
-            'code',
-            'invalid-params',
+    test(
+      'probe with a non-string referrer fails with invalid-params',
+      () async {
+        final client = await connectClient();
+        await expectLater(
+          client.request('ytdlp.probe', {
+            'url': 'https://example.com/watch?v=abc',
+            'referrer': 42,
+          }),
+          throwsA(
+            isA<DownloadError>().having(
+              (e) => e.code,
+              'code',
+              'invalid-params',
+            ),
           ),
-        ),
-      );
-    });
+        );
+      },
+    );
 
     test('create carries ytDlpFormat to the engine', () async {
       final client = await connectClient();
@@ -636,73 +790,75 @@ void main() {
       expect(engine.createdRequests.single.ytDlpFormat, '137+bestaudio');
     });
 
-    test('create with a non-string ytDlpFormat fails with invalid-params',
-        () async {
-      final client = await connectClient();
-      await expectLater(
-        client.request('download.create', {
-          'url': 'https://example.com/watch?v=abc',
-          'destination': '/tmp/video.mp4',
-          'ytDlpFormat': 137,
-        }),
-        throwsA(
-          isA<DownloadError>().having(
-            (e) => e.code,
-            'code',
-            'invalid-params',
+    test(
+      'create with a non-string ytDlpFormat fails with invalid-params',
+      () async {
+        final client = await connectClient();
+        await expectLater(
+          client.request('download.create', {
+            'url': 'https://example.com/watch?v=abc',
+            'destination': '/tmp/video.mp4',
+            'ytDlpFormat': 137,
+          }),
+          throwsA(
+            isA<DownloadError>().having(
+              (e) => e.code,
+              'code',
+              'invalid-params',
+            ),
           ),
-        ),
-      );
-    });
+        );
+      },
+    );
 
-    test('probe uses a longer timeout than the default request timeout',
-        () async {
-      expect(IpcClient.probeTimeout, const Duration(seconds: 60));
-      expect(
-        IpcClient.probeTimeout,
-        greaterThan(IpcClient.defaultRequestTimeout),
-      );
-      // A client connected with a 50 ms default timeout still waits
-      // out a slow probe: probeYtDlp overrides the per-request timeout.
-      engine.probeDelay = const Duration(milliseconds: 300);
-      final client = await connectClient(
-        requestTimeout: const Duration(milliseconds: 50),
-      );
-      final result = await client.probeYtDlp(
-        url: 'https://example.com/watch?v=abc',
-      );
-      expect(result.supported, isTrue);
-    });
+    test(
+      'probe uses a longer timeout than the default request timeout',
+      () async {
+        expect(IpcClient.probeTimeout, const Duration(seconds: 60));
+        expect(
+          IpcClient.probeTimeout,
+          greaterThan(IpcClient.defaultRequestTimeout),
+        );
+        // A client connected with a 50 ms default timeout still waits
+        // out a slow probe: probeYtDlp overrides the per-request timeout.
+        engine.probeDelay = const Duration(milliseconds: 300);
+        final client = await connectClient(
+          requestTimeout: const Duration(milliseconds: 50),
+        );
+        final result = await client.probeYtDlp(
+          url: 'https://example.com/watch?v=abc',
+        );
+        expect(result.supported, isTrue);
+      },
+    );
 
-    test('create with an unknown conflict policy fails with invalid-params',
-        () async {
-      final client = await connectClient();
-      await expectLater(
-        client.request('download.create', {
-          'url': 'http://127.0.0.1:9/f.bin',
-          'destination': '/tmp/f.bin',
-          'conflictPolicy': 'explode',
-        }),
-        throwsA(
-          isA<DownloadError>().having(
-            (e) => e.code,
-            'code',
-            'invalid-params',
+    test(
+      'create with an unknown conflict policy fails with invalid-params',
+      () async {
+        final client = await connectClient();
+        await expectLater(
+          client.request('download.create', {
+            'url': 'http://127.0.0.1:9/f.bin',
+            'destination': '/tmp/f.bin',
+            'conflictPolicy': 'explode',
+          }),
+          throwsA(
+            isA<DownloadError>().having(
+              (e) => e.code,
+              'code',
+              'invalid-params',
+            ),
           ),
-        ),
-      );
-    });
+        );
+      },
+    );
 
     test('create without a url fails with invalid-params', () async {
       final client = await connectClient();
       await expectLater(
         client.request('download.create', {'destination': '/tmp/f.bin'}),
         throwsA(
-          isA<DownloadError>().having(
-            (e) => e.code,
-            'code',
-            'invalid-params',
-          ),
+          isA<DownloadError>().having((e) => e.code, 'code', 'invalid-params'),
         ),
       );
     });
@@ -841,5 +997,13 @@ class _SlowListEngine extends FakeEngine {
   Future<List<DownloadInfo>> listDownloads() async {
     await Future<void>.delayed(const Duration(milliseconds: 300));
     return super.listDownloads();
+  }
+}
+
+class _PlaylistEngine extends FakeEngine implements StreamProbeEngine {
+  @override
+  Future<List<int>> probeStreamHeights(String url) async {
+    calls.add('stream:$url');
+    return [720, 1080, 720, 0, -1, 20000];
   }
 }

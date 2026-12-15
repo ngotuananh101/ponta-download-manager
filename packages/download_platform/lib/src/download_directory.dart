@@ -39,10 +39,7 @@ String defaultDownloadDirectory({
     );
   }
   final home = env['HOME'] ?? '.';
-  return xdgDownloadDirectory(
-        home: home,
-        configHome: env['XDG_CONFIG_HOME'],
-      ) ??
+  return xdgDownloadDirectory(home: home, configHome: env['XDG_CONFIG_HOME']) ??
       p.posix.join(home, 'Downloads');
 }
 
@@ -88,9 +85,7 @@ String? xdgDownloadDirectory({required String home, String? configHome}) {
     if (value.length >= 2 && value.startsWith('"') && value.endsWith('"')) {
       value = value.substring(1, value.length - 1);
     }
-    value = value
-        .replaceAll(r'${HOME}', home)
-        .replaceAll(r'$HOME', home);
+    value = value.replaceAll(r'${HOME}', home).replaceAll(r'$HOME', home);
     if (value.isEmpty) {
       return null;
     }

@@ -66,6 +66,7 @@ function fakeDoc() {
     'excluded-add': fakeEl('button'),
     'excluded-list': fakeEl('ul'),
     'excluded-status': fakeEl('p'),
+    'excluded-sync': fakeEl('p'),
   };
   // Mirror the initial hidden state of popup.html.
   byId['excluded-status'].hidden = true;
@@ -840,4 +841,102 @@ test('a failed settings read disables intercept and exclusion controls without h
   assert.equal(doc.byId['excluded-status'].hidden, false);
   assert.match(doc.byId['excluded-status'].textContent, /could not be loaded/i);
   assert.equal(doc.byId.list.children.length, 1);
+});
+
+test('pending status and live sync keep typed text and independent validation errors', () => {
+  const doc = fakeDoc();
+  const api = fakeChrome({settingsReply: {enabled: true, excludedSites: [], syncPending: true}});
+  let update;
+  api.runtime.onMessage = {addListener: (fn) => { update = fn; }};
+  initPopup(doc, api);
+  const sync = doc.byId['excluded-sync'];
+  assert.match(sync.textContent, /pending/i);
+  doc.byId['excluded-site'].value = 'bad host';
+  doc.byId['excluded-form'].fire('submit');
+  api.replyExclusion({ok: false, code: 'invalid-site'});
+  update({type: 'exclusions.changed', excludedSites: ['desktop.test']});
+  assert.equal(doc.byId['excluded-list'].children[0].children[0].textContent, 'desktop.test');
+  assert.equal(sync.hidden, true);
+  assert.equal(doc.byId['excluded-site'].value, 'bad host');
+  assert.equal(doc.byId['excluded-status'].hidden, false);
+});
+
+test('video height only appears on known video; media refresh keeps a sent button', () => {
+  const doc = fakeDoc();
+  const api = fakeChrome({media: [{...CLIP, height: 720}, {...SONG, height: 1080}]});
+  initPopup(doc, api);
+  const [video, audio] = doc.byId.list.children;
+  assert.equal(video.children[2].textContent, '720p');
+  assert.equal(audio.children[2].tagName, 'BUTTON');
+  video.children.at(-1).click();
+  api.replyDownload({ok: true});
+  api.replyProbe({ok: false});
+  assert.equal(doc.byId.list.children[0].children.at(-1).textContent, 'Sent');
+});
+
+function qualityPopup() {
+  const media = [{source: 'network', candidateId: 'abc', streamKind: 'dash', downloadAvailable: true}];
+  const api = fakeChrome({media}), doc = fakeDoc();
+  const send = api.runtime.sendMessage, callbacks = [];
+  let change;
+  api.runtime.onMessage = {addListener: (fn) => { change = () => fn({type: 'media.changed'}); }};
+  api.runtime.sendMessage = (msg, cb) => {
+    if (msg.type === 'playlist.probe') {
+      assert.deepEqual(Object.keys(msg).sort(), ['candidateId', 'type']);
+      callbacks.push(cb);
+    } else send(msg, cb);
+  };
+  initPopup(doc, api);
+  const controls = () => doc.byId.list.children.at(-1).children.slice(2);
+  return {api, media, change, callbacks, controls};
+}
+
+test('quality options and sending state survive page probe and capture rerenders', () => {
+  const {api, callbacks, change, controls} = qualityPopup();
+  assert.equal(callbacks.length, 1);
+  const [quality, button] = controls();
+  assert.equal(quality.disabled, true);
+  assert.equal(button.disabled, false);
+  callbacks[0]({ok: true, heights: [720, 1080, 720, -1, '480']});
+  assert.deepEqual(quality.children.map((option) => option.textContent), ['Auto', '1080p', '720p']);
+  quality.value = '720';
+  change();
+  assert.equal(controls()[0].value, '720');
+  controls()[1].click();
+  assert.deepEqual(api.sent.at(-1), {type: 'playlist.download', candidateId: 'abc', height: 720});
+  api.replyProbe({ok: false});
+  assert.equal(controls()[1].textContent, 'Sending…');
+  api.replyDownload({ok: true});
+  change();
+  assert.equal(controls()[1].textContent, 'Sent');
+  assert.equal(callbacks.length, 1);
+});
+
+test('late and failed probes never disable Auto or fill a replacement playlist', () => {
+  const {api, media, change, callbacks, controls} = qualityPopup();
+  assert.equal(callbacks.length, 1);
+  media[0] = {...media[0], candidateId: 'next'};
+  change();
+  callbacks[0]({ok: true, heights: [720]});
+  callbacks[1]({ok: false});
+  const [quality, button] = controls();
+  assert.equal(quality.children.length, 1);
+  button.click();
+  assert.deepEqual(api.sent.at(-1), {type: 'playlist.download', candidateId: 'next'});
+});
+
+test('focused third playlist waits for a free slot and stale queued candidates are skipped', () => {
+  const {media, callbacks, controls, change} = qualityPopup();
+  for (const candidateId of ['second', 'obsolete', 'third']) {
+    media.push({...media[0], candidateId});
+    change();
+    if (candidateId !== 'second') controls()[0].fire('focus');
+  }
+  assert.equal(callbacks.length, 2);
+  media.splice(2, 1);
+  change();
+  callbacks[0]({ok: true, heights: [720]});
+  assert.equal(callbacks.length, 3);
+  callbacks[2]({ok: true, heights: [360]});
+  assert.deepEqual(controls()[0].children.map((o) => o.textContent), ['Auto', '360p']);
 });

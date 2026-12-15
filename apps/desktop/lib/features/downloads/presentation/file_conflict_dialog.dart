@@ -34,9 +34,8 @@ Future<FileConflictDecision?> showFileConflictDialog({
           ),
           PdmDialogButton.primary(
             label: 'Download',
-            onPressed: () => Navigator.of(context).pop(
-              FileConflictDecision(policy: policy, remember: remember),
-            ),
+            onPressed: () => Navigator.of(context)
+                .pop(FileConflictDecision(policy: policy, remember: remember)),
           ),
         ],
         child: Column(
@@ -45,9 +44,7 @@ Future<FileConflictDecision?> showFileConflictDialog({
           children: [
             Text(
               fileName,
-              style: AppTextSize.xs.textStyle(
-                weight: AppFontWeight.semibold,
-              ),
+              style: AppTextSize.xs.textStyle(weight: AppFontWeight.semibold),
             ),
             RadioGroup<FileConflictPolicy>(
               groupValue: policy,
@@ -56,10 +53,7 @@ Future<FileConflictDecision?> showFileConflictDialog({
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   RadioListTile<FileConflictPolicy>(
-                    title: Text(
-                      'Overwrite',
-                      style: AppTextSize.xs.textStyle(),
-                    ),
+                    title: Text('Overwrite', style: AppTextSize.xs.textStyle()),
                     subtitle: Text(
                       'Replace the existing file',
                       style: AppTextSize.xs.textStyle(
@@ -72,10 +66,7 @@ Future<FileConflictDecision?> showFileConflictDialog({
                     contentPadding: EdgeInsets.zero,
                   ),
                   RadioListTile<FileConflictPolicy>(
-                    title: Text(
-                      'Rename',
-                      style: AppTextSize.xs.textStyle(),
-                    ),
+                    title: Text('Rename', style: AppTextSize.xs.textStyle()),
                     subtitle: Text(
                       'Save as "$renamedName"',
                       style: AppTextSize.xs.textStyle(

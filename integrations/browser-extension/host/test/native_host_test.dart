@@ -126,15 +126,145 @@ void main() {
       );
     }
 
-    const streamMessage = {'type': 'stream.download', 'id': 'r1',
-      'url': 'https://media.example/feed?sig=secret-sentinel', 'streamKind': 'dash'};
+    const streamMessage = {
+      'type': 'stream.download',
+      'id': 'r1',
+      'url': 'https://media.example/feed?sig=secret-sentinel',
+      'streamKind': 'dash',
+    };
+
+    test(
+      'sync uses the running desktop only, forwards edits and returns just the list',
+      () async {
+        final native = NativeHost(
+          clientFactory: () async => fail('must not launch PDM'),
+          runningClientFactory: () async => client,
+          downloadDirectory: '/tmp/dl',
+        );
+        const edits = {'files.example': true};
+        when(
+          () => client.request('settings.exclusions.sync', {'edits': edits}),
+        ).thenAnswer(
+          (_) async => {
+            'excludedSites': ['files.example'],
+            'other': 'ignored',
+          },
+        );
+        final replies = await runWith(native, [
+          {'id': '1', 'type': 'settings.exclusions.sync', 'edits': edits},
+          {
+            'id': '2',
+            'type': 'settings.exclusions.sync',
+            'edits': {'https://foo/': true},
+          },
+        ]);
+        expect(replies.first, {
+          'id': '1',
+          'ok': true,
+          'excludedSites': ['files.example'],
+        });
+        expect(replies.last['ok'], false);
+      },
+    );
+
+    test(
+      'settings without a running-only connector never use the launch factory',
+      () async {
+        var launches = 0;
+        final native = host(
+          factory: () async {
+            launches++;
+            return client;
+          },
+        );
+        final replies = await runWith(native, [
+          {
+            'id': 'x',
+            'type': 'settings.exclusions.sync',
+            'edits': <String, bool>{},
+          },
+        ]);
+        expect(launches, 0);
+        expect(replies.single['code'], 'settings-unavailable');
+      },
+    );
+
+    test(
+      'incompatible replies never report a successful sync or probe',
+      () async {
+        final native = NativeHost(
+          clientFactory: () async => client,
+          runningClientFactory: () async => client,
+          downloadDirectory: '/tmp/dl',
+        );
+        when(
+          () => client.request('settings.exclusions.sync', any()),
+        ).thenAnswer(
+          (_) async => {
+            'excludedSites': ['https://example.org/path'],
+          },
+        );
+        when(
+          () => client.request('stream.probe', any(), IpcClient.probeTimeout),
+        ).thenAnswer(
+          (_) async => {
+            'heights': ['invalid'],
+          },
+        );
+        final replies = await runWith(native, [
+          {
+            'id': 'x',
+            'type': 'settings.exclusions.sync',
+            'edits': <String, bool>{},
+          },
+          {...streamMessage, 'type': 'stream.probe'},
+        ]);
+        expect(replies.first['code'], 'settings-unavailable');
+        expect(replies.last['code'], 'stream-probe-failed');
+      },
+    );
+
+    test(
+      'stream probe returns only heights and typed selection reaches IPC',
+      () async {
+        when(
+          () => client.request('stream.probe', {
+            'url': streamMessage['url'],
+          }, IpcClient.probeTimeout),
+        ).thenAnswer(
+          (_) async => {
+            'heights': [1080, 720],
+          },
+        );
+        when(
+          () => client.createDownload(any(), streamHeight: 720),
+        ).thenAnswer((_) async => info());
+        final replies = await runWith(host(), [
+          {...streamMessage, 'type': 'stream.probe'},
+          {...streamMessage, 'height': 720},
+          {...streamMessage, 'height': 'best'},
+          {...streamMessage, 'type': 'stream.probe', 'cookie': 'bad'},
+        ]);
+        expect(replies.first, {
+          'id': 'r1',
+          'ok': true,
+          'heights': [1080, 720],
+        });
+        expect(replies[1]['ok'], true);
+        expect(replies[2]['ok'], false);
+        expect(replies[3]['ok'], false);
+      },
+    );
 
     test('typed native stream creates a credential-free rename job', () async {
-      when(() => client.createDownload(any())).thenAnswer((_) async => info(id: 'yt-1'));
+      when(
+        () => client.createDownload(any()),
+      ).thenAnswer((_) async => info(id: 'yt-1'));
       final replies = await runWith(host(), [streamMessage]);
       expect(replies.single, {'id': 'r1', 'ok': true, 'downloadId': 'yt-1'});
-      final request = verify(() => client.createDownload(captureAny())).captured.single
-          as CreateDownloadRequest;
+      final request =
+          verify(() => client.createDownload(captureAny())).captured.single
+              as CreateDownloadRequest;
       expect(request.streamKind, StreamKind.dash);
       expect(request.url, streamMessage['url']);
       expect(request.destination, '/tmp/dl/stream');
@@ -143,68 +273,88 @@ void main() {
       expect(request.conflictPolicy, FileConflictPolicy.rename);
     });
 
-    test('typed native command rejects bad kinds, URL userinfo, and credential fields', () async {
-      final replies = await runWith(host(), [
-        {...streamMessage, 'streamKind': null}, {...streamMessage, 'streamKind': 'other'},
-        {...streamMessage, 'streamKind': 1}, {...streamMessage, 'cookie': 'unexpected'},
-        {...streamMessage, 'url': 'https://user@media.example/feed'},
-      ]);
-      expect(replies, hasLength(5));
-      expect(replies.map((r) => r['code']), everyElement(IpcErrorCode.invalidParams));
-      verifyNever(() => client.createDownload(any()));
-    });
+    test(
+      'typed native command rejects bad kinds, URL userinfo, and credential fields',
+      () async {
+        final replies = await runWith(host(), [
+          {...streamMessage, 'streamKind': null},
+          {...streamMessage, 'streamKind': 'other'},
+          {...streamMessage, 'streamKind': 1},
+          {...streamMessage, 'cookie': 'unexpected'},
+          {...streamMessage, 'url': 'https://user@media.example/feed'},
+        ]);
+        expect(replies, hasLength(5));
+        expect(
+          replies.map((r) => r['code']),
+          everyElement(IpcErrorCode.invalidParams),
+        );
+        verifyNever(() => client.createDownload(any()));
+      },
+    );
 
-    test('old IPC engine is reported without falling back to plain create', () async {
-      when(() => client.createDownload(any())).thenThrow(
-        const DownloadError(IpcErrorCode.unknownMethod, 'Unknown method'));
-      final replies = await runWith(host(), [streamMessage]);
-      expect(replies.single['code'], 'stream-upgrade-required');
-      expect(replies.single['message'], 'Update PDM and its browser host to download detected streams.');
-      verify(() => client.createDownload(any())).called(1);
-    });
+    test(
+      'old IPC engine is reported without falling back to plain create',
+      () async {
+        when(() => client.createDownload(any())).thenThrow(
+          const DownloadError(IpcErrorCode.unknownMethod, 'Unknown method'),
+        );
+        final replies = await runWith(host(), [streamMessage]);
+        expect(replies.single['code'], 'stream-upgrade-required');
+        expect(
+          replies.single['message'],
+          'Update PDM and its browser host to download detected streams.',
+        );
+        verify(() => client.createDownload(any())).called(1);
+      },
+    );
 
     for (final code in [IpcErrorCode.timeout, IpcErrorCode.connectionClosed]) {
-      test('typed create $code reports an unknown outcome without retry', () async {
-        when(() => client.createDownload(any())).thenThrow(
-          DownloadError(code, 'secret-sentinel'));
-        final replies = await runWith(host(), [streamMessage]);
-        expect(replies.single, {
-          'id': 'r1', 'ok': false, 'code': 'stream-outcome-unknown',
-          'message': 'PDM did not confirm whether the stream was added.',
-        });
-        verify(() => client.createDownload(any())).called(1);
-      });
+      test(
+        'typed create $code reports an unknown outcome without retry',
+        () async {
+          when(
+            () => client.createDownload(any()),
+          ).thenThrow(DownloadError(code, 'secret-sentinel'));
+          final replies = await runWith(host(), [streamMessage]);
+          expect(replies.single, {
+            'id': 'r1',
+            'ok': false,
+            'code': 'stream-outcome-unknown',
+            'message': 'PDM did not confirm whether the stream was added.',
+          });
+          verify(() => client.createDownload(any())).called(1);
+        },
+      );
     }
 
-    test('a valid download.create calls createDownload and replies ok',
-        () async {
-      when(
-        () => client.createDownload(any()),
-      ).thenAnswer((_) async => info());
-      final replies = await runWith(host(), [
-        {
-          'type': 'download.create',
-          'id': 'r1',
-          'url': 'http://127.0.0.1:9/f.bin',
-        },
-      ]);
-      expect(replies, hasLength(1));
-      expect(replies.single['id'], 'r1');
-      expect(replies.single['ok'], isTrue);
-      expect(replies.single['downloadId'], 'dl-1');
-      final captured =
-          verify(() => client.createDownload(captureAny())).captured.single
-              as CreateDownloadRequest;
-      expect(captured.url, 'http://127.0.0.1:9/f.bin');
-      expect(captured.destination, '/tmp/dl/f.bin');
-      expect(captured.conflictPolicy, FileConflictPolicy.rename);
-    });
+    test(
+      'a valid download.create calls createDownload and replies ok',
+      () async {
+        when(
+          () => client.createDownload(any()),
+        ).thenAnswer((_) async => info());
+        final replies = await runWith(host(), [
+          {
+            'type': 'download.create',
+            'id': 'r1',
+            'url': 'http://127.0.0.1:9/f.bin',
+          },
+        ]);
+        expect(replies, hasLength(1));
+        expect(replies.single['id'], 'r1');
+        expect(replies.single['ok'], isTrue);
+        expect(replies.single['downloadId'], 'dl-1');
+        final captured =
+            verify(() => client.createDownload(captureAny())).captured.single
+                as CreateDownloadRequest;
+        expect(captured.url, 'http://127.0.0.1:9/f.bin');
+        expect(captured.destination, '/tmp/dl/f.bin');
+        expect(captured.conflictPolicy, FileConflictPolicy.rename);
+      },
+    );
 
-    test('download.create with cookie and referrer forwards them',
-        () async {
-      when(
-        () => client.createDownload(any()),
-      ).thenAnswer((_) async => info());
+    test('download.create with cookie and referrer forwards them', () async {
+      when(() => client.createDownload(any())).thenAnswer((_) async => info());
       final replies = await runWith(host(), [
         {
           'type': 'download.create',
@@ -222,36 +372,39 @@ void main() {
       expect(captured.referrer, 'http://127.0.0.1:9/page');
     });
 
-    test('a non-string cookie is rejected and never calls the client',
-        () async {
-      final replies = await runWith(host(), [
-        {
-          'type': 'download.create',
-          'id': 'r1',
-          'url': 'http://127.0.0.1:9/f.bin',
-          'cookie': 42,
-        },
-      ]);
-      expect(replies.single['ok'], isFalse);
-      expect(replies.single['code'], 'invalid-params');
-      verifyNever(() => client.createDownload(any()));
-    });
+    test(
+      'a non-string cookie is rejected and never calls the client',
+      () async {
+        final replies = await runWith(host(), [
+          {
+            'type': 'download.create',
+            'id': 'r1',
+            'url': 'http://127.0.0.1:9/f.bin',
+            'cookie': 42,
+          },
+        ]);
+        expect(replies.single['ok'], isFalse);
+        expect(replies.single['code'], 'invalid-params');
+        verifyNever(() => client.createDownload(any()));
+      },
+    );
 
-    test('a non-string referrer is rejected and never calls the client',
-        () async {
-      final replies = await runWith(host(), [
-        {
-          'type': 'download.create',
-          'id': 'r1',
-          'url': 'http://127.0.0.1:9/f.bin',
-          'referrer': 42,
-        },
-      ]);
-      expect(replies.single['ok'], isFalse);
-      expect(replies.single['code'], 'invalid-params');
-      verifyNever(() => client.createDownload(any()));
-    });
-
+    test(
+      'a non-string referrer is rejected and never calls the client',
+      () async {
+        final replies = await runWith(host(), [
+          {
+            'type': 'download.create',
+            'id': 'r1',
+            'url': 'http://127.0.0.1:9/f.bin',
+            'referrer': 42,
+          },
+        ]);
+        expect(replies.single['ok'], isFalse);
+        expect(replies.single['code'], 'invalid-params');
+        verifyNever(() => client.createDownload(any()));
+      },
+    );
 
     test('an unknown type is rejected and never calls the client', () async {
       final replies = await runWith(host(), [
@@ -286,50 +439,60 @@ void main() {
       verifyNever(() => client.createDownload(any()));
     });
 
-    test('retries a durable handoff once with the same id after a lost reply',
-        () async {
-      var calls = 0;
-      when(() => client.createDownloadOnce('r1', any())).thenAnswer((_) async {
-        calls++;
-        if (calls == 1) {
-          throw const DownloadError('connection-closed', 'down');
-        }
-        return 'dl-1';
-      });
-      final replies = await runWith(host(), [
-        {
-          'type': 'handoff.create',
-          'id': 'r1',
-          'url': 'http://127.0.0.1:9/f.bin',
-        },
-      ]);
-      expect(replies.single, {'id': 'r1', 'ok': true, 'downloadId': 'dl-1'});
-      verify(() => client.createDownloadOnce('r1', any())).called(2);
-    });
+    test(
+      'retries a durable handoff once with the same id after a lost reply',
+      () async {
+        var calls = 0;
+        when(() => client.createDownloadOnce('r1', any())).thenAnswer((
+          _,
+        ) async {
+          calls++;
+          if (calls == 1) {
+            throw const DownloadError('connection-closed', 'down');
+          }
+          return 'dl-1';
+        });
+        final replies = await runWith(host(), [
+          {
+            'type': 'handoff.create',
+            'id': 'r1',
+            'url': 'http://127.0.0.1:9/f.bin',
+          },
+        ]);
+        expect(replies.single, {'id': 'r1', 'ok': true, 'downloadId': 'dl-1'});
+        verify(() => client.createDownloadOnce('r1', any())).called(2);
+      },
+    );
 
-    test('a failed reconnect does not turn a lost reply into rejection', () async {
-      when(() => client.createDownloadOnce('r1', any())).thenThrow(
-        const DownloadError('timeout', 'no reply'),
-      );
-      var connections = 0;
-      final reconnecting = NativeHost(
-        clientFactory: () async {
-          if (++connections == 1) return client;
-          throw const DownloadError('unauthorized', 'session changed');
-        },
-        downloadDirectory: '/tmp/dl',
-      );
-      final replies = await runWith(reconnecting, [
-        {'type': 'handoff.create', 'id': 'r1', 'url': 'https://example.com/f.bin'},
-      ]);
-      expect(replies.single['code'], 'handoff-unknown');
-    });
+    test(
+      'a failed reconnect does not turn a lost reply into rejection',
+      () async {
+        when(
+          () => client.createDownloadOnce('r1', any()),
+        ).thenThrow(const DownloadError('timeout', 'no reply'));
+        var connections = 0;
+        final reconnecting = NativeHost(
+          clientFactory: () async {
+            if (++connections == 1) return client;
+            throw const DownloadError('unauthorized', 'session changed');
+          },
+          downloadDirectory: '/tmp/dl',
+        );
+        final replies = await runWith(reconnecting, [
+          {
+            'type': 'handoff.create',
+            'id': 'r1',
+            'url': 'https://example.com/f.bin',
+          },
+        ]);
+        expect(replies.single['code'], 'handoff-unknown');
+      },
+    );
 
-    test('an unkeyed create is never replayed after a lost reply',
-        () async {
-      when(() => client.createDownload(any())).thenThrow(
-        const DownloadError('connection-closed', 'no engine'),
-      );
+    test('an unkeyed create is never replayed after a lost reply', () async {
+      when(
+        () => client.createDownload(any()),
+      ).thenThrow(const DownloadError('connection-closed', 'no engine'));
       final replies = await runWith(host(), [
         {
           'type': 'download.create',
@@ -343,9 +506,7 @@ void main() {
     });
 
     test('stdin EOF ends the loop and closes the client', () async {
-      when(
-        () => client.createDownload(any()),
-      ).thenAnswer((_) async => info());
+      when(() => client.createDownload(any())).thenAnswer((_) async => info());
       final replies = await runWith(host(), [
         {
           'type': 'download.create',
@@ -420,9 +581,7 @@ void main() {
           cookie: any(named: 'cookie'),
           referrer: any(named: 'referrer'),
         ),
-      ).thenThrow(
-        const DownloadError('yt-dlp-unsupported', 'no extractor'),
-      );
+      ).thenThrow(const DownloadError('yt-dlp-unsupported', 'no extractor'));
       final replies = await runWith(host(), [
         {
           'type': 'ytdlp.probe',
@@ -518,9 +677,7 @@ void main() {
     });
 
     test('download.create with ytDlpFormat forwards it', () async {
-      when(
-        () => client.createDownload(any()),
-      ).thenAnswer((_) async => info());
+      when(() => client.createDownload(any())).thenAnswer((_) async => info());
       final replies = await runWith(host(), [
         {
           'type': 'download.create',
@@ -537,65 +694,69 @@ void main() {
       expect(captured.ytDlpFormat, '137+bestaudio');
     });
 
-    test('a non-string ytDlpFormat is rejected and never calls the client',
-        () async {
-      final replies = await runWith(host(), [
-        {
-          'type': 'download.create',
-          'id': 'r1',
-          'url': 'https://example.com/watch?v=1',
-          'ytDlpFormat': 42,
-        },
-      ]);
-      expect(replies.single['ok'], isFalse);
-      expect(replies.single['code'], 'invalid-params');
-      verifyNever(() => client.createDownload(any()));
-    });
+    test(
+      'a non-string ytDlpFormat is rejected and never calls the client',
+      () async {
+        final replies = await runWith(host(), [
+          {
+            'type': 'download.create',
+            'id': 'r1',
+            'url': 'https://example.com/watch?v=1',
+            'ytDlpFormat': 42,
+          },
+        ]);
+        expect(replies.single['ok'], isFalse);
+        expect(replies.single['code'], 'invalid-params');
+        verifyNever(() => client.createDownload(any()));
+      },
+    );
 
-    test('a failing output write stops the host instead of hanging the queue',
-        () async {
-      when(
-        () => client.createDownload(any()),
-      ).thenAnswer((_) async => info());
-      final input = StreamController<List<int>>();
-      final output = ThrowingSink();
-      final records = <LogRecord>[];
-      final logSub = Logger.root.onRecord.listen(records.add);
-      addTearDown(logSub.cancel);
-      addTearDown(input.close);
+    test(
+      'a failing output write stops the host instead of hanging the queue',
+      () async {
+        when(
+          () => client.createDownload(any()),
+        ).thenAnswer((_) async => info());
+        final input = StreamController<List<int>>();
+        final output = ThrowingSink();
+        final records = <LogRecord>[];
+        final logSub = Logger.root.onRecord.listen(records.add);
+        addTearDown(logSub.cancel);
+        addTearDown(input.close);
 
-      final run = host().run(input.stream, output);
-      input.add(
-        NativeMessageCodec.encode({
-          'type': 'download.create',
-          'id': 'r1',
-          'url': 'http://127.0.0.1:9/f.bin',
-        }),
-      );
-      input.add(
-        NativeMessageCodec.encode({
-          'type': 'download.create',
-          'id': 'r2',
-          'url': 'http://127.0.0.1:9/g.bin',
-        }),
-      );
+        final run = host().run(input.stream, output);
+        input.add(
+          NativeMessageCodec.encode({
+            'type': 'download.create',
+            'id': 'r1',
+            'url': 'http://127.0.0.1:9/f.bin',
+          }),
+        );
+        input.add(
+          NativeMessageCodec.encode({
+            'type': 'download.create',
+            'id': 'r2',
+            'url': 'http://127.0.0.1:9/g.bin',
+          }),
+        );
 
-      // The input is deliberately left open: with a poisoned queue the
-      // host would wait for an EOF that never comes.
-      await run.timeout(const Duration(seconds: 2));
+        // The input is deliberately left open: with a poisoned queue the
+        // host would wait for an EOF that never comes.
+        await run.timeout(const Duration(seconds: 2));
 
-      expect(output.addCount, 1, reason: 'the second reply is not attempted');
-      verify(() => client.createDownload(any())).called(1);
-      verify(() => client.close()).called(1);
-      expect(
-        records.where(
-          (record) =>
-              record.level >= Level.WARNING &&
-              record.message.contains('write'),
-        ),
-        isNotEmpty,
-        reason: 'the failed write is reported',
-      );
-    });
+        expect(output.addCount, 1, reason: 'the second reply is not attempted');
+        verify(() => client.createDownload(any())).called(1);
+        verify(() => client.close()).called(1);
+        expect(
+          records.where(
+            (record) =>
+                record.level >= Level.WARNING &&
+                record.message.contains('write'),
+          ),
+          isNotEmpty,
+          reason: 'the failed write is reported',
+        );
+      },
+    );
   });
 }

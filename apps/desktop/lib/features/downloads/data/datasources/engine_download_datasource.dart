@@ -36,14 +36,15 @@ class EngineDownloadDatasource {
   bool get isExternalToolsBusy => engine.isExternalToolsBusy;
   Stream<bool> get externalToolsBusyChanges => engine.externalToolsBusyChanges;
   Future<T> withExternalToolsMaintenance<T>(
-      Future<T> Function(Future<void> Function() refresh) action) =>
-      engine.withExternalToolsMaintenance(action);
+    Future<T> Function(Future<void> Function() refresh) action,
+  ) => engine.withExternalToolsMaintenance(action);
   Future<void> refreshExternalTools() => engine.refreshExternalTools();
 
   void updateConfig(EngineConfig config) {
     engine.updateConfig(config);
     downloadDirectory = config.downloadDirectory;
   }
+
   final Duration progressEmitInterval;
 
   static final _log = Logger('EngineDownloadDatasource');
@@ -133,7 +134,8 @@ class EngineDownloadDatasource {
         // the row back to "Downloading" with the old % even though
         // the download has stopped. The bytes still update (that
         // chunk really was downloaded).
-        final stopped = current.state == DownloadState.paused ||
+        final stopped =
+            current.state == DownloadState.paused ||
             current.state == DownloadState.cancelled ||
             current.state == DownloadState.failed ||
             current.state == DownloadState.completed ||
@@ -159,7 +161,8 @@ class EngineDownloadDatasource {
         // A download that is no longer running has no speed; reset it
         // so a paused/cancelled/failed row does not keep its last
         // measured rate.
-        final stopped = state == DownloadState.paused ||
+        final stopped =
+            state == DownloadState.paused ||
             state == DownloadState.cancelled ||
             state == DownloadState.failed;
         _downloads[downloadId] = current.copyWith(
@@ -302,8 +305,7 @@ class EngineDownloadDatasource {
   }
 
   // No refresh: the record's mirrors never reach the UI list.
-  Future<void> addMirror(String id, String url) =>
-      engine.addMirror(id, url);
+  Future<void> addMirror(String id, String url) => engine.addMirror(id, url);
 
   /// Tags a download: the refresh re-reads the record, so the row
   /// and the details panel show the new tag.

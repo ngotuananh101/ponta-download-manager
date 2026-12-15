@@ -81,9 +81,7 @@ void main() {
     await server.start();
     addTearDown(server.close);
 
-    final engine = PdmEngine.open(
-      databasePath: p.join(temp.path, 'pdm.db'),
-    );
+    final engine = PdmEngine.open(databasePath: p.join(temp.path, 'pdm.db'));
     final datasource = EngineDownloadDatasource(
       engine: engine,
       downloadDirectory: temp.path,

@@ -10,8 +10,11 @@ import 'package:test/test.dart';
 import 'memory_sink.dart';
 
 class _RepresentationTransport implements DownloadTransport {
-  _RepresentationTransport({this.supportsRange = false, this.eTag,
-      required this.bodyFor});
+  _RepresentationTransport({
+    this.supportsRange = false,
+    this.eTag,
+    required this.bodyFor,
+  });
 
   final bool supportsRange;
   final String? eTag;
@@ -20,20 +23,37 @@ class _RepresentationTransport implements DownloadTransport {
 
   @override
   Future<ResourceInfo> probe(Uri url, {Map<String, String>? headers}) async =>
-      ResourceInfo(finalUrl: url, statusCode: 200, contentLength: 4,
-          supportsRange: supportsRange, eTag: eTag, lastModified: null,
-          contentDisposition: null, contentType: null, fileName: 'file.bin');
+      ResourceInfo(
+        finalUrl: url,
+        statusCode: 200,
+        contentLength: 4,
+        supportsRange: supportsRange,
+        eTag: eTag,
+        lastModified: null,
+        contentDisposition: null,
+        contentType: null,
+        fileName: 'file.bin',
+      );
 
   @override
-  Future<RangeValidation> validateRange(Uri url, {required int start,
-      required int end, Map<String, String>? headers}) async =>
-      const RangeValidation.valid(totalBytes: 4);
+  Future<RangeValidation> validateRange(
+    Uri url, {
+    required int start,
+    required int end,
+    Map<String, String>? headers,
+  }) async => const RangeValidation.valid(totalBytes: 4);
 
   @override
-  Stream<List<int>> openStream(Uri url, {int? start, int? end, String? ifRange,
-      Uri? expectedFinalUrl, int? expectedTotalBytes,
-      void Function(int? contentLength)? onFullResponse,
-      Map<String, String>? headers}) {
+  Stream<List<int>> openStream(
+    Uri url, {
+    int? start,
+    int? end,
+    String? ifRange,
+    Uri? expectedFinalUrl,
+    int? expectedTotalBytes,
+    void Function(int? contentLength)? onFullResponse,
+    Map<String, String>? headers,
+  }) {
     ranges.add((start, end));
     return bodyFor(start, end, ranges.length);
   }
@@ -213,8 +233,9 @@ void main() {
             if (match != null) {
               final start = int.parse(match.group(1)!);
               final endText = match.group(2)!;
-              final end =
-                  endText.isEmpty ? bigBody.length - 1 : int.parse(endText);
+              final end = endText.isEmpty
+                  ? bigBody.length - 1
+                  : int.parse(endText);
               response.statusCode = HttpStatus.partialContent;
               response.headers.set(
                 'content-range',
@@ -228,9 +249,7 @@ void main() {
                     : offset + chunkSize - 1;
                 response.add(bigBody.sublist(offset, chunkEnd + 1));
                 await response.flush();
-                await Future<void>.delayed(
-                  const Duration(milliseconds: 50),
-                );
+                await Future<void>.delayed(const Duration(milliseconds: 50));
               }
               await response.close();
               return;
@@ -251,8 +270,10 @@ void main() {
             response.headers.set('accept-ranges', 'bytes');
           }
           response.headers.set('etag', '"v1"');
-          response.headers.contentType =
-              ContentType('application', 'octet-stream');
+          response.headers.contentType = ContentType(
+            'application',
+            'octet-stream',
+          );
           response.headers.set(
             'content-disposition',
             'attachment; filename="archive.zip"',
@@ -271,11 +292,13 @@ void main() {
           final dropMatch = dropRange == null
               ? null
               : RegExp(r'bytes=(\d+)-(\d*)').firstMatch(dropRange);
-          final dropStart =
-              dropMatch == null ? 0 : int.parse(dropMatch.group(1)!);
+          final dropStart = dropMatch == null
+              ? 0
+              : int.parse(dropMatch.group(1)!);
           final dropEndText = dropMatch?.group(2) ?? '';
-          final dropEnd =
-              dropEndText.isEmpty ? total - 1 : int.parse(dropEndText);
+          final dropEnd = dropEndText.isEmpty
+              ? total - 1
+              : int.parse(dropEndText);
           response.statusCode = HttpStatus.partialContent;
           response.headers.set(
             'content-range',
@@ -306,10 +329,7 @@ void main() {
               return;
             }
             response.statusCode = HttpStatus.partialContent;
-            response.headers.set(
-              'content-range',
-              'bytes $start-$end/$total',
-            );
+            response.headers.set('content-range', 'bytes $start-$end/$total');
             response.headers.contentLength = end - start + 1;
             response.add(data.sublist(start, end + 1));
             await response.close();
@@ -417,8 +437,13 @@ void main() {
             }
           },
         );
-        final result = await DownloadTask(transport: transport, sink: sink,
-            url: url, id: 'unvalidated', maxConnections: 2).run();
+        final result = await DownloadTask(
+          transport: transport,
+          sink: sink,
+          url: url,
+          id: 'unvalidated',
+          maxConnections: 2,
+        ).run();
         expect(result.status, DownloadStatus.completed);
         expect(sink.bytes, [2, 2, 2, 2]);
         expect(transport.ranges, [(null, null)]);
@@ -426,83 +451,114 @@ void main() {
     }
 
     for (final changedTarget in [true, false]) {
-      test('rejects a ranged response with a changed ${changedTarget ? 'target' : 'total'}',
-          () async {
-        final fixture = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
-        addTearDown(() => fixture.close(force: true));
-        final source = Uri.parse('http://127.0.0.1:${fixture.port}/file');
-        fixture.listen((request) async {
-          final response = request.response;
-          final range = request.headers.value('range');
-          if (changedTarget && request.uri.path == '/file') {
-            await response.redirect(Uri.parse(range == 'bytes=2-3' ? '/b' : '/a'));
-            return;
-          }
-          response.headers.set('etag', '"v1"');
-          if (request.method == 'HEAD') {
-            response.headers.set('accept-ranges', 'bytes');
-            response.headers.contentLength = 4;
-          } else if (range == null) {
-            final body = changedTarget ? [3, 3, 3, 3] : [3, 3, 3, 3, 3];
-            response.headers.contentLength = body.length;
-            response.add(body);
-          } else {
-            final (start, end, total, bytes) = switch (range) {
-              'bytes=0-0' => (0, 0, 4, [1]),
-              'bytes=0-1' => (0, 1, 4, [1, 1]),
-              'bytes=2-3' => (2, 3, changedTarget ? 4 : 5, [2, 2]),
-              _ => throw StateError('Unexpected range $range'),
-            };
-            response.statusCode = HttpStatus.partialContent;
-            response.headers.set('content-range', 'bytes $start-$end/$total');
-            response.add(bytes);
-          }
-          await response.close();
-        });
-        final transport = HttpTransport();
-        addTearDown(transport.close);
-        final sink = MemorySink();
-        final task = DownloadTask(transport: transport, sink: sink,
-            url: source, id: 'changed-resource', maxConnections: 2);
-        final result = await task.run();
-        expect(result.status, DownloadStatus.completed);
-        expect(result.totalBytes, changedTarget ? 4 : 5);
-        expect(sink.bytes, changedTarget ? [3, 3, 3, 3] : [3, 3, 3, 3, 3]);
-      });
-    }
-
-    test('restarts an interrupted full GET rather than splicing bytes', () async {
-      final sink = MemorySink();
-      final transport = _RepresentationTransport(
-        bodyFor: (start, _, request) async* {
-          if (request == 1) {
-            yield [1, 1];
-            throw const DownloadError('network', 'Body interrupted');
-          }
-          yield [2, 2, 2, 2].sublist(start ?? 0);
+      test(
+        'rejects a ranged response with a changed ${changedTarget ? 'target' : 'total'}',
+        () async {
+          final fixture = await HttpServer.bind(
+            InternetAddress.loopbackIPv4,
+            0,
+          );
+          addTearDown(() => fixture.close(force: true));
+          final source = Uri.parse('http://127.0.0.1:${fixture.port}/file');
+          fixture.listen((request) async {
+            final response = request.response;
+            final range = request.headers.value('range');
+            if (changedTarget && request.uri.path == '/file') {
+              await response.redirect(
+                Uri.parse(range == 'bytes=2-3' ? '/b' : '/a'),
+              );
+              return;
+            }
+            response.headers.set('etag', '"v1"');
+            if (request.method == 'HEAD') {
+              response.headers.set('accept-ranges', 'bytes');
+              response.headers.contentLength = 4;
+            } else if (range == null) {
+              final body = changedTarget ? [3, 3, 3, 3] : [3, 3, 3, 3, 3];
+              response.headers.contentLength = body.length;
+              response.add(body);
+            } else {
+              final (start, end, total, bytes) = switch (range) {
+                'bytes=0-0' => (0, 0, 4, [1]),
+                'bytes=0-1' => (0, 1, 4, [1, 1]),
+                'bytes=2-3' => (2, 3, changedTarget ? 4 : 5, [2, 2]),
+                _ => throw StateError('Unexpected range $range'),
+              };
+              response.statusCode = HttpStatus.partialContent;
+              response.headers.set('content-range', 'bytes $start-$end/$total');
+              response.add(bytes);
+            }
+            await response.close();
+          });
+          final transport = HttpTransport();
+          addTearDown(transport.close);
+          final sink = MemorySink();
+          final task = DownloadTask(
+            transport: transport,
+            sink: sink,
+            url: source,
+            id: 'changed-resource',
+            maxConnections: 2,
+          );
+          final result = await task.run();
+          expect(result.status, DownloadStatus.completed);
+          expect(result.totalBytes, changedTarget ? 4 : 5);
+          expect(sink.bytes, changedTarget ? [3, 3, 3, 3] : [3, 3, 3, 3, 3]);
         },
       );
-      final result = await DownloadTask(transport: transport, sink: sink,
-          url: url, id: 'interrupted', retryDelay: Duration.zero).run();
-      expect(result.status, DownloadStatus.completed);
-      expect(sink.bytes, [2, 2, 2, 2]);
-      expect(transport.ranges, [(null, null), (null, null)]);
-    });
+    }
+
+    test(
+      'restarts an interrupted full GET rather than splicing bytes',
+      () async {
+        final sink = MemorySink();
+        final transport = _RepresentationTransport(
+          bodyFor: (start, _, request) async* {
+            if (request == 1) {
+              yield [1, 1];
+              throw const DownloadError('network', 'Body interrupted');
+            }
+            yield [2, 2, 2, 2].sublist(start ?? 0);
+          },
+        );
+        final result = await DownloadTask(
+          transport: transport,
+          sink: sink,
+          url: url,
+          id: 'interrupted',
+          retryDelay: Duration.zero,
+        ).run();
+        expect(result.status, DownloadStatus.completed);
+        expect(sink.bytes, [2, 2, 2, 2]);
+        expect(transport.ranges, [(null, null), (null, null)]);
+      },
+    );
 
     test('repeated full GET interruptions exhaust the retry budget', () async {
       final transport = _RepresentationTransport(
         bodyFor: (_, _, request) async* {
           if (request > 2) {
-            throw const DownloadError('fixture-exhausted', 'Unexpected request');
+            throw const DownloadError(
+              'fixture-exhausted',
+              'Unexpected request',
+            );
           }
           yield [1];
           throw const DownloadError('network', 'Body interrupted');
         },
       );
-      final task = DownloadTask(transport: transport, sink: MemorySink(),
-          url: url, id: 'budget', maxRetries: 1, retryDelay: Duration.zero);
-      await expectLater(task.run(),
-          throwsA(isA<DownloadError>().having((e) => e.code, 'code', 'network')));
+      final task = DownloadTask(
+        transport: transport,
+        sink: MemorySink(),
+        url: url,
+        id: 'budget',
+        maxRetries: 1,
+        retryDelay: Duration.zero,
+      );
+      await expectLater(
+        task.run(),
+        throwsA(isA<DownloadError>().having((e) => e.code, 'code', 'network')),
+      );
       expect(task.status, DownloadStatus.failed);
       expect(transport.ranges, [(null, null), (null, null)]);
     });
@@ -524,8 +580,13 @@ void main() {
           }
         },
       );
-      final task = DownloadTask(transport: transport, sink: sink,
-          url: url, id: 'paused', maxRetries: 0);
+      final task = DownloadTask(
+        transport: transport,
+        sink: sink,
+        url: url,
+        id: 'paused',
+        maxRetries: 0,
+      );
       final progress = task.events.firstWhere((e) => e is DownloadProgress);
       final run = task.run();
       await progress;
@@ -549,8 +610,7 @@ void main() {
       expect(sink.bytes, body);
     });
 
-    test('segmented download uses several ranges and exact bytes',
-        () async {
+    test('segmented download uses several ranges and exact bytes', () async {
       final sink = MemorySink();
       final task = taskFor('/file', sink: sink, maxConnections: 4);
       final info = await task.run();
@@ -606,39 +666,40 @@ void main() {
       expect(sink.bytes, isEmpty);
     });
 
-    test('a HEAD total contradicted by Content-Range uses the range total',
-        () async {
-      final sink = MemorySink();
-      final task = taskFor('/lying-head', sink: sink, maxConnections: 4);
-      final info = await task.run();
-      expect(info.status, DownloadStatus.completed);
-      expect(info.totalBytes, 2048);
-      expect(info.downloadedBytes, 2048);
-      expect(sink.bytes, lyingBody);
-    });
+    test(
+      'a HEAD total contradicted by Content-Range uses the range total',
+      () async {
+        final sink = MemorySink();
+        final task = taskFor('/lying-head', sink: sink, maxConnections: 4);
+        final info = await task.run();
+        expect(info.status, DownloadStatus.completed);
+        expect(info.totalBytes, 2048);
+        expect(info.downloadedBytes, 2048);
+        expect(sink.bytes, lyingBody);
+      },
+    );
 
-    test('a full GET uses its own length when HEAD claims an empty file',
-        () async {
-      final sink = MemorySink();
-      final task = taskFor('/zero-head', sink: sink);
-      final result = await task.run();
-      expect(result.status, DownloadStatus.completed);
-      expect(result.totalBytes, 100);
-      expect(sink.bytes, List<int>.generate(100, (i) => i));
-    });
+    test(
+      'a full GET uses its own length when HEAD claims an empty file',
+      () async {
+        final sink = MemorySink();
+        final task = taskFor('/zero-head', sink: sink);
+        final result = await task.run();
+        expect(result.status, DownloadStatus.completed);
+        expect(result.totalBytes, 100);
+        expect(sink.bytes, List<int>.generate(100, (i) => i));
+      },
+    );
 
     test('pause stops progress and resume finishes', () async {
       final sink = MemorySink();
-      final task = taskFor(
-        '/slow-big',
-        sink: sink,
-        maxConnections: 2,
-      );
+      final task = taskFor('/slow-big', sink: sink, maxConnections: 2);
       final events = <DownloadEvent>[];
       task.events.listen(events.add);
       final run = task.run();
       await task.events
-          .where((e) => e is DownloadProgress).cast<DownloadProgress>()
+          .where((e) => e is DownloadProgress)
+          .cast<DownloadProgress>()
           .firstWhere((e) => e.downloadedBytes > 0)
           .timeout(const Duration(seconds: 5));
       task.pause();
@@ -655,26 +716,28 @@ void main() {
       expect(ifRangeHeaders, contains('"v1"'));
     });
 
-    test('sends Cookie and Referer on the probe and on segment streams',
-        () async {
-      final sink = MemorySink();
-      final task = taskFor(
-        '/file',
-        sink: sink,
-        cookie: 'session=abc',
-        referrer: 'https://example.com/page',
-      );
-      final info = await task.run();
-      expect(info.status, DownloadStatus.completed);
-      expect(sink.bytes, body);
-      expect(cookieHeaders, isNotEmpty);
-      expect(cookieHeaders.every((h) => h == 'session=abc'), isTrue);
-      expect(refererHeaders, isNotEmpty);
-      expect(
-        refererHeaders.every((h) => h == 'https://example.com/page'),
-        isTrue,
-      );
-    });
+    test(
+      'sends Cookie and Referer on the probe and on segment streams',
+      () async {
+        final sink = MemorySink();
+        final task = taskFor(
+          '/file',
+          sink: sink,
+          cookie: 'session=abc',
+          referrer: 'https://example.com/page',
+        );
+        final info = await task.run();
+        expect(info.status, DownloadStatus.completed);
+        expect(sink.bytes, body);
+        expect(cookieHeaders, isNotEmpty);
+        expect(cookieHeaders.every((h) => h == 'session=abc'), isTrue);
+        expect(refererHeaders, isNotEmpty);
+        expect(
+          refererHeaders.every((h) => h == 'https://example.com/page'),
+          isTrue,
+        );
+      },
+    );
 
     test('sends no Cookie or Referer headers without them', () async {
       final sink = MemorySink();
@@ -690,7 +753,8 @@ void main() {
       final task = taskFor('/slow-big', sink: sink, maxConnections: 2);
       final run = task.run();
       await task.events
-          .where((e) => e is DownloadProgress).cast<DownloadProgress>()
+          .where((e) => e is DownloadProgress)
+          .cast<DownloadProgress>()
           .firstWhere((e) => e.downloadedBytes > 0)
           .timeout(const Duration(seconds: 5));
       task.cancel();
@@ -736,54 +800,57 @@ void main() {
       expect(getCount, greaterThanOrEqualTo(2));
     });
 
-    test('a dropped connection mid-body is retried and still completes',
-        () async {
-      final sink = MemorySink();
-      final task = taskFor('/drop-body', sink: sink, maxConnections: 2);
-      final info = await task.run();
-      expect(info.status, DownloadStatus.completed);
-      expect(sink.bytes, body);
-    });
+    test(
+      'a dropped connection mid-body is retried and still completes',
+      () async {
+        final sink = MemorySink();
+        final task = taskFor('/drop-body', sink: sink, maxConnections: 2);
+        final info = await task.run();
+        expect(info.status, DownloadStatus.completed);
+        expect(sink.bytes, body);
+      },
+    );
 
     test('404 fails the task', () async {
       final sink = MemorySink();
       final task = taskFor('/not-found', sink: sink);
       await expectLater(
         task.run(),
-        throwsA(
-          isA<DownloadError>().having((e) => e.code, 'code', 'http-404'),
-        ),
+        throwsA(isA<DownloadError>().having((e) => e.code, 'code', 'http-404')),
       );
       expect(task.status, DownloadStatus.failed);
     });
 
-    test('falls back to single-stream when a range is ignored mid-run',
-        () async {
-      final sink = MemorySink();
-      final task = taskFor('/range-then-200', sink: sink, maxConnections: 4);
-      final info = await task.run();
-      expect(info.status, DownloadStatus.completed);
-      expect(sink.bytes, body);
-    });
+    test(
+      'falls back to single-stream when a range is ignored mid-run',
+      () async {
+        final sink = MemorySink();
+        final task = taskFor('/range-then-200', sink: sink, maxConnections: 4);
+        final info = await task.run();
+        expect(info.status, DownloadStatus.completed);
+        expect(sink.bytes, body);
+      },
+    );
 
-    test('a throwing sink.close() fails the task instead of completing it',
-        () async {
-      final sink = _ThrowingCloseSink();
-      final task = taskFor('/no-range', sink: sink);
-      final events = <DownloadEvent>[];
-      task.events.listen(events.add);
-      await expectLater(
-        task.run(),
-        throwsA(
-          isA<DownloadError>()
-              .having((e) => e.code, 'code', 'close-failed'),
-        ),
-      );
-      expect(task.status, DownloadStatus.failed);
-      expect(
-        events.whereType<DownloadFailed>().map((e) => e.code),
-        contains('close-failed'),
-      );
-    });
+    test(
+      'a throwing sink.close() fails the task instead of completing it',
+      () async {
+        final sink = _ThrowingCloseSink();
+        final task = taskFor('/no-range', sink: sink);
+        final events = <DownloadEvent>[];
+        task.events.listen(events.add);
+        await expectLater(
+          task.run(),
+          throwsA(
+            isA<DownloadError>().having((e) => e.code, 'code', 'close-failed'),
+          ),
+        );
+        expect(task.status, DownloadStatus.failed);
+        expect(
+          events.whereType<DownloadFailed>().map((e) => e.code),
+          contains('close-failed'),
+        );
+      },
+    );
   });
 }

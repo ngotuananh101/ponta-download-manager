@@ -22,8 +22,7 @@ abstract interface class IpcClientTransport {
 /// in a user-private directory (`$XDG_RUNTIME_DIR` or
 /// `~/.local/share`); a stale socket file is unlinked before bind
 /// and removed again on [close].
-class UnixSocketTransport
-    implements IpcServerTransport, IpcClientTransport {
+class UnixSocketTransport implements IpcServerTransport, IpcClientTransport {
   UnixSocketTransport({required this.socketPath});
 
   final String socketPath;
@@ -65,8 +64,7 @@ class UnixSocketTransport
 
 /// Loopback TCP transport (Windows, and the fallback when a Unix
 /// socket cannot be bound). Binds `127.0.0.1` only, never `0.0.0.0`.
-class LoopbackTcpTransport
-    implements IpcServerTransport, IpcClientTransport {
+class LoopbackTcpTransport implements IpcServerTransport, IpcClientTransport {
   LoopbackTcpTransport({this.host = '127.0.0.1', this.port = 0});
 
   final String host;
@@ -104,10 +102,9 @@ class LoopbackTcpTransport
 IpcServerTransport createIpcServerTransport({
   required String socketPath,
   bool? isWindows,
-}) =>
-    (isWindows ?? Platform.isWindows)
-        ? LoopbackTcpTransport()
-        : UnixSocketTransport(socketPath: socketPath);
+}) => (isWindows ?? Platform.isWindows)
+    ? LoopbackTcpTransport()
+    : UnixSocketTransport(socketPath: socketPath);
 
 /// Connects a client channel to the server at [socketPath] (default
 /// [defaultSocketPath]): a Unix socket on POSIX, loopback TCP on the
@@ -124,9 +121,7 @@ Future<IpcChannel> connectIpcChannel({
   }
   int? port;
   try {
-    port = int.tryParse(
-      (await File(portFilePath(path)).readAsString()).trim(),
-    );
+    port = int.tryParse((await File(portFilePath(path)).readAsString()).trim());
   } on FileSystemException {
     port = null;
   }

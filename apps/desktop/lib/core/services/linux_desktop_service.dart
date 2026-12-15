@@ -21,8 +21,7 @@ import 'package:path/path.dart' as p;
 class LinuxDesktopService {
   static const String appId = 'com.ponta.pdm';
   static const String appName = 'Ponta Download Manager';
-  static const String appComment =
-      'Download manager with segmented downloads';
+  static const String appComment = 'Download manager with segmented downloads';
 
   static final _log = Logger('LinuxDesktopService');
 
@@ -134,7 +133,8 @@ StartupWMClass=$appId
 
       // 2. Resolve target execution path
       final appImage = (environment ?? Platform.environment)['APPIMAGE'];
-      final execPath = customExecPath ??
+      final execPath =
+          customExecPath ??
           (appImage != null && appImage.isNotEmpty && p.isAbsolute(appImage)
               ? appImage
               : Platform.resolvedExecutable);

@@ -24,10 +24,7 @@ class StartupErrorApp extends StatelessWidget {
               children: [
                 const Text(
                   'Ponta Download Manager',
-                  style: TextStyle(
-                    fontSize: 16,
-                    fontWeight: FontWeight.w600,
-                  ),
+                  style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
                 ),
                 const SizedBox(height: 8),
                 const Text('Không thể khởi động ứng dụng.'),

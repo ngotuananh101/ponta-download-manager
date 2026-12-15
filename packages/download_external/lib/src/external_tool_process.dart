@@ -2,14 +2,12 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
-typedef ToolProcessRunner = Future<ProcessResult> Function(
-  String executable, List<String> arguments);
+typedef ToolProcessRunner =
+    Future<ProcessResult> Function(String executable, List<String> arguments);
 
 /// Starts an external tool for a bounded health check.
-typedef ExternalToolProcessStarter = Future<Process> Function(
-  String executable,
-  List<String> arguments,
-);
+typedef ExternalToolProcessStarter =
+    Future<Process> Function(String executable, List<String> arguments);
 
 /// Bounds startup, process exit and output collection. Output pipes may stay
 /// open after exit if a child inherited them, so never drain them on timeout.
@@ -24,24 +22,35 @@ Future<ProcessResult> runExternalToolProcess(
   final starter = startProcess ?? Process.start;
   final stopwatch = Stopwatch()..start();
   var startExpired = false;
-  final process = await starter(executable, arguments).then((process) {
-    if (startExpired) {
-      process.kill(ProcessSignal.sigkill);
-      unawaited(_bestEffort(() async {
-        await Future.wait([
-          process.stdout.listen(null).cancel(),
-          process.stderr.listen(null).cancel(),
-        ]);
-      }));
-    }
-    return process;
-  }).timeout(timeout, onTimeout: () {
-    startExpired = true;
-    throw TimeoutException('Tool health check timed out', timeout);
-  });
+  final process = await starter(executable, arguments)
+      .then((process) {
+        if (startExpired) {
+          process.kill(ProcessSignal.sigkill);
+          unawaited(
+            _bestEffort(() async {
+              await Future.wait([
+                process.stdout.listen(null).cancel(),
+                process.stderr.listen(null).cancel(),
+              ]);
+            }),
+          );
+        }
+        return process;
+      })
+      .timeout(
+        timeout,
+        onTimeout: () {
+          startExpired = true;
+          throw TimeoutException('Tool health check timed out', timeout);
+        },
+      );
 
-  final stdout = StreamIterator(process.stdout.transform(stdoutEncoding.decoder));
-  final stderr = StreamIterator(process.stderr.transform(stderrEncoding.decoder));
+  final stdout = StreamIterator(
+    process.stdout.transform(stdoutEncoding.decoder),
+  );
+  final stderr = StreamIterator(
+    process.stderr.transform(stderrEncoding.decoder),
+  );
   var exited = false;
   final exit = process.exitCode.then((code) {
     exited = true;

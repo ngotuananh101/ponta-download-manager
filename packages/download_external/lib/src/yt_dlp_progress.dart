@@ -314,8 +314,8 @@ class YtDlpProgressTracker {
     YtDlpStreamPlan plan,
     YtDlpStreamUpdate stream,
   ) {
-    final downloaded = _completedBytes(plan, stream.formatId) +
-        stream.downloadedBytes;
+    final downloaded =
+        _completedBytes(plan, stream.formatId) + stream.downloadedBytes;
     // Every stream's contribution is the size it really transferred:
     // the finished ones report it, and the running one reports its own
     // total. The plan's `filesize` is only yt-dlp's estimate and can be
@@ -369,8 +369,7 @@ class YtDlpProgressTracker {
       if (id == currentFormatId) {
         break;
       }
-      final size = _doneBytes[id] ??
-          (plan.sizes[plan.formatIds.indexOf(id)]);
+      final size = _doneBytes[id] ?? (plan.sizes[plan.formatIds.indexOf(id)]);
       if (size != null && seen.add(id)) {
         sum += size;
       }

@@ -74,7 +74,8 @@ class CheckpointWriter {
     // here would wipe them the moment the task starts, so a mirror
     // added before the first attempt would never be tried.
     final existing = store.getDownload(task.id);
-    final record = existing ??
+    final record =
+        existing ??
         DownloadRecord(
           id: task.id,
           url: task.url.toString(),

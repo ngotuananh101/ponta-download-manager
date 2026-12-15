@@ -71,12 +71,17 @@ Widget app({
       downloadsProvider.overrideWith((ref) => Stream.value(downloads)),
       if (settingsPath != null)
         settingsFilePathProvider.overrideWithValue(settingsPath),
-      if (fileOpener != null) fileOpenerProvider.overrideWithValue((openFile: fileOpener.openFile, showInFolder: fileOpener.showInFolder)),
+      if (fileOpener != null)
+        fileOpenerProvider.overrideWithValue((
+          openFile: fileOpener.openFile,
+          showInFolder: fileOpener.showInFolder,
+        )),
       if (directoryPicker != null)
         directoryPickerProvider.overrideWithValue(directoryPicker),
       if (saveFile != null) saveFileProvider.overrideWithValue(saveFile),
       if (pickFile != null) pickFileProvider.overrideWithValue(pickFile),
-      if (readText != null) readDownloadTextProvider.overrideWithValue(readText),
+      if (readText != null)
+        readDownloadTextProvider.overrideWithValue(readText),
       if (browserIntegration != null)
         browserIntegrationStatusProvider.overrideWith(
           (ref) async => browserIntegration,
@@ -182,8 +187,10 @@ void mockClipboard(WidgetTester tester, String? text) {
     },
   );
   addTearDown(
-    () => tester.binding.defaultBinaryMessenger
-        .setMockMethodCallHandler(SystemChannels.platform, null),
+    () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      SystemChannels.platform,
+      null,
+    ),
   );
 }
 
@@ -201,8 +208,10 @@ List<String> captureClipboardSet(WidgetTester tester) {
     },
   );
   addTearDown(
-    () => tester.binding.defaultBinaryMessenger
-        .setMockMethodCallHandler(SystemChannels.platform, null),
+    () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      SystemChannels.platform,
+      null,
+    ),
   );
   return texts;
 }
@@ -233,8 +242,7 @@ void stubProbe(MockDownloadRepository actions) {
 }
 
 void main() {
-  testWidgets('shows the download table with the FDM columns',
-      (tester) async {
+  testWidgets('shows the download table with the FDM columns', (tester) async {
     await pumpApp(tester);
     expect(find.text('Ponta Download Manager'), findsOneWidget);
     expect(find.text('Add download'), findsOneWidget);
@@ -260,24 +268,21 @@ void main() {
     expect(find.text('0 B/s'), findsNWidgets(2));
   });
 
-  testWidgets('the download table rows use xs semibold text',
-      (tester) async {
+  testWidgets('the download table rows use xs semibold text', (tester) async {
     await pumpApp(tester);
     // 'f.bin' also shows in the status bar; the first match is the
     // table row's name cell.
-    final nameStyle =
-        tester.widget<Text>(find.text('f.bin').first).style;
+    final nameStyle = tester.widget<Text>(find.text('f.bin').first).style;
     expect(nameStyle?.fontSize, 12);
     expect(nameStyle?.fontWeight, FontWeight.w600);
-    final statusStyle = tester
-        .widget<Text>(find.text('Downloading 50%'))
-        .style;
+    final statusStyle = tester.widget<Text>(find.text('Downloading 50%')).style;
     expect(statusStyle?.fontSize, 12);
     expect(statusStyle?.fontWeight, FontWeight.w600);
   });
 
-  testWidgets('the toolbar right group is flush to the right edge',
-      (tester) async {
+  testWidgets('the toolbar right group is flush to the right edge', (
+    tester,
+  ) async {
     await pumpApp(tester);
     // The menu button is the last toolbar item; it should sit at the
     // right edge, inset only by the toolbar's 8px side padding plus
@@ -288,36 +293,32 @@ void main() {
     expect(menuRect.right, greaterThan(930));
   });
 
-  testWidgets('the toolbar button texts use the theme colour',
-      (tester) async {
+  testWidgets('the toolbar button texts use the theme colour', (tester) async {
     await pumpApp(tester);
     // The sort/filter pill labels use the theme's onSurface, not a
     // hardcoded near-white; the Add button's dark text comes from the
     // theme's onPrimary (covered by the AppTheme palette test).
-    final onSurface = Theme.of(
-      tester.element(find.text('Newest')),
-    ).colorScheme.onSurface;
-    expect(
-      tester.widget<Text>(find.text('Newest')).style?.color,
-      onSurface,
-    );
-    expect(
-      tester.widget<Text>(find.text('All files')).style?.color,
-      onSurface,
-    );
+    final onSurface = Theme.of(tester.element(find.text('Newest')))
+        .colorScheme
+        .onSurface;
+    expect(tester.widget<Text>(find.text('Newest')).style?.color, onSurface);
+    expect(tester.widget<Text>(find.text('All files')).style?.color, onSurface);
   });
 
-  testWidgets('all toolbar items share one vertical center line',
-      (tester) async {
+  testWidgets('all toolbar items share one vertical center line', (
+    tester,
+  ) async {
     await pumpApp(tester);
     // The search pill is a Container(36) holding a borderless
     // TextField; measure the pill, not the TextField (which sizes to
     // its 32px content and is centered inside the pill).
     final searchBox = tester.getRect(
-      find.ancestor(
-        of: find.byType(TextField),
-        matching: find.byType(Container),
-      ).first,
+      find
+          .ancestor(
+            of: find.byType(TextField),
+            matching: find.byType(Container),
+          )
+          .first,
     );
     final addButton = tester.getRect(find.byType(FilledButton));
     // Every visible item is 36px tall.
@@ -330,35 +331,24 @@ void main() {
     expect(addButton.center.dy, centerY);
     expect(tester.getRect(find.byIcon(Icons.menu)).center.dy, centerY);
     expect(tester.getRect(find.byIcon(Icons.sort)).center.dy, centerY);
-    expect(
-      tester.getRect(find.byIcon(Icons.filter_list)).center.dy,
-      centerY,
-    );
-    expect(
-      tester.getRect(find.byType(Checkbox).first).center.dy,
-      centerY,
-    );
+    expect(tester.getRect(find.byIcon(Icons.filter_list)).center.dy, centerY);
+    expect(tester.getRect(find.byType(Checkbox).first).center.dy, centerY);
   });
 
-  testWidgets('the toolbar input and buttons use small text',
-      (tester) async {
+  testWidgets('the toolbar input and buttons use small text', (tester) async {
     await pumpApp(tester);
     final searchField = tester.widget<TextField>(find.byType(TextField));
     expect(searchField.style?.fontSize, 12);
     expect(tester.widget<Text>(find.text('Newest')).style?.fontSize, 12);
     expect(tester.widget<Text>(find.text('All files')).style?.fontSize, 12);
     // The Add button label is xs semibold, like the table rows.
-    expect(
-      tester.widget<Text>(find.text('Add download')).style?.fontSize,
-      12,
-    );
+    expect(tester.widget<Text>(find.text('Add download')).style?.fontSize, 12);
   });
 
   testWidgets('the row menu pauses a download', (tester) async {
     final actions = MockDownloadRepository();
-    when(
-      () => actions.pauseDownload(any()),
-    ).thenAnswer((_) async => const Right(unit));
+    when(() => actions.pauseDownload(any()))
+        .thenAnswer((_) async => const Right(unit));
     await pumpApp(tester, actions: actions);
     await tester.tap(find.byIcon(Icons.more_vert));
     await tester.pumpAndSettle();
@@ -367,20 +357,23 @@ void main() {
     verify(() => actions.pauseDownload('dl-1')).called(1);
   });
 
-  testWidgets('a pending pause does not change the row without an engine event', (tester) async {
-    final pause = Completer<Either<Failure, Unit>>();
-    final actions = MockDownloadRepository();
-    when(() => actions.pauseDownload('dl-1')).thenAnswer((_) => pause.future);
-    await pumpApp(tester, actions: actions);
-    await tester.tap(find.byIcon(Icons.more_vert));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('Pause'));
-    await tester.pumpAndSettle();
-    expect(find.text('250 B/s'), findsNWidgets(2));
-    pause.complete(const Right(unit));
-    await tester.pumpAndSettle();
-    expect(find.text('250 B/s'), findsNWidgets(2));
-  });
+  testWidgets(
+    'a pending pause does not change the row without an engine event',
+    (tester) async {
+      final pause = Completer<Either<Failure, Unit>>();
+      final actions = MockDownloadRepository();
+      when(() => actions.pauseDownload('dl-1')).thenAnswer((_) => pause.future);
+      await pumpApp(tester, actions: actions);
+      await tester.tap(find.byIcon(Icons.more_vert));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Pause'));
+      await tester.pumpAndSettle();
+      expect(find.text('250 B/s'), findsNWidgets(2));
+      pause.complete(const Right(unit));
+      await tester.pumpAndSettle();
+      expect(find.text('250 B/s'), findsNWidgets(2));
+    },
+  );
 
   testWidgets('toolbar and status bar show the FDM layout', (tester) async {
     await pumpApp(tester);
@@ -393,18 +386,17 @@ void main() {
     expect(find.text('OFF'), findsOneWidget);
   });
 
-  testWidgets('the status bar toggle shows a snail icon',
-      (tester) async {
+  testWidgets('the status bar toggle shows a snail icon', (tester) async {
     await pumpApp(tester);
     expect(find.byType(SnailIcon), findsOneWidget);
   });
 
-  testWidgets('the status bar toggle switches snail mode on and off',
-      (tester) async {
+  testWidgets('the status bar toggle switches snail mode on and off', (
+    tester,
+  ) async {
     final actions = MockDownloadRepository();
-    when(
-      () => actions.setGlobalBandwidthLimit(any()),
-    ).thenAnswer((_) async => const Right(unit));
+    when(() => actions.setGlobalBandwidthLimit(any()))
+        .thenAnswer((_) async => const Right(unit));
     await pumpApp(tester, actions: actions);
     expect(find.text('OFF'), findsOneWidget);
     await tester.tap(find.text('OFF'));
@@ -417,14 +409,16 @@ void main() {
     expect(find.text('OFF'), findsOneWidget);
   });
 
-  testWidgets('shows the drop zone when there are no downloads',
-      (tester) async {
+  testWidgets('shows the drop zone when there are no downloads', (
+    tester,
+  ) async {
     await pumpApp(tester, downloads: const []);
     expect(find.text('Drag-and-drop URL or torrent file'), findsOneWidget);
   });
 
-  testWidgets('the drop zone hides instead of squeezing short rows',
-      (tester) async {
+  testWidgets('the drop zone hides instead of squeezing short rows', (
+    tester,
+  ) async {
     const second = Download(
       id: 'dl-2',
       url: 'http://127.0.0.1:9/g.bin',
@@ -448,8 +442,7 @@ void main() {
     expect(tester.getSize(find.byType(ListView)).height, 80);
   });
 
-  testWidgets('the drop zone hides when its area is too small',
-      (tester) async {
+  testWidgets('the drop zone hides when its area is too small', (tester) async {
     await pumpApp(tester);
     expect(find.text('Drag-and-drop URL or torrent file'), findsOneWidget);
     // At 260px tall the body leaves less than the 120px the zone
@@ -460,8 +453,9 @@ void main() {
     expect(find.text('Drag-and-drop URL or torrent file'), findsNothing);
   });
 
-  testWidgets('an unknown total shows the downloaded size, not -1 B',
-      (tester) async {
+  testWidgets('an unknown total shows the downloaded size, not -1 B', (
+    tester,
+  ) async {
     const unknownTotal = Download(
       id: 'dl-2',
       url: 'https://examplefile.com/file-download/203',
@@ -476,8 +470,7 @@ void main() {
     expect(find.text('Completed'), findsOneWidget);
   });
 
-  testWidgets('a downloading unknown total shows no percent',
-      (tester) async {
+  testWidgets('a downloading unknown total shows no percent', (tester) async {
     const downloading = Download(
       id: 'dl-3',
       url: 'https://examplefile.com/file-download/203',
@@ -491,16 +484,16 @@ void main() {
     expect(find.text('1.0 KiB'), findsOneWidget);
   });
 
-  testWidgets('tapping the drop zone does not open the add dialog',
-      (tester) async {
+  testWidgets('tapping the drop zone does not open the add dialog', (
+    tester,
+  ) async {
     await pumpApp(tester, downloads: const []);
     await tester.tap(find.text('Drag-and-drop URL or torrent file'));
     await tester.pumpAndSettle();
     expect(find.byType(PdmDialog), findsNothing);
   });
 
-  testWidgets('a failed probe shows the error in xs text',
-      (tester) async {
+  testWidgets('a failed probe shows the error in xs text', (tester) async {
     mockClipboard(tester, null);
     final actions = MockDownloadRepository();
     when(() => actions.probeUrl(any())).thenAnswer(
@@ -525,8 +518,9 @@ void main() {
     verifyNever(() => actions.addDownload(any()));
   });
 
-  testWidgets('the add dialog prefills the URL from the clipboard',
-      (tester) async {
+  testWidgets('the add dialog prefills the URL from the clipboard', (
+    tester,
+  ) async {
     mockClipboard(tester, 'https://127.0.0.1:9/f.bin');
     await pumpApp(tester);
     await tester.tap(find.text('Add download'));
@@ -540,8 +534,9 @@ void main() {
     expect(field.controller?.text, 'https://127.0.0.1:9/f.bin');
   });
 
-  testWidgets('the add dialog stays empty for a non-URL clipboard',
-      (tester) async {
+  testWidgets('the add dialog stays empty for a non-URL clipboard', (
+    tester,
+  ) async {
     mockClipboard(tester, 'just some words');
     await pumpApp(tester);
     await tester.tap(find.text('Add download'));
@@ -577,8 +572,9 @@ void main() {
     );
   });
 
-  testWidgets('the add flow probes the URL then confirms the new download',
-      (tester) async {
+  testWidgets('the add flow probes the URL then confirms the new download', (
+    tester,
+  ) async {
     mockClipboard(tester, null);
     final actions = MockDownloadRepository();
     stubProbe(actions);
@@ -693,14 +689,16 @@ void main() {
     verifyNever(() => actions.addDownload(any()));
   });
 
-  testWidgets('only a selected row has a background fill',
-      (tester) async {
+  testWidgets('only a selected row has a background fill', (tester) async {
     await pumpApp(tester);
     // The innermost Container ancestor of the row's file name is the
     // row itself (the name also shows in the status bar, so .first
     // picks the table row's text).
     final rowFinder = find
-        .ancestor(of: find.text('f.bin').first, matching: find.byType(Container))
+        .ancestor(
+          of: find.text('f.bin').first,
+          matching: find.byType(Container),
+        )
         .last;
     BoxDecoration? decoration() =>
         tester.widget<Container>(rowFinder).decoration as BoxDecoration?;
@@ -709,8 +707,8 @@ void main() {
       find.descendant(of: rowFinder, matching: find.byType(Checkbox)),
     );
     await tester.pumpAndSettle();
-    final scheme =
-        Theme.of(tester.element(find.text('f.bin').first)).colorScheme;
+    final scheme = Theme.of(tester.element(find.text('f.bin').first))
+        .colorScheme;
     expect(decoration()?.color, scheme.surfaceContainerHigh);
   });
 
@@ -720,7 +718,10 @@ void main() {
     // row itself (the name also shows in the status bar, so .first
     // picks the table row's text).
     final rowFinder = find
-        .ancestor(of: find.text('f.bin').first, matching: find.byType(Container))
+        .ancestor(
+          of: find.text('f.bin').first,
+          matching: find.byType(Container),
+        )
         .last;
     BoxDecoration? decoration() =>
         tester.widget<Container>(rowFinder).decoration as BoxDecoration?;
@@ -728,8 +729,8 @@ void main() {
     // Tap the row's file name (not the checkbox, not the menu).
     await tester.tap(find.text('f.bin').first);
     await tester.pumpAndSettle();
-    final scheme =
-        Theme.of(tester.element(find.text('f.bin').first)).colorScheme;
+    final scheme = Theme.of(tester.element(find.text('f.bin').first))
+        .colorScheme;
     expect(decoration()?.color, scheme.surfaceContainerHigh);
     expect(find.text('1 selected'), findsOneWidget);
     // Tapping the same row again deselects it.
@@ -739,8 +740,7 @@ void main() {
     expect(find.text('1 selected'), findsNothing);
   });
 
-  testWidgets('tapping the row menu does not select the row',
-      (tester) async {
+  testWidgets('tapping the row menu does not select the row', (tester) async {
     await pumpApp(tester);
     await tester.tap(find.byTooltip('Actions'));
     await tester.pumpAndSettle();
@@ -765,8 +765,9 @@ void main() {
     expect(find.text('Delete'), findsOneWidget);
   });
 
-  testWidgets('a missing row shows Missing and offers Retry and Delete',
-      (tester) async {
+  testWidgets('a missing row shows Missing and offers Retry and Delete', (
+    tester,
+  ) async {
     const missing = Download(
       id: 'dl-1',
       url: 'http://127.0.0.1:9/f.bin',
@@ -784,8 +785,9 @@ void main() {
     expect(find.text('Pause'), findsNothing);
   });
 
-  testWidgets('Copy link copies the download URL to the clipboard',
-      (tester) async {
+  testWidgets('Copy link copies the download URL to the clipboard', (
+    tester,
+  ) async {
     final texts = captureClipboardSet(tester);
     await pumpApp(tester);
     await tester.tap(find.byTooltip('Actions'));
@@ -796,8 +798,9 @@ void main() {
     expect(find.text('Link copied to clipboard'), findsOneWidget);
   });
 
-  testWidgets('Open opens the completed file with the default app',
-      (tester) async {
+  testWidgets('Open opens the completed file with the default app', (
+    tester,
+  ) async {
     final (:opener, :calls) = recordingOpener();
     final dir = Directory.systemTemp.createTempSync('pdm-open-');
     addTearDown(() => dir.deleteSync(recursive: true));
@@ -817,8 +820,7 @@ void main() {
     ]);
   });
 
-  testWidgets('Show in folder opens the download folder',
-      (tester) async {
+  testWidgets('Show in folder opens the download folder', (tester) async {
     final (:opener, :calls) = recordingOpener();
     final dir = Directory.systemTemp.createTempSync('pdm-open-');
     addTearDown(() => dir.deleteSync(recursive: true));
@@ -838,8 +840,9 @@ void main() {
     ]);
   });
 
-  testWidgets('Open and Show in folder are hidden for a downloading row',
-      (tester) async {
+  testWidgets('Open and Show in folder are hidden for a downloading row', (
+    tester,
+  ) async {
     await pumpApp(tester);
     await tester.tap(find.byTooltip('Actions'));
     await tester.pumpAndSettle();
@@ -847,17 +850,11 @@ void main() {
     expect(find.text('Show in folder'), findsNothing);
   });
 
-  testWidgets('Set priority submenu sets the chosen priority',
-      (tester) async {
+  testWidgets('Set priority submenu sets the chosen priority', (tester) async {
     final actions = MockDownloadRepository();
-    when(
-      () => actions.setPriority(any(), any()),
-    ).thenAnswer((_) async => const Right(unit));
-    await pumpApp(
-      tester,
-      actions: actions,
-      downloads: const [_queuedDownload],
-    );
+    when(() => actions.setPriority(any(), any()))
+        .thenAnswer((_) async => const Right(unit));
+    await pumpApp(tester, actions: actions, downloads: const [_queuedDownload]);
     await tester.tap(find.byTooltip('Actions'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Set priority'));
@@ -872,17 +869,13 @@ void main() {
     expect(find.text('Copy link'), findsNothing);
   });
 
-  testWidgets('Set priority submenu marks the current priority',
-      (tester) async {
+  testWidgets('Set priority submenu marks the current priority', (
+    tester,
+  ) async {
     final actions = MockDownloadRepository();
-    when(
-      () => actions.setPriority(any(), any()),
-    ).thenAnswer((_) async => const Right(unit));
-    await pumpApp(
-      tester,
-      actions: actions,
-      downloads: const [_queuedDownload],
-    );
+    when(() => actions.setPriority(any(), any()))
+        .thenAnswer((_) async => const Right(unit));
+    await pumpApp(tester, actions: actions, downloads: const [_queuedDownload]);
     await tester.tap(find.byTooltip('Actions'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Set priority'));
@@ -906,8 +899,7 @@ void main() {
     );
   });
 
-  testWidgets('Set priority is hidden for a completed row',
-      (tester) async {
+  testWidgets('Set priority is hidden for a completed row', (tester) async {
     final dir = Directory.systemTemp.createTempSync('pdm-prio-');
     addTearDown(() => dir.deleteSync(recursive: true));
     final filePath = p.join(dir.path, 'f.bin');
@@ -918,20 +910,17 @@ void main() {
     expect(find.text('Set priority'), findsNothing);
   });
 
-  testWidgets('Set priority is hidden for a downloading row',
-      (tester) async {
+  testWidgets('Set priority is hidden for a downloading row', (tester) async {
     await pumpApp(tester);
     await tester.tap(find.byTooltip('Actions'));
     await tester.pumpAndSettle();
     expect(find.text('Set priority'), findsNothing);
   });
 
-  testWidgets('Submenu entries open on tap, not on hover, and show a chevron',
-      (tester) async {
-    await pumpApp(
-      tester,
-      downloads: const [_queuedDownload],
-    );
+  testWidgets('Submenu entries open on tap, not on hover, and show a chevron', (
+    tester,
+  ) async {
+    await pumpApp(tester, downloads: const [_queuedDownload]);
     await tester.tap(find.byTooltip('Actions'));
     await tester.pumpAndSettle();
     // Hovering a submenu row does not open it.
@@ -968,15 +957,12 @@ void main() {
     expect(find.text('New tag...'), findsOneWidget);
   });
 
-  testWidgets('Add tag submenu lists known tags with checks',
-      (tester) async {
+  testWidgets('Add tag submenu lists known tags with checks', (tester) async {
     final actions = MockDownloadRepository();
-    when(
-      () => actions.addTag(any(), any()),
-    ).thenAnswer((_) async => const Right(unit));
-    when(
-      () => actions.removeTag(any(), any()),
-    ).thenAnswer((_) async => const Right(unit));
+    when(() => actions.addTag(any(), any()))
+        .thenAnswer((_) async => const Right(unit));
+    when(() => actions.removeTag(any(), any()))
+        .thenAnswer((_) async => const Right(unit));
     const first = Download(
       id: 'dl-1',
       url: 'http://127.0.0.1:9/a.bin',
@@ -997,11 +983,7 @@ void main() {
       bytesPerSecond: 250,
       tags: ['iso', 'music'],
     );
-    await pumpApp(
-      tester,
-      downloads: const [first, second],
-      actions: actions,
-    );
+    await pumpApp(tester, downloads: const [first, second], actions: actions);
     // The list shows newest first, so target the a.bin row by name.
     final rowFinder = find
         .ancestor(
@@ -1044,12 +1026,10 @@ void main() {
 
   testWidgets('Add tag submenu toggles a tag off', (tester) async {
     final actions = MockDownloadRepository();
-    when(
-      () => actions.addTag(any(), any()),
-    ).thenAnswer((_) async => const Right(unit));
-    when(
-      () => actions.removeTag(any(), any()),
-    ).thenAnswer((_) async => const Right(unit));
+    when(() => actions.addTag(any(), any()))
+        .thenAnswer((_) async => const Right(unit));
+    when(() => actions.removeTag(any(), any()))
+        .thenAnswer((_) async => const Right(unit));
     const first = Download(
       id: 'dl-1',
       url: 'http://127.0.0.1:9/a.bin',
@@ -1060,11 +1040,7 @@ void main() {
       bytesPerSecond: 250,
       tags: ['iso'],
     );
-    await pumpApp(
-      tester,
-      downloads: const [first],
-      actions: actions,
-    );
+    await pumpApp(tester, downloads: const [first], actions: actions);
     await tester.tap(find.byTooltip('Actions'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Add tag'));
@@ -1074,12 +1050,10 @@ void main() {
     verify(() => actions.removeTag('dl-1', 'iso')).called(1);
   });
 
-  testWidgets('New tag... opens a dialog and adds the tag',
-      (tester) async {
+  testWidgets('New tag... opens a dialog and adds the tag', (tester) async {
     final actions = MockDownloadRepository();
-    when(
-      () => actions.addTag(any(), any()),
-    ).thenAnswer((_) async => const Right(unit));
+    when(() => actions.addTag(any(), any()))
+        .thenAnswer((_) async => const Right(unit));
     await pumpApp(tester, actions: actions);
     await tester.tap(find.byTooltip('Actions'));
     await tester.pumpAndSettle();
@@ -1095,12 +1069,12 @@ void main() {
     verify(() => actions.addTag('dl-1', 'docs')).called(1);
   });
 
-  testWidgets('Delete file deletes only the file and keeps the row',
-      (tester) async {
+  testWidgets('Delete file deletes only the file and keeps the row', (
+    tester,
+  ) async {
     final actions = MockDownloadRepository();
-    when(
-      () => actions.deleteFile(any()),
-    ).thenAnswer((_) async => const Right(unit));
+    when(() => actions.deleteFile(any()))
+        .thenAnswer((_) async => const Right(unit));
     final dir = Directory.systemTemp.createTempSync('pdm-delete-file-');
     addTearDown(() => dir.deleteSync(recursive: true));
     final filePath = p.join(dir.path, 'f.bin');
@@ -1117,20 +1091,17 @@ void main() {
     verify(() => actions.deleteFile('dl-1')).called(1);
   });
 
-  testWidgets('Delete file is hidden for a downloading row',
-      (tester) async {
+  testWidgets('Delete file is hidden for a downloading row', (tester) async {
     await pumpApp(tester);
     await tester.tap(find.byTooltip('Actions'));
     await tester.pumpAndSettle();
     expect(find.text('Delete file'), findsNothing);
   });
 
-  testWidgets('Rename file renames the completed download',
-      (tester) async {
+  testWidgets('Rename file renames the completed download', (tester) async {
     final actions = MockDownloadRepository();
-    when(
-      () => actions.renameFile(any(), any()),
-    ).thenAnswer((_) async => const Right(unit));
+    when(() => actions.renameFile(any(), any()))
+        .thenAnswer((_) async => const Right(unit));
     final dir = Directory.systemTemp.createTempSync('pdm-rename-');
     addTearDown(() => dir.deleteSync(recursive: true));
     final filePath = p.join(dir.path, 'f.bin');
@@ -1153,8 +1124,7 @@ void main() {
     verify(() => actions.renameFile('dl-1', 'g.bin')).called(1);
   });
 
-  testWidgets('Rename file is hidden for a downloading row',
-      (tester) async {
+  testWidgets('Rename file is hidden for a downloading row', (tester) async {
     await pumpApp(tester);
     await tester.tap(find.byTooltip('Actions'));
     await tester.pumpAndSettle();
@@ -1163,9 +1133,8 @@ void main() {
 
   testWidgets('Move to moves the completed download', (tester) async {
     final actions = MockDownloadRepository();
-    when(
-      () => actions.moveFile(any(), any()),
-    ).thenAnswer((_) async => const Right(unit));
+    when(() => actions.moveFile(any(), any()))
+        .thenAnswer((_) async => const Right(unit));
     final dir = Directory.systemTemp.createTempSync('pdm-move-');
     addTearDown(() => dir.deleteSync(recursive: true));
     final filePath = p.join(dir.path, 'f.bin');
@@ -1184,12 +1153,12 @@ void main() {
     verify(() => actions.moveFile('dl-1', target.path)).called(1);
   });
 
-  testWidgets('Move to does nothing when the picker is cancelled',
-      (tester) async {
+  testWidgets('Move to does nothing when the picker is cancelled', (
+    tester,
+  ) async {
     final actions = MockDownloadRepository();
-    when(
-      () => actions.moveFile(any(), any()),
-    ).thenAnswer((_) async => const Right(unit));
+    when(() => actions.moveFile(any(), any()))
+        .thenAnswer((_) async => const Right(unit));
     final dir = Directory.systemTemp.createTempSync('pdm-move-');
     addTearDown(() => dir.deleteSync(recursive: true));
     final filePath = p.join(dir.path, 'f.bin');
@@ -1214,12 +1183,10 @@ void main() {
     expect(find.text('Move to...'), findsNothing);
   });
 
-  testWidgets('Change URL changes the failed download link',
-      (tester) async {
+  testWidgets('Change URL changes the failed download link', (tester) async {
     final actions = MockDownloadRepository();
-    when(
-      () => actions.changeUrl(any(), any()),
-    ).thenAnswer((_) async => const Right(unit));
+    when(() => actions.changeUrl(any(), any()))
+        .thenAnswer((_) async => const Right(unit));
     const failed = Download(
       id: 'dl-1',
       url: 'http://127.0.0.1:9/f.bin',
@@ -1241,9 +1208,8 @@ void main() {
     await tester.pump();
     await tester.tap(find.text('OK'));
     await tester.pumpAndSettle();
-    verify(
-      () => actions.changeUrl('dl-1', 'http://127.0.0.1:9/g.bin'),
-    ).called(1);
+    verify(() => actions.changeUrl('dl-1', 'http://127.0.0.1:9/g.bin'))
+        .called(1);
   });
 
   testWidgets('Change URL is hidden for a completed row', (tester) async {
@@ -1257,11 +1223,11 @@ void main() {
     expect(find.text('Change URL'), findsNothing);
   });
 
-  testWidgets('Check for update reports an unchanged remote file', (tester) async {
+  testWidgets('Check for update reports an unchanged remote file', (
+    tester,
+  ) async {
     final actions = MockDownloadRepository();
-    when(
-      () => actions.checkForUpdate(any()),
-    ).thenAnswer(
+    when(() => actions.checkForUpdate(any())).thenAnswer(
       (_) async => const Right(
         UpdateCheckResult(
           hasUpdate: false,
@@ -1287,12 +1253,11 @@ void main() {
     verify(() => actions.checkForUpdate('dl-1')).called(1);
   });
 
-  testWidgets('Check for update offers to download the newer version',
-      (tester) async {
+  testWidgets('Check for update offers to download the newer version', (
+    tester,
+  ) async {
     final actions = MockDownloadRepository();
-    when(
-      () => actions.checkForUpdate(any()),
-    ).thenAnswer(
+    when(() => actions.checkForUpdate(any())).thenAnswer(
       (_) async => const Right(
         UpdateCheckResult(
           hasUpdate: true,
@@ -1301,9 +1266,8 @@ void main() {
         ),
       ),
     );
-    when(
-      () => actions.retryDownload(any()),
-    ).thenAnswer((_) async => const Right(unit));
+    when(() => actions.retryDownload(any()))
+        .thenAnswer((_) async => const Right(unit));
     final dir = Directory.systemTemp.createTempSync('pdm-update-');
     addTearDown(() => dir.deleteSync(recursive: true));
     final filePath = p.join(dir.path, 'f.bin');
@@ -1317,10 +1281,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('Check for update'));
     await tester.pumpAndSettle();
-    expect(
-      find.text('A newer version is available (2.0 KiB)'),
-      findsOneWidget,
-    );
+    expect(find.text('A newer version is available (2.0 KiB)'), findsOneWidget);
     // 'Download' also matches the table's Download column header,
     // so scope the tap to the snackbar's action.
     await tester.tap(
@@ -1333,12 +1294,9 @@ void main() {
     verify(() => actions.retryDownload('dl-1')).called(1);
   });
 
-  testWidgets('Check for update reports when it cannot tell',
-      (tester) async {
+  testWidgets('Check for update reports when it cannot tell', (tester) async {
     final actions = MockDownloadRepository();
-    when(
-      () => actions.checkForUpdate(any()),
-    ).thenAnswer(
+    when(() => actions.checkForUpdate(any())).thenAnswer(
       (_) async => const Right(
         UpdateCheckResult(
           hasUpdate: false,
@@ -1366,13 +1324,12 @@ void main() {
     );
   });
 
-  testWidgets('File integrity reports only that the file size matches', (tester) async {
+  testWidgets('File integrity reports only that the file size matches', (
+    tester,
+  ) async {
     final actions = MockDownloadRepository();
-    when(
-      () => actions.verifyFile(any()),
-    ).thenAnswer(
-      (_) async => const Right(IntegrityResult.ok(bytes: 2048)),
-    );
+    when(() => actions.verifyFile(any()))
+        .thenAnswer((_) async => const Right(IntegrityResult.ok(bytes: 2048)));
     final dir = Directory.systemTemp.createTempSync('pdm-integrity-');
     addTearDown(() => dir.deleteSync(recursive: true));
     final filePath = p.join(dir.path, 'f.bin');
@@ -1386,12 +1343,14 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('File integrity'));
     await tester.pumpAndSettle();
-    expect(find.text('File size matches (2.0 KiB); contents not verified'), findsOneWidget);
+    expect(
+      find.text('File size matches (2.0 KiB); contents not verified'),
+      findsOneWidget,
+    );
     verify(() => actions.verifyFile('dl-1')).called(1);
   });
 
-  testWidgets('File integrity is hidden for a downloading row',
-      (tester) async {
+  testWidgets('File integrity is hidden for a downloading row', (tester) async {
     await pumpApp(tester);
     await tester.tap(find.byTooltip('Actions'));
     await tester.pumpAndSettle();
@@ -1400,9 +1359,8 @@ void main() {
 
   testWidgets('Add mirror asks for a URL and adds it', (tester) async {
     final actions = MockDownloadRepository();
-    when(
-      () => actions.addMirror(any(), any()),
-    ).thenAnswer((_) async => const Right(unit));
+    when(() => actions.addMirror(any(), any()))
+        .thenAnswer((_) async => const Right(unit));
     await pumpApp(tester, actions: actions);
     await tester.tap(find.byTooltip('Actions'));
     await tester.pumpAndSettle();
@@ -1415,13 +1373,13 @@ void main() {
     await tester.pump();
     await tester.tap(find.text('OK'));
     await tester.pumpAndSettle();
-    verify(
-      () => actions.addMirror('dl-1', 'http://127.0.0.1:9/m.bin'),
-    ).called(1);
+    verify(() => actions.addMirror('dl-1', 'http://127.0.0.1:9/m.bin'))
+        .called(1);
   });
 
-  testWidgets('Add mirror does nothing when the dialog is cancelled',
-      (tester) async {
+  testWidgets('Add mirror does nothing when the dialog is cancelled', (
+    tester,
+  ) async {
     final actions = MockDownloadRepository();
     await pumpApp(tester, actions: actions);
     await tester.tap(find.byTooltip('Actions'));
@@ -1433,8 +1391,7 @@ void main() {
     verifyNever(() => actions.addMirror(any(), any()));
   });
 
-  testWidgets('Check for update is hidden for a failed row',
-      (tester) async {
+  testWidgets('Check for update is hidden for a failed row', (tester) async {
     const failed = Download(
       id: 'dl-1',
       url: 'http://127.0.0.1:9/f.bin',
@@ -1448,8 +1405,9 @@ void main() {
     expect(find.text('Check for update'), findsNothing);
   });
 
-  testWidgets('Export selected downloads writes their URLs to a file',
-      (tester) async {
+  testWidgets('Export selected downloads writes their URLs to a file', (
+    tester,
+  ) async {
     final dir = Directory.systemTemp.createTempSync('pdm-export-');
     addTearDown(() => dir.deleteSync(recursive: true));
     final target = p.join(dir.path, 'downloads.txt');
@@ -1492,8 +1450,7 @@ void main() {
     expect(find.text('Exported 2 downloads'), findsOneWidget);
   });
 
-  testWidgets('Export with no selection exports only the row',
-      (tester) async {
+  testWidgets('Export with no selection exports only the row', (tester) async {
     final dir = Directory.systemTemp.createTempSync('pdm-export-');
     addTearDown(() => dir.deleteSync(recursive: true));
     final target = p.join(dir.path, 'downloads.txt');
@@ -1533,15 +1490,13 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('Export selected downloads'));
     await tester.pumpAndSettle();
-    expect(
-      File(target).readAsStringSync(),
-      'http://127.0.0.1:9/a.bin\n',
-    );
+    expect(File(target).readAsStringSync(), 'http://127.0.0.1:9/a.bin\n');
     expect(find.text('Exported 1 download'), findsOneWidget);
   });
 
-  testWidgets('Export does nothing when the save dialog is cancelled',
-      (tester) async {
+  testWidgets('Export does nothing when the save dialog is cancelled', (
+    tester,
+  ) async {
     await pumpApp(tester, saveFile: (_, _) async => false);
     await tester.tap(find.byTooltip('Actions'));
     await tester.pumpAndSettle();
@@ -1553,10 +1508,8 @@ void main() {
   testWidgets('deleting a row calls deleteDownload', (tester) async {
     final actions = MockDownloadRepository();
     when(
-      () => actions.deleteDownload(
-        'dl-1',
-        deleteFile: any(named: 'deleteFile'),
-      ),
+      () =>
+          actions.deleteDownload('dl-1', deleteFile: any(named: 'deleteFile')),
     ).thenAnswer((_) async => const Right(unit));
     await pumpApp(tester, actions: actions);
     await tester.tap(find.byTooltip('Actions'));
@@ -1566,14 +1519,12 @@ void main() {
     verify(() => actions.deleteDownload('dl-1', deleteFile: false)).called(1);
   });
 
-  testWidgets('deleting a completed row asks whether to delete the file',
-      (tester) async {
+  testWidgets('deleting a completed row asks whether to delete the file', (
+    tester,
+  ) async {
     final actions = MockDownloadRepository();
     when(
-      () => actions.deleteDownload(
-        any(),
-        deleteFile: any(named: 'deleteFile'),
-      ),
+      () => actions.deleteDownload(any(), deleteFile: any(named: 'deleteFile')),
     ).thenAnswer((_) async => const Right(unit));
     // A real file on disk: the dialog only shows when one exists.
     final dir = Directory.systemTemp.createTempSync('pdm-delete-');
@@ -1607,14 +1558,12 @@ void main() {
     verify(() => actions.deleteDownload('dl-1', deleteFile: false)).called(1);
   });
 
-  testWidgets('checking the delete-file box deletes the file too',
-      (tester) async {
+  testWidgets('checking the delete-file box deletes the file too', (
+    tester,
+  ) async {
     final actions = MockDownloadRepository();
     when(
-      () => actions.deleteDownload(
-        any(),
-        deleteFile: any(named: 'deleteFile'),
-      ),
+      () => actions.deleteDownload(any(), deleteFile: any(named: 'deleteFile')),
     ).thenAnswer((_) async => const Right(unit));
     final dir = Directory.systemTemp.createTempSync('pdm-delete-');
     addTearDown(() => dir.deleteSync(recursive: true));
@@ -1647,14 +1596,10 @@ void main() {
     verify(() => actions.deleteDownload('dl-1', deleteFile: true)).called(1);
   });
 
-  testWidgets('cancelling the delete dialog deletes nothing',
-      (tester) async {
+  testWidgets('cancelling the delete dialog deletes nothing', (tester) async {
     final actions = MockDownloadRepository();
     when(
-      () => actions.deleteDownload(
-        any(),
-        deleteFile: any(named: 'deleteFile'),
-      ),
+      () => actions.deleteDownload(any(), deleteFile: any(named: 'deleteFile')),
     ).thenAnswer((_) async => const Right(unit));
     final dir = Directory.systemTemp.createTempSync('pdm-delete-');
     addTearDown(() => dir.deleteSync(recursive: true));
@@ -1694,14 +1639,12 @@ void main() {
     return (download: completedWithFile(filePath), dir: dir);
   }
 
-  testWidgets('the delete action can remove the row without asking',
-      (tester) async {
+  testWidgets('the delete action can remove the row without asking', (
+    tester,
+  ) async {
     final actions = MockDownloadRepository();
     when(
-      () => actions.deleteDownload(
-        any(),
-        deleteFile: any(named: 'deleteFile'),
-      ),
+      () => actions.deleteDownload(any(), deleteFile: any(named: 'deleteFile')),
     ).thenAnswer((_) async => const Right(unit));
     final fixture = deleteFixture();
     addTearDown(() => fixture.dir.deleteSync(recursive: true));
@@ -1721,14 +1664,12 @@ void main() {
     verify(() => actions.deleteDownload('dl-1', deleteFile: false)).called(1);
   });
 
-  testWidgets('the delete action can delete the file without asking',
-      (tester) async {
+  testWidgets('the delete action can delete the file without asking', (
+    tester,
+  ) async {
     final actions = MockDownloadRepository();
     when(
-      () => actions.deleteDownload(
-        any(),
-        deleteFile: any(named: 'deleteFile'),
-      ),
+      () => actions.deleteDownload(any(), deleteFile: any(named: 'deleteFile')),
     ).thenAnswer((_) async => const Right(unit));
     final fixture = deleteFixture();
     addTearDown(() => fixture.dir.deleteSync(recursive: true));
@@ -1748,14 +1689,10 @@ void main() {
     verify(() => actions.deleteDownload('dl-1', deleteFile: true)).called(1);
   });
 
-  testWidgets('bulk delete asks once for the whole selection',
-      (tester) async {
+  testWidgets('bulk delete asks once for the whole selection', (tester) async {
     final actions = MockDownloadRepository();
     when(
-      () => actions.deleteDownload(
-        any(),
-        deleteFile: any(named: 'deleteFile'),
-      ),
+      () => actions.deleteDownload(any(), deleteFile: any(named: 'deleteFile')),
     ).thenAnswer((_) async => const Right(unit));
     final dir = Directory.systemTemp.createTempSync('pdm-delete-');
     addTearDown(() => dir.deleteSync(recursive: true));
@@ -1802,8 +1739,7 @@ void main() {
     verify(() => actions.deleteDownload('dl-2', deleteFile: false)).called(1);
   });
 
-  testWidgets('the row icon follows the download state',
-      (tester) async {
+  testWidgets('the row icon follows the download state', (tester) async {
     const downloading = Download(
       id: 'dl-1',
       url: 'http://127.0.0.1:9/a.bin',
@@ -1872,8 +1808,9 @@ void main() {
     }
   });
 
-  testWidgets('selecting Completed selects only the completed rows',
-      (tester) async {
+  testWidgets('selecting Completed selects only the completed rows', (
+    tester,
+  ) async {
     const downloading = Download(
       id: 'dl-1',
       url: 'http://127.0.0.1:9/a.bin',
@@ -1898,10 +1835,7 @@ void main() {
       downloadedBytes: 1000,
       totalBytes: 1000,
     );
-    await pumpApp(
-      tester,
-      downloads: const [downloading, paused, completed],
-    );
+    await pumpApp(tester, downloads: const [downloading, paused, completed]);
     await tester.tap(find.byTooltip('Select'));
     await tester.pumpAndSettle();
     // 'Completed' also shows as the completed row's status text; the
@@ -1911,8 +1845,9 @@ void main() {
     expect(find.text('1 selected'), findsOneWidget);
   });
 
-  testWidgets('selecting Stopped selects only the stopped rows',
-      (tester) async {
+  testWidgets('selecting Stopped selects only the stopped rows', (
+    tester,
+  ) async {
     const downloading = Download(
       id: 'dl-1',
       url: 'http://127.0.0.1:9/a.bin',
@@ -1937,10 +1872,7 @@ void main() {
       downloadedBytes: 100,
       totalBytes: 1000,
     );
-    await pumpApp(
-      tester,
-      downloads: const [downloading, paused, failed],
-    );
+    await pumpApp(tester, downloads: const [downloading, paused, failed]);
     await tester.tap(find.byTooltip('Select'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Stopped'));
@@ -1957,8 +1889,9 @@ void main() {
     expect(find.textContaining('selected'), findsNothing);
   });
 
-  testWidgets('the toolbar select menus use xs text in compact rows',
-      (tester) async {
+  testWidgets('the toolbar select menus use xs text in compact rows', (
+    tester,
+  ) async {
     await pumpApp(tester);
     await tester.tap(find.text('Newest'));
     await tester.pumpAndSettle();
@@ -2036,9 +1969,9 @@ void main() {
       totalBytes: 1000,
     );
     final actions = MockDownloadRepository();
-    when(() => actions.resumeDownload(any())).thenAnswer(
-      (_) async => const Left(UnexpectedFailure('Resume failed')),
-    );
+    when(
+      () => actions.resumeDownload(any()),
+    ).thenAnswer((_) async => const Left(UnexpectedFailure('Resume failed')));
     await pumpApp(tester, downloads: const [paused], actions: actions);
     await tester.tap(find.byTooltip('Menu'));
     await tester.pumpAndSettle();
@@ -2047,8 +1980,7 @@ void main() {
     expect(find.textContaining('Resume failed'), findsOneWidget);
   });
 
-  testWidgets('bulk Pause reports failures for the selection',
-      (tester) async {
+  testWidgets('bulk Pause reports failures for the selection', (tester) async {
     final actions = MockDownloadRepository();
     when(() => actions.pauseDownload(any()))
         .thenAnswer((_) async => const Left(UnexpectedFailure('Pause failed')));
@@ -2062,12 +1994,11 @@ void main() {
     expect(find.text('1 selected'), findsOneWidget);
   });
 
-  testWidgets('bulk Cancel reports failures for the selection',
-      (tester) async {
+  testWidgets('bulk Cancel reports failures for the selection', (tester) async {
     final actions = MockDownloadRepository();
-    when(() => actions.cancelDownload(any())).thenAnswer(
-      (_) async => const Left(UnexpectedFailure('Cancel failed')),
-    );
+    when(
+      () => actions.cancelDownload(any()),
+    ).thenAnswer((_) async => const Left(UnexpectedFailure('Cancel failed')));
     await pumpApp(tester, actions: actions);
     await tester.tap(find.text('f.bin'));
     await tester.pumpAndSettle();
@@ -2120,49 +2051,51 @@ void main() {
   });
 
   testWidgets(
-      'Paste urls from clipboard adds every URL and reports the count',
-      (tester) async {
-    mockClipboard(
-      tester,
-      'https://example.com/a.bin\n'
-      'not a url\n'
-      'https://example.com/b.bin\n',
-    );
-    final actions = MockDownloadRepository();
-    when(
-      () => actions.addDownload(
-        any(),
-        conflictPolicy: any(named: 'conflictPolicy'),
-      ),
-    ).thenAnswer((_) async => const Right(_download));
-    final tempDir = Directory.systemTemp.createTempSync();
-    addTearDown(() => tempDir.deleteSync(recursive: true));
-    await pumpApp(
-      tester,
-      actions: actions,
-      settingsPath: p.join(tempDir.path, 'settings.json'),
-    );
-    await tester.tap(find.byTooltip('Menu'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('Paste urls from clipboard'));
-    await tester.pumpAndSettle();
-    verify(
-      () => actions.addDownload(
-        'https://example.com/a.bin',
-        conflictPolicy: FileConflictPolicy.rename,
-      ),
-    ).called(1);
-    verify(
-      () => actions.addDownload(
-        'https://example.com/b.bin',
-        conflictPolicy: FileConflictPolicy.rename,
-      ),
-    ).called(1);
-    expect(find.text('Added 2 download(s)'), findsOneWidget);
-  });
+    'Paste urls from clipboard adds every URL and reports the count',
+    (tester) async {
+      mockClipboard(
+        tester,
+        'https://example.com/a.bin\n'
+        'not a url\n'
+        'https://example.com/b.bin\n',
+      );
+      final actions = MockDownloadRepository();
+      when(
+        () => actions.addDownload(
+          any(),
+          conflictPolicy: any(named: 'conflictPolicy'),
+        ),
+      ).thenAnswer((_) async => const Right(_download));
+      final tempDir = Directory.systemTemp.createTempSync();
+      addTearDown(() => tempDir.deleteSync(recursive: true));
+      await pumpApp(
+        tester,
+        actions: actions,
+        settingsPath: p.join(tempDir.path, 'settings.json'),
+      );
+      await tester.tap(find.byTooltip('Menu'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Paste urls from clipboard'));
+      await tester.pumpAndSettle();
+      verify(
+        () => actions.addDownload(
+          'https://example.com/a.bin',
+          conflictPolicy: FileConflictPolicy.rename,
+        ),
+      ).called(1);
+      verify(
+        () => actions.addDownload(
+          'https://example.com/b.bin',
+          conflictPolicy: FileConflictPolicy.rename,
+        ),
+      ).called(1);
+      expect(find.text('Added 2 download(s)'), findsOneWidget);
+    },
+  );
 
-  testWidgets('Paste urls from clipboard with no URLs adds nothing',
-      (tester) async {
+  testWidgets('Paste urls from clipboard with no URLs adds nothing', (
+    tester,
+  ) async {
     mockClipboard(tester, 'just some text\nno urls here');
     final actions = MockDownloadRepository();
     final tempDir = Directory.systemTemp.createTempSync();
@@ -2180,8 +2113,9 @@ void main() {
     expect(find.text('No valid URLs found'), findsOneWidget);
   });
 
-  testWidgets('Paste urls from file adds the URLs from the picked file',
-      (tester) async {
+  testWidgets('Paste urls from file adds the URLs from the picked file', (
+    tester,
+  ) async {
     final tempDir = Directory.systemTemp.createTempSync();
     addTearDown(() => tempDir.deleteSync(recursive: true));
     final urlsFile = File(p.join(tempDir.path, 'urls.txt'))
@@ -2222,14 +2156,11 @@ void main() {
     expect(find.text('Added 2 download(s)'), findsOneWidget);
   });
 
-  testWidgets('Paste urls from file with a cancelled picker does nothing',
-      (tester) async {
+  testWidgets('Paste urls from file with a cancelled picker does nothing', (
+    tester,
+  ) async {
     final actions = MockDownloadRepository();
-    await pumpApp(
-      tester,
-      actions: actions,
-      pickFile: () async => null,
-    );
+    await pumpApp(tester, actions: actions, pickFile: () async => null);
     await tester.tap(find.byTooltip('Menu'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Paste urls from file'));
@@ -2238,8 +2169,9 @@ void main() {
     expect(find.byType(SnackBar), findsNothing);
   });
 
-  testWidgets('Export all downloads writes every URL to the picked file',
-      (tester) async {
+  testWidgets('Export all downloads writes every URL to the picked file', (
+    tester,
+  ) async {
     final tempDir = Directory.systemTemp.createTempSync();
     addTearDown(() => tempDir.deleteSync(recursive: true));
     final outFile = File(p.join(tempDir.path, 'downloads.txt'));
@@ -2281,32 +2213,35 @@ void main() {
   });
 
   testWidgets(
-      'Export/Import submenu opens on tap, not on hover, and shows a chevron',
-      (tester) async {
-    await pumpApp(tester);
-    await tester.tap(find.byTooltip('Menu'));
-    await tester.pumpAndSettle();
-    final mouse = await tester.createGesture(kind: ui.PointerDeviceKind.mouse);
-    addTearDown(mouse.removePointer);
-    await mouse.addPointer(location: Offset.zero);
-    await mouse.moveTo(tester.getCenter(find.text('Export/Import')));
-    await tester.pumpAndSettle();
-    expect(find.text('Export all downloads'), findsNothing);
-    final row = find.ancestor(
-      of: find.text('Export/Import'),
-      matching: find.byType(MenuItemButton),
-    );
-    expect(
-      find.descendant(of: row, matching: find.byIcon(Icons.chevron_right)),
-      findsOneWidget,
-    );
-    await tester.tap(find.text('Export/Import'));
-    await tester.pumpAndSettle();
-    expect(find.text('Export all downloads'), findsOneWidget);
-    await tester.tap(find.text('Export/Import'));
-    await tester.pumpAndSettle();
-    expect(find.text('Export all downloads'), findsNothing);
-  });
+    'Export/Import submenu opens on tap, not on hover, and shows a chevron',
+    (tester) async {
+      await pumpApp(tester);
+      await tester.tap(find.byTooltip('Menu'));
+      await tester.pumpAndSettle();
+      final mouse = await tester.createGesture(
+        kind: ui.PointerDeviceKind.mouse,
+      );
+      addTearDown(mouse.removePointer);
+      await mouse.addPointer(location: Offset.zero);
+      await mouse.moveTo(tester.getCenter(find.text('Export/Import')));
+      await tester.pumpAndSettle();
+      expect(find.text('Export all downloads'), findsNothing);
+      final row = find.ancestor(
+        of: find.text('Export/Import'),
+        matching: find.byType(MenuItemButton),
+      );
+      expect(
+        find.descendant(of: row, matching: find.byIcon(Icons.chevron_right)),
+        findsOneWidget,
+      );
+      await tester.tap(find.text('Export/Import'));
+      await tester.pumpAndSettle();
+      expect(find.text('Export all downloads'), findsOneWidget);
+      await tester.tap(find.text('Export/Import'));
+      await tester.pumpAndSettle();
+      expect(find.text('Export all downloads'), findsNothing);
+    },
+  );
 
   Future<void> selectImportDownloads(WidgetTester tester) async {
     await tester.tap(find.byTooltip('Menu'));
@@ -2317,28 +2252,46 @@ void main() {
     await tester.pumpAndSettle();
   }
 
-  testWidgets('cancelling the import picker does not read a file', (tester) async {
+  testWidgets('cancelling the import picker does not read a file', (
+    tester,
+  ) async {
     var reads = 0;
-    await pumpApp(tester, pickFile: () async => null, readText: (_) async {
-      reads++;
-      return '';
-    });
+    await pumpApp(
+      tester,
+      pickFile: () async => null,
+      readText: (_) async {
+        reads++;
+        return '';
+      },
+    );
     await selectImportDownloads(tester);
     expect(reads, 0);
   });
 
-  testWidgets('an unreadable import reports the existing file error', (tester) async {
-    await pumpApp(tester, pickFile: () async => '/unreadable',
-      readText: (_) async => throw const FileSystemException('permission denied'));
+  testWidgets('an unreadable import reports the existing file error', (
+    tester,
+  ) async {
+    await pumpApp(
+      tester,
+      pickFile: () async => '/unreadable',
+      readText: (_) async =>
+          throw const FileSystemException('permission denied'),
+    );
     await selectImportDownloads(tester);
     expect(find.textContaining('Could not read the file:'), findsOneWidget);
   });
 
-  testWidgets('an import that finishes after unmount does not add downloads', (tester) async {
+  testWidgets('an import that finishes after unmount does not add downloads', (
+    tester,
+  ) async {
     final read = Completer<String>();
     final actions = MockDownloadRepository();
-    await pumpApp(tester, actions: actions, pickFile: () async => '/pending',
-      readText: (_) => read.future);
+    await pumpApp(
+      tester,
+      actions: actions,
+      pickFile: () async => '/pending',
+      readText: (_) => read.future,
+    );
     await selectImportDownloads(tester);
     await tester.pumpWidget(const SizedBox.shrink());
     read.complete('https://example.test/file');
@@ -2347,8 +2300,9 @@ void main() {
     verifyZeroInteractions(actions);
   });
 
-  testWidgets('Import downloads adds the URLs from the picked file',
-      (tester) async {
+  testWidgets('Import downloads adds the URLs from the picked file', (
+    tester,
+  ) async {
     final tempDir = Directory.systemTemp.createTempSync();
     addTearDown(() => tempDir.deleteSync(recursive: true));
     final inFile = File(p.join(tempDir.path, 'in.txt'))
@@ -2390,8 +2344,9 @@ void main() {
     expect(find.text('Added 2 download(s)'), findsOneWidget);
   });
 
-  testWidgets('Export settings writes the current settings as JSON',
-      (tester) async {
+  testWidgets('Export settings writes the current settings as JSON', (
+    tester,
+  ) async {
     final tempDir = Directory.systemTemp.createTempSync();
     addTearDown(() => tempDir.deleteSync(recursive: true));
     final settingsPath = p.join(tempDir.path, 'settings.json');
@@ -2416,15 +2371,16 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('Export settings'));
     await tester.pumpAndSettle();
-    final exported = jsonDecode(outFile.readAsStringSync())
-        as Map<String, Object?>;
+    final exported =
+        jsonDecode(outFile.readAsStringSync()) as Map<String, Object?>;
     expect(exported['fileConflictPolicy'], 'rename');
     expect(exported['recentSaveDirectories'], ['/tmp/a', '/tmp/b']);
     expect(find.text('Settings exported'), findsOneWidget);
   });
 
-  testWidgets('Import settings with a valid file persists the settings',
-      (tester) async {
+  testWidgets('Import settings with a valid file persists the settings', (
+    tester,
+  ) async {
     final tempDir = Directory.systemTemp.createTempSync();
     addTearDown(() => tempDir.deleteSync(recursive: true));
     final settingsPath = p.join(tempDir.path, 'settings.json');
@@ -2447,15 +2403,17 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('Import settings'));
     await tester.pumpAndSettle();
-    final imported = jsonDecode(File(settingsPath).readAsStringSync())
-        as Map<String, Object?>;
+    final imported = jsonDecode(
+      File(settingsPath).readAsStringSync(),
+    ) as Map<String, Object?>;
     expect(imported['fileConflictPolicy'], 'overwrite');
     expect(imported['recentSaveDirectories'], ['/tmp/x']);
     expect(find.text('Settings imported'), findsOneWidget);
   });
 
-  testWidgets('Import settings with an invalid file shows an error',
-      (tester) async {
+  testWidgets('Import settings with an invalid file shows an error', (
+    tester,
+  ) async {
     final tempDir = Directory.systemTemp.createTempSync();
     addTearDown(() => tempDir.deleteSync(recursive: true));
     final settingsPath = p.join(tempDir.path, 'settings.json');
@@ -2477,8 +2435,9 @@ void main() {
     expect(File(settingsPath).existsSync(), isFalse);
   });
 
-  testWidgets('About opens a dialog with the app name and version',
-      (tester) async {
+  testWidgets('About opens a dialog with the app name and version', (
+    tester,
+  ) async {
     await pumpApp(tester);
     await tester.tap(find.byTooltip('Menu'));
     await tester.pumpAndSettle();
@@ -2504,7 +2463,6 @@ void main() {
     expect(find.byType(PdmDialog), findsNothing);
   });
 
-
   testWidgets('Quit calls the quit action', (tester) async {
     var quitCalls = 0;
     await pumpApp(
@@ -2520,8 +2478,7 @@ void main() {
     expect(quitCalls, 1);
   });
 
-  testWidgets('the row menu uses xs text in compact rows',
-      (tester) async {
+  testWidgets('the row menu uses xs text in compact rows', (tester) async {
     await pumpApp(tester);
     await tester.tap(find.byTooltip('Actions'));
     await tester.pumpAndSettle();
@@ -2543,8 +2500,9 @@ void main() {
     expect(items.length, 8);
     expect(items.every((item) => item.height == 32), isTrue);
   });
-  testWidgets('the row menu separates its sections with dividers',
-      (tester) async {
+  testWidgets('the row menu separates its sections with dividers', (
+    tester,
+  ) async {
     await pumpApp(tester);
     await tester.tap(find.byTooltip('Actions'));
     await tester.pumpAndSettle();
@@ -2564,19 +2522,20 @@ void main() {
     );
     expect(
       tester.getCenter(dividers.at(1)).dy,
-      greaterThan(
-        tester.getCenter(find.text('Export selected downloads')).dy,
-      ),
+      greaterThan(tester.getCenter(find.text('Export selected downloads')).dy),
     );
     expect(
       tester.getCenter(dividers.at(1)).dy,
       lessThan(tester.getCenter(find.text('Delete')).dy),
     );
   });
-  testWidgets('the window keeps its rounded frame when opening Settings', (tester) async {
+  testWidgets('the window keeps its rounded frame when opening Settings', (
+    tester,
+  ) async {
     final temp = Directory.systemTemp.createTempSync();
     addTearDown(() => temp.deleteSync(recursive: true));
-    await pumpApp(tester,
+    await pumpApp(
+      tester,
       settingsPath: p.join(temp.path, 'settings.json'),
       browserIntegration: const BrowserIntegrationSnapshot(statuses: []),
     );
@@ -2585,7 +2544,10 @@ void main() {
       matching: find.byType(ClipRRect),
     );
     expect(frame, findsOneWidget);
-    expect(tester.widget<ClipRRect>(frame).borderRadius, BorderRadius.circular(10));
+    expect(
+      tester.widget<ClipRRect>(frame).borderRadius,
+      BorderRadius.circular(10),
+    );
 
     await tester.tap(find.byTooltip('Menu'));
     await tester.pumpAndSettle();
@@ -2598,11 +2560,15 @@ void main() {
       matching: find.byType(ClipRRect),
     );
     expect(settingsFrame, findsOneWidget);
-    expect(tester.widget<ClipRRect>(settingsFrame).borderRadius, BorderRadius.circular(10));
+    expect(
+      tester.widget<ClipRRect>(settingsFrame).borderRadius,
+      BorderRadius.circular(10),
+    );
   });
 
-  testWidgets('Perform virus check is disabled and does nothing',
-      (tester) async {
+  testWidgets('Perform virus check is disabled and does nothing', (
+    tester,
+  ) async {
     await pumpApp(tester);
     await tester.tap(find.byTooltip('Actions'));
     await tester.pumpAndSettle();
@@ -2620,8 +2586,9 @@ void main() {
     expect(find.byType(SnackBar), findsNothing);
   });
 
-  testWidgets('the status bar uses xs text and a bigger snail toggle',
-      (tester) async {
+  testWidgets('the status bar uses xs text and a bigger snail toggle', (
+    tester,
+  ) async {
     await pumpApp(tester);
     // The speeds show in the table and the status bar; the last
     // match is the status bar one.
@@ -2634,8 +2601,9 @@ void main() {
     expect(snail.size, 16);
   });
 
-  testWidgets('the status bar shows the selected download name only',
-      (tester) async {
+  testWidgets('the status bar shows the selected download name only', (
+    tester,
+  ) async {
     await pumpApp(tester);
     // Nothing selected: the file name shows only in the table row.
     expect(find.text('f.bin'), findsOneWidget);
@@ -2655,50 +2623,45 @@ void main() {
   });
 
   testWidgets(
-      'the status bar file name button is a compact select-like button',
-      (tester) async {
-    await pumpApp(tester);
-    // Nothing selected: no name button at all.
-    expect(find.byIcon(Icons.arrow_drop_up), findsNothing);
-    // Select the row: the button appears at the far right.
-    await tester.tap(find.text('f.bin').first);
-    await tester.pumpAndSettle();
-    final button = find.ancestor(
-      of: find.text('f.bin').last,
-      matching: find.byType(InkWell),
-    );
-    // Compact: far narrower than the 950px-wide status bar.
-    expect(tester.getSize(button).width, lessThan(400));
-    // Text on the left, chevron on the right.
-    expect(
-      find.descendant(
-        of: button,
-        matching: find.byIcon(Icons.arrow_drop_up),
-      ),
-      findsOneWidget,
-    );
-    final nameCenter = tester.getCenter(find.text('f.bin').last);
-    final iconCenter = tester.getCenter(find.byIcon(Icons.arrow_drop_up));
-    expect(nameCenter.dx, lessThan(iconCenter.dx));
-    // Opening the panel flips the chevron down.
-    await tester.tap(find.text('f.bin').last);
-    await tester.pumpAndSettle();
-    expect(
-      find.descendant(
-        of: button,
-        matching: find.byIcon(Icons.arrow_drop_down),
-      ),
-      findsOneWidget,
-    );
-    expect(
-      find.descendant(
-        of: button,
-        matching: find.byIcon(Icons.arrow_drop_up),
-      ),
-      findsNothing,
-    );
-    expect(find.byType(DownloadDetailsPanel), findsOneWidget);
-  });
+    'the status bar file name button is a compact select-like button',
+    (tester) async {
+      await pumpApp(tester);
+      // Nothing selected: no name button at all.
+      expect(find.byIcon(Icons.arrow_drop_up), findsNothing);
+      // Select the row: the button appears at the far right.
+      await tester.tap(find.text('f.bin').first);
+      await tester.pumpAndSettle();
+      final button = find.ancestor(
+        of: find.text('f.bin').last,
+        matching: find.byType(InkWell),
+      );
+      // Compact: far narrower than the 950px-wide status bar.
+      expect(tester.getSize(button).width, lessThan(400));
+      // Text on the left, chevron on the right.
+      expect(
+        find.descendant(of: button, matching: find.byIcon(Icons.arrow_drop_up)),
+        findsOneWidget,
+      );
+      final nameCenter = tester.getCenter(find.text('f.bin').last);
+      final iconCenter = tester.getCenter(find.byIcon(Icons.arrow_drop_up));
+      expect(nameCenter.dx, lessThan(iconCenter.dx));
+      // Opening the panel flips the chevron down.
+      await tester.tap(find.text('f.bin').last);
+      await tester.pumpAndSettle();
+      expect(
+        find.descendant(
+          of: button,
+          matching: find.byIcon(Icons.arrow_drop_down),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(of: button, matching: find.byIcon(Icons.arrow_drop_up)),
+        findsNothing,
+      );
+      expect(find.byType(DownloadDetailsPanel), findsOneWidget);
+    },
+  );
 
   testWidgets('the bulk bar uses xs text', (tester) async {
     await pumpApp(tester);
@@ -2714,8 +2677,9 @@ void main() {
     }
   });
 
-  testWidgets('the table rows have a small checkbox and no bottom border',
-      (tester) async {
+  testWidgets('the table rows have a small checkbox and no bottom border', (
+    tester,
+  ) async {
     await pumpApp(tester);
     // The row checkbox is the last Checkbox in the tree (the toolbar
     // select-all comes first); it is scaled down to 0.8x.
@@ -2754,8 +2718,9 @@ void main() {
     await tester.pumpAndSettle();
   }
 
-  testWidgets('the status bar file name opens the details panel',
-      (tester) async {
+  testWidgets('the status bar file name opens the details panel', (
+    tester,
+  ) async {
     await pumpApp(tester);
     // Nothing selected: no name in the status bar, no panel.
     expect(find.byType(DownloadDetailsPanel), findsNothing);
@@ -2784,9 +2749,7 @@ void main() {
     expect(nameStyle?.fontSize, 12);
   });
 
-
-  testWidgets('the details panel GENERAL tab shows the tags',
-      (tester) async {
+  testWidgets('the details panel GENERAL tab shows the tags', (tester) async {
     const tagged = Download(
       id: 'dl-1',
       url: 'http://127.0.0.1:9/f.bin',
@@ -2810,8 +2773,9 @@ void main() {
     );
   });
 
-  testWidgets('the details panel GENERAL tab shows a dash with no tags',
-      (tester) async {
+  testWidgets('the details panel GENERAL tab shows a dash with no tags', (
+    tester,
+  ) async {
     await pumpApp(tester);
     await openDetailsPanel(tester);
     final panel = find.byType(DownloadDetailsPanel);
@@ -2830,8 +2794,9 @@ void main() {
     );
   });
 
-  testWidgets('the details panel GENERAL tab shows the download fields',
-      (tester) async {
+  testWidgets('the details panel GENERAL tab shows the download fields', (
+    tester,
+  ) async {
     final detailed = Download(
       id: 'dl-1',
       url: 'http://127.0.0.1:9/f.bin',
@@ -2864,10 +2829,7 @@ void main() {
       findsOneWidget,
     );
     expect(
-      find.descendant(
-        of: panel,
-        matching: find.text('11 thg 11 2026, 17:10'),
-      ),
+      find.descendant(of: panel, matching: find.text('11 thg 11 2026, 17:10')),
       findsOneWidget,
     );
     expect(
@@ -2880,44 +2842,46 @@ void main() {
   });
 
   testWidgets(
-      'the details panel GENERAL tab shows a large thumbnail on the left',
-      (tester) async {
-    final detailed = Download(
-      id: 'dl-1',
-      url: 'http://127.0.0.1:9/f.bin',
-      fileName: 'f.bin',
-      state: DownloadState.downloading,
-      downloadedBytes: 500,
-      totalBytes: 1000,
-      bytesPerSecond: 250,
-      createdAt: DateTime(2026, 11, 11, 17, 10),
-      filePath: '/tmp/downloads/f.bin',
-      priority: 2,
-    );
-    await pumpApp(tester, downloads: [detailed]);
-    await openDetailsPanel(tester);
-    final panel = find.byType(DownloadDetailsPanel);
-    final thumb = find.descendant(
-      of: panel,
-      matching: find.byWidgetPredicate(
-        (w) => w is Icon && w.icon == Icons.arrow_downward && w.size == 56,
-      ),
-    );
-    expect(thumb, findsOneWidget);
-    expect(
-      tester.getSize(find.byKey(const Key('details-thumb'))),
-      const Size(120, 120),
-    );
-    final thumbRect = tester.getRect(thumb);
-    final name = find.descendant(of: panel, matching: find.text('f.bin'));
-    expect(name, findsOneWidget);
-    final nameRect = tester.getRect(name);
-    expect(thumbRect.right, lessThanOrEqualTo(nameRect.left));
-    expect(thumbRect.top, lessThanOrEqualTo(nameRect.top + 1));
-  });
+    'the details panel GENERAL tab shows a large thumbnail on the left',
+    (tester) async {
+      final detailed = Download(
+        id: 'dl-1',
+        url: 'http://127.0.0.1:9/f.bin',
+        fileName: 'f.bin',
+        state: DownloadState.downloading,
+        downloadedBytes: 500,
+        totalBytes: 1000,
+        bytesPerSecond: 250,
+        createdAt: DateTime(2026, 11, 11, 17, 10),
+        filePath: '/tmp/downloads/f.bin',
+        priority: 2,
+      );
+      await pumpApp(tester, downloads: [detailed]);
+      await openDetailsPanel(tester);
+      final panel = find.byType(DownloadDetailsPanel);
+      final thumb = find.descendant(
+        of: panel,
+        matching: find.byWidgetPredicate(
+          (w) => w is Icon && w.icon == Icons.arrow_downward && w.size == 56,
+        ),
+      );
+      expect(thumb, findsOneWidget);
+      expect(
+        tester.getSize(find.byKey(const Key('details-thumb'))),
+        const Size(120, 120),
+      );
+      final thumbRect = tester.getRect(thumb);
+      final name = find.descendant(of: panel, matching: find.text('f.bin'));
+      expect(name, findsOneWidget);
+      final nameRect = tester.getRect(name);
+      expect(thumbRect.right, lessThanOrEqualTo(nameRect.left));
+      expect(thumbRect.top, lessThanOrEqualTo(nameRect.top + 1));
+    },
+  );
 
-  testWidgets('the details panel GENERAL tab shows the image itself',
-      (tester) async {
+  testWidgets('the details panel GENERAL tab shows the image itself', (
+    tester,
+  ) async {
     // Real file I/O awaited directly in a testWidgets body deadlocks
     // on the fake-async zone, so the fixture file is created inside
     // runAsync. The tearDown deletes it synchronously for the same
@@ -2963,36 +2927,38 @@ void main() {
   });
 
   testWidgets(
-      'the details panel GENERAL tab falls back to the icon when no thumbnail is available',
-      (tester) async {
-    final detailed = Download(
-      id: 'dl-1',
-      url: 'http://127.0.0.1:9/clip.mp4',
-      fileName: 'clip.mp4',
-      state: DownloadState.completed,
-      downloadedBytes: 100,
-      totalBytes: 100,
-      bytesPerSecond: 0,
-      createdAt: DateTime(2026, 11, 11, 17, 10),
-      filePath: '/tmp/downloads/clip.mp4',
-      priority: 0,
-    );
-    await pumpApp(tester, downloads: [detailed]);
-    await openDetailsPanel(tester, 'clip.mp4');
-    final panel = find.byType(DownloadDetailsPanel);
-    expect(
-      find.descendant(
-        of: panel,
-        matching: find.byWidgetPredicate(
-          (w) => w is Icon && w.icon == Icons.folder && w.size == 56,
+    'the details panel GENERAL tab falls back to the icon when no thumbnail is available',
+    (tester) async {
+      final detailed = Download(
+        id: 'dl-1',
+        url: 'http://127.0.0.1:9/clip.mp4',
+        fileName: 'clip.mp4',
+        state: DownloadState.completed,
+        downloadedBytes: 100,
+        totalBytes: 100,
+        bytesPerSecond: 0,
+        createdAt: DateTime(2026, 11, 11, 17, 10),
+        filePath: '/tmp/downloads/clip.mp4',
+        priority: 0,
+      );
+      await pumpApp(tester, downloads: [detailed]);
+      await openDetailsPanel(tester, 'clip.mp4');
+      final panel = find.byType(DownloadDetailsPanel);
+      expect(
+        find.descendant(
+          of: panel,
+          matching: find.byWidgetPredicate(
+            (w) => w is Icon && w.icon == Icons.folder && w.size == 56,
+          ),
         ),
-      ),
-      findsOneWidget,
-    );
-  });
+        findsOneWidget,
+      );
+    },
+  );
 
-  testWidgets('the details panel PROGRESS tab shows the segment bitmap',
-      (tester) async {
+  testWidgets('the details panel PROGRESS tab shows the segment bitmap', (
+    tester,
+  ) async {
     final actions = MockDownloadRepository();
     when(() => actions.getSegments(any())).thenAnswer(
       (_) async => const Right([
@@ -3031,8 +2997,9 @@ void main() {
     );
   });
 
-  testWidgets('the details panel CONNECTIONS tab shows a connections table',
-      (tester) async {
+  testWidgets('the details panel CONNECTIONS tab shows a connections table', (
+    tester,
+  ) async {
     final actions = MockDownloadRepository();
     when(() => actions.getSegments(any())).thenAnswer(
       (_) async => const Right([
@@ -3089,96 +3056,92 @@ void main() {
   });
 
   testWidgets(
-      'the details panel CONNECTIONS tab shows no connections when empty',
-      (tester) async {
-    final actions = MockDownloadRepository();
-    when(() => actions.getSegments(any())).thenAnswer(
-      (_) async => const Right(<DownloadSegment>[]),
-    );
-    await pumpApp(tester, actions: actions);
-    await openDetailsPanel(tester);
-    await tester.tap(find.text('CONNECTIONS'));
-    await tester.pumpAndSettle();
-    expect(
-      find.descendant(
-        of: find.byType(DownloadDetailsPanel),
-        matching: find.text('No connections yet.'),
-      ),
-      findsOneWidget,
-    );
-  });
+    'the details panel CONNECTIONS tab shows no connections when empty',
+    (tester) async {
+      final actions = MockDownloadRepository();
+      when(() => actions.getSegments(any()))
+          .thenAnswer((_) async => const Right(<DownloadSegment>[]));
+      await pumpApp(tester, actions: actions);
+      await openDetailsPanel(tester);
+      await tester.tap(find.text('CONNECTIONS'));
+      await tester.pumpAndSettle();
+      expect(
+        find.descendant(
+          of: find.byType(DownloadDetailsPanel),
+          matching: find.text('No connections yet.'),
+        ),
+        findsOneWidget,
+      );
+    },
+  );
 
   testWidgets(
-      'adding a download that already exists shows the conflict dialog',
-      (tester) async {
-    final fixture = conflictFixture();
-    final actions = MockDownloadRepository();
-    final queued = <Either<Failure, Download>>[
-      Left(FileExistsFailure(p.join(fixture.dir.path, 'f.bin'))),
-      Right(_download),
-    ];
-    final policies = <FileConflictPolicy?>[];
-    when(
-      () => actions.addDownload(
-        any(),
-        directory: any(named: 'directory'),
-        fileName: any(named: 'fileName'),
-        paused: any(named: 'paused'),
-      ),
-    ).thenAnswer((invocation) async {
-      policies.add(
-        invocation.namedArguments[#conflictPolicy] as FileConflictPolicy?,
+    'adding a download that already exists shows the conflict dialog',
+    (tester) async {
+      final fixture = conflictFixture();
+      final actions = MockDownloadRepository();
+      final queued = <Either<Failure, Download>>[
+        Left(FileExistsFailure(p.join(fixture.dir.path, 'f.bin'))),
+        Right(_download),
+      ];
+      final policies = <FileConflictPolicy?>[];
+      when(
+        () => actions.addDownload(
+          any(),
+          directory: any(named: 'directory'),
+          fileName: any(named: 'fileName'),
+          paused: any(named: 'paused'),
+        ),
+      ).thenAnswer((invocation) async {
+        policies.add(
+          invocation.namedArguments[#conflictPolicy] as FileConflictPolicy?,
+        );
+        return queued.removeAt(0);
+      });
+      when(
+        () => actions.addDownload(
+          any(),
+          directory: any(named: 'directory'),
+          fileName: any(named: 'fileName'),
+          conflictPolicy: any(named: 'conflictPolicy'),
+          paused: any(named: 'paused'),
+        ),
+      ).thenAnswer((invocation) async {
+        policies.add(
+          invocation.namedArguments[#conflictPolicy] as FileConflictPolicy?,
+        );
+        return queued.removeAt(0);
+      });
+      stubProbe(actions);
+      await pumpApp(
+        tester,
+        actions: actions,
+        settingsPath: fixture.settingsPath,
       );
-      return queued.removeAt(0);
-    });
-    when(
-      () => actions.addDownload(
-        any(),
-        directory: any(named: 'directory'),
-        fileName: any(named: 'fileName'),
-        conflictPolicy: any(named: 'conflictPolicy'),
-        paused: any(named: 'paused'),
-      ),
-    ).thenAnswer((invocation) async {
-      policies.add(
-        invocation.namedArguments[#conflictPolicy] as FileConflictPolicy?,
+      await addDownloadViaDialog(tester, 'http://127.0.0.1:9/f.bin');
+      final dialog = find.byType(PdmDialog);
+      expect(
+        find.descendant(of: dialog, matching: find.text('File already exists')),
+        findsOneWidget,
       );
-      return queued.removeAt(0);
-    });
-    stubProbe(actions);
-    await pumpApp(
-      tester,
-      actions: actions,
-      settingsPath: fixture.settingsPath,
-    );
-    await addDownloadViaDialog(tester, 'http://127.0.0.1:9/f.bin');
-    final dialog = find.byType(PdmDialog);
-    expect(
-      find.descendant(of: dialog, matching: find.text('File already exists')),
-      findsOneWidget,
-    );
-    expect(
-      find.descendant(of: dialog, matching: find.text('f.bin')),
-      findsOneWidget,
-    );
-    expect(
-      find.descendant(
-        of: dialog,
-        matching: find.text('Save as "f (1).bin"'),
-      ),
-      findsOneWidget,
-    );
-    expect(
-      find.descendant(
-        of: dialog,
-        matching: find.text('Remember my choice'),
-      ),
-      findsOneWidget,
-    );
-  });
+      expect(
+        find.descendant(of: dialog, matching: find.text('f.bin')),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(of: dialog, matching: find.text('Save as "f (1).bin"')),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(of: dialog, matching: find.text('Remember my choice')),
+        findsOneWidget,
+      );
+    },
+  );
 
-  testWidgets('choosing Rename retries with rename and remembers it',
-      (tester) async {
+  testWidgets('choosing Rename retries with rename and remembers it', (
+    tester,
+  ) async {
     final fixture = conflictFixture();
     final actions = MockDownloadRepository();
     final queued = <Either<Failure, Download>>[
@@ -3214,18 +3177,11 @@ void main() {
       return queued.removeAt(0);
     });
     stubProbe(actions);
-    await pumpApp(
-      tester,
-      actions: actions,
-      settingsPath: fixture.settingsPath,
-    );
+    await pumpApp(tester, actions: actions, settingsPath: fixture.settingsPath);
     await addDownloadViaDialog(tester, 'http://127.0.0.1:9/f.bin');
     final dialog = find.byType(PdmDialog);
     await tester.tap(
-      find.descendant(
-        of: dialog,
-        matching: find.text('Remember my choice'),
-      ),
+      find.descendant(of: dialog, matching: find.text('Remember my choice')),
     );
     await tester.tap(
       find.descendant(of: dialog, matching: find.text('Download')),
@@ -3233,7 +3189,9 @@ void main() {
     await tester.pumpAndSettle();
     expect(policies, [null, FileConflictPolicy.rename]);
     expect(
-      JsonSettingsRepository(filePath: fixture.settingsPath).loadSettings().fileConflictPolicy,
+      JsonSettingsRepository(filePath: fixture.settingsPath)
+          .loadSettings()
+          .fileConflictPolicy,
       FileConflictPolicy.rename,
     );
     expect(find.text('File already exists'), findsNothing);
@@ -3275,11 +3233,7 @@ void main() {
       return queued.removeAt(0);
     });
     stubProbe(actions);
-    await pumpApp(
-      tester,
-      actions: actions,
-      settingsPath: fixture.settingsPath,
-    );
+    await pumpApp(tester, actions: actions, settingsPath: fixture.settingsPath);
     await addDownloadViaDialog(tester, 'http://127.0.0.1:9/f.bin');
     final dialog = find.byType(PdmDialog);
     await tester.tap(
@@ -3291,16 +3245,17 @@ void main() {
     await tester.pumpAndSettle();
     expect(policies, [null, FileConflictPolicy.overwrite]);
     expect(
-      JsonSettingsRepository(filePath: fixture.settingsPath).loadSettings().fileConflictPolicy,
+      JsonSettingsRepository(filePath: fixture.settingsPath)
+          .loadSettings()
+          .fileConflictPolicy,
       isNull,
     );
   });
 
   testWidgets('a remembered choice skips the dialog', (tester) async {
     final fixture = conflictFixture();
-    File(
-      fixture.settingsPath,
-    ).writeAsStringSync('{"fileConflictPolicy": "overwrite"}');
+    File(fixture.settingsPath)
+        .writeAsStringSync('{"fileConflictPolicy": "overwrite"}');
     final actions = MockDownloadRepository();
     final policies = <FileConflictPolicy?>[];
     when(
@@ -3331,11 +3286,7 @@ void main() {
       return Right(_download);
     });
     stubProbe(actions);
-    await pumpApp(
-      tester,
-      actions: actions,
-      settingsPath: fixture.settingsPath,
-    );
+    await pumpApp(tester, actions: actions, settingsPath: fixture.settingsPath);
     await addDownloadViaDialog(tester, 'http://127.0.0.1:9/f.bin');
     expect(policies, [FileConflictPolicy.overwrite]);
     expect(find.text('File already exists'), findsNothing);
@@ -3377,11 +3328,7 @@ void main() {
       return queued.removeAt(0);
     });
     stubProbe(actions);
-    await pumpApp(
-      tester,
-      actions: actions,
-      settingsPath: fixture.settingsPath,
-    );
+    await pumpApp(tester, actions: actions, settingsPath: fixture.settingsPath);
     await addDownloadViaDialog(tester, 'http://127.0.0.1:9/f.bin');
     await tester.tap(
       find.descendant(
@@ -3393,8 +3340,7 @@ void main() {
     expect(policies, [null]);
   });
 
-  testWidgets('the details panel closes with the X button',
-      (tester) async {
+  testWidgets('the details panel closes with the X button', (tester) async {
     await pumpApp(tester);
     await openDetailsPanel(tester);
     expect(find.byType(DownloadDetailsPanel), findsOneWidget);

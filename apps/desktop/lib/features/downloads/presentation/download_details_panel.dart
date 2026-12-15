@@ -40,8 +40,7 @@ class DownloadDetailsPanel extends ConsumerStatefulWidget {
       _DownloadDetailsPanelState();
 }
 
-class _DownloadDetailsPanelState
-    extends ConsumerState<DownloadDetailsPanel> {
+class _DownloadDetailsPanelState extends ConsumerState<DownloadDetailsPanel> {
   DetailsTab _tab = DetailsTab.general;
   List<DownloadSegment> _segments = [];
   String? _thumbPath;
@@ -75,7 +74,9 @@ class _DownloadDetailsPanelState
   /// previous selection is ignored.
   Future<void> _loadThumbnail() async {
     final id = widget.download.id;
-    final thumbPath = await ref.read(downloadThumbnailProvider)(widget.download);
+    final thumbPath = await ref.read(downloadThumbnailProvider)(
+      widget.download,
+    );
     if (!mounted || widget.download.id != id) return;
     if (thumbPath != _thumbPath) {
       setState(() => _thumbPath = thumbPath);
@@ -91,8 +92,7 @@ class _DownloadDetailsPanelState
     // bitmap and the connections table track the progress.
     final idChanged = oldWidget.download.id != widget.download.id;
     final bytesChanged =
-        oldWidget.download.downloadedBytes !=
-            widget.download.downloadedBytes ||
+        oldWidget.download.downloadedBytes != widget.download.downloadedBytes ||
         oldWidget.download.totalBytes != widget.download.totalBytes;
     if (idChanged) {
       _segments = [];
@@ -119,9 +119,7 @@ class _DownloadDetailsPanelState
       height: 276,
       decoration: BoxDecoration(
         color: colorScheme.surface,
-        border: Border(
-          top: BorderSide(color: colorScheme.outlineVariant),
-        ),
+        border: Border(top: BorderSide(color: colorScheme.outlineVariant)),
       ),
       child: Column(
         children: [
@@ -177,10 +175,7 @@ class _DownloadDetailsPanelState
           icon: const Icon(Icons.close, size: 18),
           tooltip: 'Close',
           padding: EdgeInsets.zero,
-          constraints: const BoxConstraints.tightFor(
-            width: 32,
-            height: 32,
-          ),
+          constraints: const BoxConstraints.tightFor(width: 32, height: 32),
           onPressed: widget.onClose,
         ),
       ],
@@ -194,9 +189,7 @@ class _DownloadDetailsPanelState
     final labelStyle = AppTextSize.xs.textStyle(
       color: colorScheme.onSurfaceVariant,
     );
-    final valueStyle = AppTextSize.xs.textStyle(
-      weight: AppFontWeight.semibold,
-    );
+    final valueStyle = AppTextSize.xs.textStyle(weight: AppFontWeight.semibold);
     final directory = download.filePath == null
         ? ''
         : p.dirname(download.filePath!);
@@ -317,7 +310,6 @@ class _DownloadDetailsPanelState
   }
 
   Widget _buildLabelValue(
-
     String label,
     String value,
     TextStyle labelStyle,
@@ -371,9 +363,7 @@ class _DownloadDetailsPanelState
         child: Text(
           'Total size unknown: ${formatBytes(download.downloadedBytes)} '
           'downloaded so far.',
-          style: AppTextSize.xs.textStyle(
-            color: colorScheme.onSurfaceVariant,
-          ),
+          style: AppTextSize.xs.textStyle(color: colorScheme.onSurfaceVariant),
         ),
       );
     }
@@ -381,9 +371,7 @@ class _DownloadDetailsPanelState
       return Center(
         child: Text(
           'No segment data yet.',
-          style: AppTextSize.xs.textStyle(
-            color: colorScheme.onSurfaceVariant,
-          ),
+          style: AppTextSize.xs.textStyle(color: colorScheme.onSurfaceVariant),
         ),
       );
     }
@@ -430,9 +418,7 @@ class _DownloadDetailsPanelState
       return Center(
         child: Text(
           'No connections yet.',
-          style: AppTextSize.xs.textStyle(
-            color: colorScheme.onSurfaceVariant,
-          ),
+          style: AppTextSize.xs.textStyle(color: colorScheme.onSurfaceVariant),
         ),
       );
     }
@@ -519,28 +505,16 @@ class _DownloadDetailsPanelState
         children: [
           SizedBox(width: 40, child: Text(number, style: style)),
           Expanded(
-            child: Text(
-              host,
-              style: style,
-              overflow: TextOverflow.ellipsis,
-            ),
+            child: Text(host, style: style, overflow: TextOverflow.ellipsis),
           ),
           SizedBox(width: 60, child: Text(port, style: style)),
           SizedBox(
             width: 90,
-            child: Text(
-              downloaded,
-              style: style,
-              textAlign: TextAlign.right,
-            ),
+            child: Text(downloaded, style: style, textAlign: TextAlign.right),
           ),
           SizedBox(
             width: 70,
-            child: Text(
-              progress,
-              style: style,
-              textAlign: TextAlign.right,
-            ),
+            child: Text(progress, style: style, textAlign: TextAlign.right),
           ),
         ],
       ),

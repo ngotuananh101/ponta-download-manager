@@ -34,8 +34,9 @@ Future<void> openDialog(
 }
 
 void main() {
-  testWidgets('shows the initial value and returns the typed text',
-      (tester) async {
+  testWidgets('shows the initial value and returns the typed text', (
+    tester,
+  ) async {
     String? result;
     await openDialog(tester, onResult: (v) => result = v);
     expect(find.text('Rename file'), findsOneWidget);
@@ -60,14 +61,14 @@ void main() {
     expect(result, 'unset');
   });
 
-  testWidgets('shows the validation error and keeps OK disabled',
-      (tester) async {
+  testWidgets('shows the validation error and keeps OK disabled', (
+    tester,
+  ) async {
     String? result = 'unset';
     await openDialog(
       tester,
       onResult: (v) => result = v,
-      validate: (v) =>
-          v.contains('/') ? 'A file name cannot contain /' : null,
+      validate: (v) => v.contains('/') ? 'A file name cannot contain /' : null,
     );
     await tester.enterText(find.byType(TextField), 'sub/g.bin');
     await tester.pump();

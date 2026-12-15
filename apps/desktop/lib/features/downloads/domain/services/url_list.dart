@@ -10,8 +10,7 @@ List<String> parseUrlList(String text) {
     final url = line.trim();
     if (url.isEmpty) continue;
     final lower = url.toLowerCase();
-    if (!lower.startsWith('http://') &&
-        !lower.startsWith('https://')) {
+    if (!lower.startsWith('http://') && !lower.startsWith('https://')) {
       continue;
     }
     final uri = Uri.tryParse(url);

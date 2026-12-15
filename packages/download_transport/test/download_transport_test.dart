@@ -119,14 +119,12 @@ void main() {
           // a real CDN: with autoUncompress the client decompresses a
           // body whose Content-Length is the compressed size.
           lastAcceptEncoding = request.headers.value('accept-encoding');
-          final acceptsGzip =
-              (lastAcceptEncoding ?? '').contains('gzip');
-          final slice = path == '/gzip-range'
-              ? body.sublist(100, 200)
-              : body;
+          final acceptsGzip = (lastAcceptEncoding ?? '').contains('gzip');
+          final slice = path == '/gzip-range' ? body.sublist(100, 200) : body;
           final hasRange = request.headers.value('range') != null;
-          response.statusCode =
-              hasRange ? HttpStatus.partialContent : HttpStatus.ok;
+          response.statusCode = hasRange
+              ? HttpStatus.partialContent
+              : HttpStatus.ok;
           if (hasRange) {
             response.headers.set('accept-ranges', 'bytes');
             response.headers.set('content-range', 'bytes 100-199/1024');
@@ -143,8 +141,7 @@ void main() {
           await response.close();
           return;
         }
-        if (path == '/wrong-range' &&
-            request.headers.value('range') != null) {
+        if (path == '/wrong-range' && request.headers.value('range') != null) {
           // Answers 206 for a range the client never asked for.
           response.statusCode = HttpStatus.partialContent;
           response.headers.set('accept-ranges', 'bytes');
@@ -213,20 +210,33 @@ void main() {
       expect(info.fileName, 'archive.zip');
     });
 
-    test('a bare percent in Content-Disposition falls back to the path segment', () async {
-      final info = await transport.probe(base.resolve('/bad-disposition'));
-      expect(info.fileName, 'bad-disposition');
-    });
+    test(
+      'a bare percent in Content-Disposition falls back to the path segment',
+      () async {
+        final info = await transport.probe(base.resolve('/bad-disposition'));
+        expect(info.fileName, 'bad-disposition');
+      },
+    );
 
-    test('detects byte range support in repeated Accept-Ranges fields', () async {
-      final info = await transport.probe(base.resolve('/repeated-accept-ranges'));
-      expect(info.supportsRange, isTrue);
-    });
+    test(
+      'detects byte range support in repeated Accept-Ranges fields',
+      () async {
+        final info = await transport.probe(
+          base.resolve('/repeated-accept-ranges'),
+        );
+        expect(info.supportsRange, isTrue);
+      },
+    );
 
-    test('detects byte range support in a combined Accept-Ranges field', () async {
-      final info = await transport.probe(base.resolve('/combined-accept-ranges'));
-      expect(info.supportsRange, isTrue);
-    });
+    test(
+      'detects byte range support in a combined Accept-Ranges field',
+      () async {
+        final info = await transport.probe(
+          base.resolve('/combined-accept-ranges'),
+        );
+        expect(info.supportsRange, isTrue);
+      },
+    );
 
     test('follows redirects and reports the final URL', () async {
       final info = await transport.probe(base.resolve('/redirect'));
@@ -329,7 +339,10 @@ void main() {
       addTearDown(bounded.close);
       final url = Uri.parse('http://127.0.0.1:${listener.port}/file');
       await expectLater(
-        bounded.openStream(url).drain<void>().timeout(const Duration(seconds: 2)),
+        bounded
+            .openStream(url)
+            .drain<void>()
+            .timeout(const Duration(seconds: 2)),
         throwsA(isA<DownloadError>().having((e) => e.code, 'code', 'timeout')),
       );
       expect(socket.isCompleted, isTrue);
@@ -338,9 +351,17 @@ void main() {
 
     test('rejects a 206 with ambiguous ETag fields during resume', () async {
       await expectLater(
-        transport.openStream(base.resolve('/repeated-etag'),
-            start: 0, end: 99, ifRange: '"v1"').drain<void>(),
-        throwsA(isA<DownloadError>().having((e) => e.code, 'code', 'range-ignored')),
+        transport
+            .openStream(
+              base.resolve('/repeated-etag'),
+              start: 0,
+              end: 99,
+              ifRange: '"v1"',
+            )
+            .drain<void>(),
+        throwsA(
+          isA<DownloadError>().having((e) => e.code, 'code', 'range-ignored'),
+        ),
       );
     });
 
@@ -409,8 +430,7 @@ void main() {
             .openStream(base.resolve('/no-range'), start: 0, end: 99)
             .fold<List<int>>([], (acc, chunk) => acc..addAll(chunk)),
         throwsA(
-          isA<DownloadError>()
-              .having((e) => e.code, 'code', 'range-ignored'),
+          isA<DownloadError>().having((e) => e.code, 'code', 'range-ignored'),
         ),
       );
     });
@@ -424,8 +444,7 @@ void main() {
             .openStream(base.resolve('/wrong-range'), start: 0, end: 99)
             .fold<List<int>>([], (acc, chunk) => acc..addAll(chunk)),
         throwsA(
-          isA<DownloadError>()
-              .having((e) => e.code, 'code', 'range-ignored'),
+          isA<DownloadError>().having((e) => e.code, 'code', 'range-ignored'),
         ),
       );
     });
@@ -436,8 +455,7 @@ void main() {
             .openStream(base.resolve('/no-content-range'), start: 0, end: 99)
             .fold<List<int>>([], (acc, chunk) => acc..addAll(chunk)),
         throwsA(
-          isA<DownloadError>()
-              .having((e) => e.code, 'code', 'range-ignored'),
+          isA<DownloadError>().having((e) => e.code, 'code', 'range-ignored'),
         ),
       );
     });

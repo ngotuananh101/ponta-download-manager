@@ -27,6 +27,7 @@ class EngineIpcHost {
     required DownloadEngine engine,
     String? socketPath,
     bool? isWindows,
+    Map<String, Object?> Function(Map<String, bool> edits)? syncExclusions,
   }) async {
     final path = socketPath ?? defaultSocketPath();
     final token = _randomToken();
@@ -39,6 +40,7 @@ class EngineIpcHost {
       engine: engine,
       connections: await transport.listen(),
       token: token,
+      syncExclusions: syncExclusions,
     );
     String? portPath;
     if (transport is LoopbackTcpTransport) {

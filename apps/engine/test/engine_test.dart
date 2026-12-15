@@ -10,8 +10,7 @@ void main() {
       expect(parseCliArgs(['--version']).command, 'version');
     });
     test('download captures the url', () {
-      final result =
-          parseCliArgs(['download', 'https://example.com/f.zip']);
+      final result = parseCliArgs(['download', 'https://example.com/f.zip']);
       expect(result.command, 'download');
       expect(result.url, 'https://example.com/f.zip');
     });

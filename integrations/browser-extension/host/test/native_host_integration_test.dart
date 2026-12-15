@@ -141,61 +141,73 @@ class FakeEngine implements DownloadEngine {
 
 void main() {
   for (final typed in [false, true]) {
-  test('one framed ${typed ? 'stream.download' : 'download.create'} reaches the IPC engine', () async {
-    final engine = FakeEngine();
-    final connections = StreamController<IpcChannel>();
-    final server = IpcServer(
-      engine: engine,
-      connections: connections.stream,
-      token: 'test-token',
-    );
-    addTearDown(server.close);
-    addTearDown(connections.close);
+    test(
+      'one framed ${typed ? 'stream.download' : 'download.create'} reaches the IPC engine',
+      () async {
+        final engine = FakeEngine();
+        final connections = StreamController<IpcChannel>();
+        final server = IpcServer(
+          engine: engine,
+          connections: connections.stream,
+          token: 'test-token',
+        );
+        addTearDown(server.close);
+        addTearDown(connections.close);
 
-    Future<IpcClient> clientFactory() async {
-      final (serverSide, clientSide) = channelPair();
-      addTearDown(serverSide.close);
-      addTearDown(clientSide.close);
-      connections.add(serverSide);
-      return IpcClient.connect(
-        channelFactory: () async => clientSide,
-        token: 'test-token',
-      );
-    }
+        Future<IpcClient> clientFactory() async {
+          final (serverSide, clientSide) = channelPair();
+          addTearDown(serverSide.close);
+          addTearDown(clientSide.close);
+          connections.add(serverSide);
+          return IpcClient.connect(
+            channelFactory: () async => clientSide,
+            token: 'test-token',
+          );
+        }
 
-    final host = NativeHost(
-      clientFactory: clientFactory,
-      downloadDirectory: '/tmp/dl',
-    );
-    final input = StreamController<List<int>>();
-    final output = StreamController<List<int>>();
-    final replies = <Map<String, Object?>>[];
-    final replySub = NativeMessageCodec.decode(
-      output.stream,
-    ).listen(replies.add);
-    final run = host.run(input.stream, output.sink);
-    input.add(
-      NativeMessageCodec.encode({
-        'type': typed ? 'stream.download' : 'download.create',
-        'id': 'r1',
-        'url': typed ? 'https://media.example/feed' : 'http://127.0.0.1:9/f.bin',
-        if (typed) 'streamKind': 'dash',
-      }),
-    );
-    await Future<void>.delayed(const Duration(milliseconds: 200));
-    await input.close();
-    await run;
-    await Future<void>.delayed(const Duration(milliseconds: 50));
-    await replySub.cancel();
-    await output.close();
+        final host = NativeHost(
+          clientFactory: clientFactory,
+          downloadDirectory: '/tmp/dl',
+        );
+        final input = StreamController<List<int>>();
+        final output = StreamController<List<int>>();
+        final replies = <Map<String, Object?>>[];
+        final replySub = NativeMessageCodec.decode(
+          output.stream,
+        ).listen(replies.add);
+        final run = host.run(input.stream, output.sink);
+        input.add(
+          NativeMessageCodec.encode({
+            'type': typed ? 'stream.download' : 'download.create',
+            'id': 'r1',
+            'url': typed
+                ? 'https://media.example/feed'
+                : 'http://127.0.0.1:9/f.bin',
+            if (typed) 'streamKind': 'dash',
+          }),
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 200));
+        await input.close();
+        await run;
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+        await replySub.cancel();
+        await output.close();
 
-    expect(engine.calls, [typed ? 'create:https://media.example/feed' : 'create:http://127.0.0.1:9/f.bin']);
-    expect(engine.requests.single.streamKind, typed ? StreamKind.dash : null);
-    expect(replies, hasLength(1));
-    expect(replies.single['id'], 'r1');
-    expect(replies.single['ok'], isTrue);
-    expect(replies.single['downloadId'], 'dl-1');
-  });
+        expect(engine.calls, [
+          typed
+              ? 'create:https://media.example/feed'
+              : 'create:http://127.0.0.1:9/f.bin',
+        ]);
+        expect(
+          engine.requests.single.streamKind,
+          typed ? StreamKind.dash : null,
+        );
+        expect(replies, hasLength(1));
+        expect(replies.single['id'], 'r1');
+        expect(replies.single['ok'], isTrue);
+        expect(replies.single['downloadId'], 'dl-1');
+      },
+    );
   }
 
   test('one framed ytdlp.probe reaches a real engine over IPC', () async {

@@ -123,9 +123,7 @@ class PdmDialogButton extends StatelessWidget {
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(AppRadius.lg),
         ),
-        textStyle: AppTextSize.xs.textStyle(
-          weight: AppFontWeight.semibold,
-        ),
+        textStyle: AppTextSize.xs.textStyle(weight: AppFontWeight.semibold),
       ),
       onPressed: onPressed,
       child: Text(label),

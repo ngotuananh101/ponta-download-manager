@@ -131,14 +131,8 @@ void main() {
 
     test('completed shows a folder, failed/queued/cancelled a file', () {
       expect(downloadStateIcon(DownloadState.completed), Icons.folder);
-      expect(
-        downloadStateIcon(DownloadState.failed),
-        Icons.insert_drive_file,
-      );
-      expect(
-        downloadStateIcon(DownloadState.queued),
-        Icons.insert_drive_file,
-      );
+      expect(downloadStateIcon(DownloadState.failed), Icons.insert_drive_file);
+      expect(downloadStateIcon(DownloadState.queued), Icons.insert_drive_file);
       expect(
         downloadStateIcon(DownloadState.cancelled),
         Icons.insert_drive_file,
@@ -161,10 +155,7 @@ void main() {
         downloadStatusColor(scheme, DownloadState.paused),
         const Color(0xFFFACC15),
       );
-      expect(
-        downloadStatusColor(scheme, DownloadState.failed),
-        scheme.error,
-      );
+      expect(downloadStatusColor(scheme, DownloadState.failed), scheme.error);
       expect(
         downloadStatusColor(scheme, DownloadState.queued),
         scheme.onSurfaceVariant,

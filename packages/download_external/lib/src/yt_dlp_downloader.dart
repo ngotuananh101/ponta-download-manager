@@ -10,10 +10,8 @@ import 'yt_dlp_cookies.dart';
 import 'yt_dlp_progress.dart';
 
 /// Starts a process. Injectable so tests can use a fake yt-dlp.
-typedef ProcessStarter = Future<Process> Function(
-  String executable,
-  List<String> arguments,
-);
+typedef ProcessStarter =
+    Future<Process> Function(String executable, List<String> arguments);
 
 class _RunningDownload {
   _RunningDownload({
@@ -42,6 +40,7 @@ class _RunningDownload {
       active.kill(ProcessSignal.sigkill);
     });
   }
+
   String? finalPath;
   String lastErrorLine = '';
 
@@ -144,9 +143,14 @@ class YtDlpDownloader {
     );
     _running[downloadId] = running;
     unawaited(
-      _run(running, url, directPlaylist: directPlaylist,
-        format: format, cookie: directPlaylist ? null : cookie,
-        referrer: directPlaylist ? null : referrer),
+      _run(
+        running,
+        url,
+        directPlaylist: directPlaylist,
+        format: format,
+        cookie: directPlaylist ? null : cookie,
+        referrer: directPlaylist ? null : referrer,
+      ),
     );
     return controller.stream;
   }
@@ -177,197 +181,208 @@ class YtDlpDownloader {
     // inside returns except the retry, which requires attempt 0.
     String? firstError;
     for (var attempt = 0; ; attempt++) {
-    final args = [
-      '--ffmpeg-location',
-      ffmpegDir,
-      // Do not load local config that could add browser cookies or headers.
-      if (directPlaylist) ...['--ignore-config', '--force-generic-extractor'],
-      '--newline',
-      ..._jsRuntimeArgs,
-      '--print',
-      'after_move:filepath',
-      // Progress goes to stdout, but --print suppresses it unless
-      // --progress is also given. Without it the UI sees no
-      // progress at all (the row stays queued until it completes).
-      '--progress',
-      // The default `[download] NN% of ...` lines are per stream: a
-      // `<video>+bestaudio` pick prints two full 0→100% passes, which
-      // reads as the download restarting at 100%. The template names
-      // the stream each update belongs to, and the plan print names
-      // all the streams up front, so the run can be folded into one
-      // monotonic progress (see _onStdout).
-      '--progress-template',
-      ytDlpProgressTemplate,
-      '--print',
-      ytDlpStreamPlanPrint,
-      '-o',
-      running.outputTemplate,
-      if (format != null && format.isNotEmpty) ...['-f', format],
-      if (running.cookieFile != null) ...[
-        '--cookies',
-        running.cookieFile!.file.path,
-      ],
-      if (referrer != null && referrer.trim().isNotEmpty) ...[
-        '--referer',
-        referrer,
-      ],
-      url,
-    ];
-    Process process;
-    try {
-      process = await _processStarter(ytDlpPath, args);
-    } catch (e) {
-      _fail(running, 'yt-dlp-spawn-failed',
-        directPlaylist ? 'Could not start yt-dlp.' : 'Could not start yt-dlp: $e');
-      return;
-    }
-    running.process = process;
-    // A pause, cancel or shutdown can land while the process is still
-    // spawning. At that moment [running.process] was null, so there was
-    // nothing to kill and the intent was silently lost: the run then
-    // continued to completion after the caller had already been told it
-    // stopped. Now that the process exists, honour the intent; the
-    // normal exit path below emits the matching event and completes
-    // [running.done], which is what pause()/cancel() wait on.
-    if (running.stopped.isCompleted) running.requestStop();
-    // Wait for the output streams to drain, not just for exitCode:
-    // exitCode can complete before the last stdout lines (including
-    // the printed final path) have been delivered to the listener.
-    final stdoutDone = Completer<void>();
-    final stderrDone = Completer<void>();
-    final stdoutLines = process.stdout
-        .transform(const Utf8Decoder(allowMalformed: true))
-        .transform(const LineSplitter());
-    final stderrLines = process.stderr
-        .transform(const Utf8Decoder(allowMalformed: true))
-        .transform(const LineSplitter());
-    final stdoutSub = stdoutLines.listen(
-      (line) => _onStdout(running, line),
-      onDone: stdoutDone.complete,
-      onError: (Object _, StackTrace _) => stdoutDone.complete(),
-      cancelOnError: true,
-    );
-    final stderrSub = stderrLines.listen(
-      (line) {
-        if (!directPlaylist && line.trim().isNotEmpty) {
-          // Error lines reach the UI; never surface cookie material.
-          running.lastErrorLine = scrubCookieMaterial(
-            line.trim(),
-            running.cookieFile?.file.path,
-          );
-        }
-      },
-      onDone: stderrDone.complete,
-      onError: (Object _, StackTrace _) => stderrDone.complete(),
-      cancelOnError: true,
-    );
-    final exitCode = await process.exitCode;
-    running.killTimer?.cancel();
-    running.killTimer = null;
-    running.process = null;
-    if (running.shuttingDown) {
-      // Engine shutdown: close the stream without an event. The
-      // record stays non-terminal so recovery resumes it.
-      //
-      // Unless the process already finished: exit 0 means the file
-      // was transferred and yt-dlp only has to report it. Dropping
-      // that leaves a finished download recorded as downloading, and
-      // the next startup downloads it again from the beginning — the
-      // "reaches 100% then starts over" symptom. A finished run is
-      // reported like any other; nothing here needs shutting down.
-      if (exitCode != 0) {
-        await stdoutSub.cancel();
-        await stderrSub.cancel();
-        running.cookieFile?.delete();
-        _running.remove(running.downloadId);
-        unawaited(running.controller.close());
-        running.done.complete();
-        return;
-      }
-    }
-    if (!running.paused && !running.cancelled && !running.shuttingDown) {
-      // Normal exit: drain the output so the final printed path and
-      // the last progress lines are not lost. After a pause/cancel
-      // the process was killed and a child may hold the pipe open,
-      // so the streams are not awaited there (those lines are not
-      // needed for a paused/cancelled download). Same under
-      // shutdown, where a grandchild may hold the pipe open forever:
-      // the finished run is reported from the path on disk instead.
-      await Future.any<void>([
-        Future.wait([stdoutDone.future, stderrDone.future]).then<void>((_) {}),
-        running.stopped.future,
-      ]);
-    }
-    await stdoutSub.cancel();
-    await stderrSub.cancel();
-    if (running.reportFinishedOnStop && exitCode == 0 &&
-        (running.cancelled || running.paused)) {
-      final path = _finishedPath(running);
-      if (path != null) {
-        _complete(running, path);
-        return;
-      }
-    }
-    if (running.cancelled) {
-      _finish(
-        running,
-        DownloadEvent.stateChanged(
-          downloadId: running.downloadId,
-          status: DownloadStatus.cancelled,
-        ),
-      );
-      return;
-    }
-    if (running.paused) {
-      _finish(
-        running,
-        DownloadEvent.stateChanged(
-          downloadId: running.downloadId,
-          status: DownloadStatus.paused,
-        ),
-      );
-      return;
-    }
-    if (exitCode == 0) {
-      final filePath = _finishedPath(running);
-      if (filePath == null) {
+      final args = [
+        '--ffmpeg-location',
+        ffmpegDir,
+        // Do not load local config that could add browser cookies or headers.
+        if (directPlaylist) ...['--ignore-config', '--force-generic-extractor'],
+        '--newline',
+        ..._jsRuntimeArgs,
+        '--print',
+        'after_move:filepath',
+        // Progress goes to stdout, but --print suppresses it unless
+        // --progress is also given. Without it the UI sees no
+        // progress at all (the row stays queued until it completes).
+        '--progress',
+        // The default `[download] NN% of ...` lines are per stream: a
+        // `<video>+bestaudio` pick prints two full 0→100% passes, which
+        // reads as the download restarting at 100%. The template names
+        // the stream each update belongs to, and the plan print names
+        // all the streams up front, so the run can be folded into one
+        // monotonic progress (see _onStdout).
+        '--progress-template',
+        ytDlpProgressTemplate,
+        '--print',
+        ytDlpStreamPlanPrint,
+        '-o',
+        running.outputTemplate,
+        if (format != null && format.isNotEmpty) ...['-f', format],
+        if (running.cookieFile != null) ...[
+          '--cookies',
+          running.cookieFile!.file.path,
+        ],
+        if (referrer != null && referrer.trim().isNotEmpty) ...[
+          '--referer',
+          referrer,
+        ],
+        url,
+      ];
+      Process process;
+      try {
+        process = await _processStarter(ytDlpPath, args);
+      } catch (e) {
         _fail(
           running,
-          'yt-dlp-no-output',
-          'yt-dlp finished but produced no file',
+          'yt-dlp-spawn-failed',
+          directPlaylist
+              ? 'Could not start yt-dlp.'
+              : 'Could not start yt-dlp: $e',
         );
         return;
       }
-      _complete(running, filePath);
+      running.process = process;
+      // A pause, cancel or shutdown can land while the process is still
+      // spawning. At that moment [running.process] was null, so there was
+      // nothing to kill and the intent was silently lost: the run then
+      // continued to completion after the caller had already been told it
+      // stopped. Now that the process exists, honour the intent; the
+      // normal exit path below emits the matching event and completes
+      // [running.done], which is what pause()/cancel() wait on.
+      if (running.stopped.isCompleted) running.requestStop();
+      // Wait for the output streams to drain, not just for exitCode:
+      // exitCode can complete before the last stdout lines (including
+      // the printed final path) have been delivered to the listener.
+      final stdoutDone = Completer<void>();
+      final stderrDone = Completer<void>();
+      final stdoutLines = process.stdout
+          .transform(const Utf8Decoder(allowMalformed: true))
+          .transform(const LineSplitter());
+      final stderrLines = process.stderr
+          .transform(const Utf8Decoder(allowMalformed: true))
+          .transform(const LineSplitter());
+      final stdoutSub = stdoutLines.listen(
+        (line) => _onStdout(running, line),
+        onDone: stdoutDone.complete,
+        onError: (Object _, StackTrace _) => stdoutDone.complete(),
+        cancelOnError: true,
+      );
+      final stderrSub = stderrLines.listen(
+        (line) {
+          if (!directPlaylist && line.trim().isNotEmpty) {
+            // Error lines reach the UI; never surface cookie material.
+            running.lastErrorLine = scrubCookieMaterial(
+              line.trim(),
+              running.cookieFile?.file.path,
+            );
+          }
+        },
+        onDone: stderrDone.complete,
+        onError: (Object _, StackTrace _) => stderrDone.complete(),
+        cancelOnError: true,
+      );
+      final exitCode = await process.exitCode;
+      running.killTimer?.cancel();
+      running.killTimer = null;
+      running.process = null;
+      if (running.shuttingDown) {
+        // Engine shutdown: close the stream without an event. The
+        // record stays non-terminal so recovery resumes it.
+        //
+        // Unless the process already finished: exit 0 means the file
+        // was transferred and yt-dlp only has to report it. Dropping
+        // that leaves a finished download recorded as downloading, and
+        // the next startup downloads it again from the beginning — the
+        // "reaches 100% then starts over" symptom. A finished run is
+        // reported like any other; nothing here needs shutting down.
+        if (exitCode != 0) {
+          await stdoutSub.cancel();
+          await stderrSub.cancel();
+          running.cookieFile?.delete();
+          _running.remove(running.downloadId);
+          unawaited(running.controller.close());
+          running.done.complete();
+          return;
+        }
+      }
+      if (!running.paused && !running.cancelled && !running.shuttingDown) {
+        // Normal exit: drain the output so the final printed path and
+        // the last progress lines are not lost. After a pause/cancel
+        // the process was killed and a child may hold the pipe open,
+        // so the streams are not awaited there (those lines are not
+        // needed for a paused/cancelled download). Same under
+        // shutdown, where a grandchild may hold the pipe open forever:
+        // the finished run is reported from the path on disk instead.
+        await Future.any<void>([
+          Future.wait([
+            stdoutDone.future,
+            stderrDone.future,
+          ]).then<void>((_) {}),
+          running.stopped.future,
+        ]);
+      }
+      await stdoutSub.cancel();
+      await stderrSub.cancel();
+      if (running.reportFinishedOnStop &&
+          exitCode == 0 &&
+          (running.cancelled || running.paused)) {
+        final path = _finishedPath(running);
+        if (path != null) {
+          _complete(running, path);
+          return;
+        }
+      }
+      if (running.cancelled) {
+        _finish(
+          running,
+          DownloadEvent.stateChanged(
+            downloadId: running.downloadId,
+            status: DownloadStatus.cancelled,
+          ),
+        );
+        return;
+      }
+      if (running.paused) {
+        _finish(
+          running,
+          DownloadEvent.stateChanged(
+            downloadId: running.downloadId,
+            status: DownloadStatus.paused,
+          ),
+        );
+        return;
+      }
+      if (exitCode == 0) {
+        final filePath = _finishedPath(running);
+        if (filePath == null) {
+          _fail(
+            running,
+            'yt-dlp-no-output',
+            'yt-dlp finished but produced no file',
+          );
+          return;
+        }
+        _complete(running, filePath);
+        return;
+      }
+      if (directPlaylist) {
+        _fail(
+          running,
+          'yt-dlp-failed',
+          'Could not download this stream. The URL may have expired or require browser access.',
+        );
+        return;
+      }
+      final message = running.lastErrorLine.isNotEmpty
+          ? running.lastErrorLine
+          : 'yt-dlp exited with code $exitCode';
+      // Format selection happens before any transfer, so a failure
+      // here means nothing was downloaded yet: retrying without
+      // cookies is safe. The original error is kept when the retry
+      // fails too.
+      if (attempt == 0 &&
+          running.cookieFile != null &&
+          message.contains('Requested format is not available')) {
+        firstError = message;
+        running.cookieFile?.delete();
+        running.cookieFile = null;
+        running.lastErrorLine = '';
+        running.finalPath = null;
+        continue;
+      }
+      _fail(running, 'yt-dlp-failed', firstError ?? message);
       return;
-    }
-    if (directPlaylist) {
-      _fail(running, 'yt-dlp-failed',
-        'Could not download this stream. The URL may have expired or require browser access.');
-      return;
-    }
-    final message = running.lastErrorLine.isNotEmpty
-        ? running.lastErrorLine
-        : 'yt-dlp exited with code $exitCode';
-    // Format selection happens before any transfer, so a failure
-    // here means nothing was downloaded yet: retrying without
-    // cookies is safe. The original error is kept when the retry
-    // fails too.
-    if (attempt == 0 &&
-        running.cookieFile != null &&
-        message.contains('Requested format is not available')) {
-      firstError = message;
-      running.cookieFile?.delete();
-      running.cookieFile = null;
-      running.lastErrorLine = '';
-      running.finalPath = null;
-      continue;
-    }
-    _fail(running, 'yt-dlp-failed', firstError ?? message);
-    return;
     } // for (attempt)
   }
-
 
   /// Probes [url] with `yt-dlp -J --no-playlist` and returns the video
   /// metadata and formats, or a `supported: false` result when no
@@ -423,6 +438,12 @@ class YtDlpDownloader {
     }
   }
 
+  Future<YtDlpProbeResult> probePlaylist(String url) => _probeOnce(
+    url: url,
+    directPlaylist: true,
+    timeout: const Duration(seconds: 20),
+  );
+
   /// One `yt-dlp -J --no-playlist` run. Never throws for a yt-dlp
   /// failure; those are reported in the result. The temp cookies file
   /// (when [cookieFile] is given) is owned by the caller and deleted
@@ -431,6 +452,7 @@ class YtDlpDownloader {
     required String url,
     TempCookieFile? cookieFile,
     String? referrer,
+    bool directPlaylist = false,
     required Duration timeout,
   }) async {
     {
@@ -438,11 +460,9 @@ class YtDlpDownloader {
       final args = <String>[
         '-J',
         '--no-playlist',
+        if (directPlaylist) ...['--ignore-config', '--force-generic-extractor'],
         ..._jsRuntimeArgs,
-        if (cookieFile != null) ...[
-          '--cookies',
-          cookieFile.file.path,
-        ],
+        if (cookieFile != null) ...['--cookies', cookieFile.file.path],
         if (referrer != null && referrer.trim().isNotEmpty) ...[
           '--referer',
           referrer,
@@ -452,7 +472,10 @@ class YtDlpDownloader {
       final ProcessResult process;
       try {
         process = await runExternalToolProcess(
-          ytDlpPath, args, startProcess: _processStarter, timeout: timeout,
+          ytDlpPath,
+          args,
+          startProcess: _processStarter,
+          timeout: timeout,
           stdoutEncoding: utf8,
           // Diagnostics are best effort and must not invalidate valid JSON.
           stderrEncoding: const Utf8Codec(allowMalformed: true),
@@ -467,17 +490,25 @@ class YtDlpDownloader {
         return YtDlpProbeResult(
           supported: false,
           errorCode: 'yt-dlp-probe-failed',
-          errorMessage: scrubCookieMaterial('Could not read yt-dlp output: $e', cookieFile?.file.path),
+          errorMessage: scrubCookieMaterial(
+            'Could not read yt-dlp output: $e',
+            cookieFile?.file.path,
+          ),
         );
       }
-      final stderrLines = const LineSplitter().convert(process.stderr as String)
-          .map((line) => line.trim()).where((line) => line.isNotEmpty);
+      final stderrLines = const LineSplitter()
+          .convert(process.stderr as String)
+          .map((line) => line.trim())
+          .where((line) => line.isNotEmpty);
       // Error lines reach the UI; never surface cookie material.
       final lastError = stderrLines.isEmpty
           ? 'yt-dlp exited with code ${process.exitCode}'
           : scrubCookieMaterial(stderrLines.last, cookieFile?.file.path);
       if (process.exitCode == 0) {
-        final result = _probeResultFromJson(process.stdout as String);
+        final result = _probeResultFromJson(
+          process.stdout as String,
+          directPlaylist: directPlaylist,
+        );
         if (result != null) {
           return result;
         }
@@ -515,7 +546,10 @@ class YtDlpDownloader {
 
   /// Parses `yt-dlp -J` stdout into a probe result, or null when it
   /// is not a JSON object with at least one format.
-  YtDlpProbeResult? _probeResultFromJson(String stdout) {
+  YtDlpProbeResult? _probeResultFromJson(
+    String stdout, {
+    required bool directPlaylist,
+  }) {
     try {
       final decoded = jsonDecode(stdout);
       if (decoded is! Map<String, dynamic>) {
@@ -526,7 +560,9 @@ class YtDlpDownloader {
       if (rawFormats is List) {
         for (final raw in rawFormats) {
           if (raw is Map<String, dynamic>) {
-            final format = _formatFromJson(raw);
+            // HLS variants can declare RESOLUTION without CODECS. Missing
+            // codec is not the same as an explicit audio-only vcodec=none.
+            final format = _formatFromJson(raw, directPlaylist: directPlaylist);
             if (format != null) {
               formats.add(format);
             }
@@ -552,14 +588,16 @@ class YtDlpDownloader {
   /// Maps one yt-dlp `-J` format object to [YtDlpFormat], or null
   /// when it has no format id. yt-dlp uses snake_case keys and
   /// numeric fields may be int or double.
-  YtDlpFormat? _formatFromJson(Map<String, dynamic> json) {
+  YtDlpFormat? _formatFromJson(
+    Map<String, dynamic> json, {
+    required bool directPlaylist,
+  }) {
     final formatId = json['format_id'];
     if (formatId is! String || formatId.isEmpty) {
       return null;
     }
     int? asInt(dynamic value) => value is num ? value.toInt() : null;
-    double? asDouble(dynamic value) =>
-        value is num ? value.toDouble() : null;
+    double? asDouble(dynamic value) => value is num ? value.toDouble() : null;
     return YtDlpFormat(
       formatId: formatId,
       ext: json['ext'] as String? ?? '',
@@ -568,7 +606,8 @@ class YtDlpDownloader {
       height: asInt(json['height']),
       filesize: asInt(json['filesize']),
       filesizeApprox: asInt(json['filesize_approx']),
-      vcodec: json['vcodec'] as String? ?? 'none',
+      vcodec:
+          json['vcodec'] as String? ?? (directPlaylist ? 'unknown' : 'none'),
       acodec: json['acodec'] as String? ?? 'none',
       fps: asDouble(json['fps']),
       note: json['format_note'] as String?,
@@ -636,7 +675,8 @@ class YtDlpDownloader {
   String? _finishedPath(_RunningDownload running) {
     final path = running.finalPath;
     if (path != null &&
-        FileSystemEntity.typeSync(path, followLinks: false) == FileSystemEntityType.file) {
+        FileSystemEntity.typeSync(path, followLinks: false) ==
+            FileSystemEntityType.file) {
       return path;
     }
     // Only the owner of a private directory can use a disk fallback
@@ -645,14 +685,18 @@ class YtDlpDownloader {
   }
 
   String? _stagedFinalPath(_RunningDownload running) {
-    final stem = p
-        .basename(running.outputTemplate)
-        .replaceAll('.%(ext)s', '');
+    final stem = p.basename(running.outputTemplate).replaceAll('.%(ext)s', '');
     try {
-      final outputs = Directory(running.outputDir).listSync(followLinks: false)
+      final outputs = Directory(running.outputDir)
+          .listSync(followLinks: false)
           .whereType<File>()
-          .where((file) => p.basenameWithoutExtension(file.path) == stem &&
-              _outputExtensions.any((ext) => p.extension(file.path) == '.$ext'))
+          .where(
+            (file) =>
+                p.basenameWithoutExtension(file.path) == stem &&
+                _outputExtensions.any(
+                  (ext) => p.extension(file.path) == '.$ext',
+                ),
+          )
           .toList();
       return outputs.length == 1 ? outputs.single.path : null;
     } on FileSystemException {
@@ -686,10 +730,10 @@ class YtDlpDownloader {
   };
 
   void _complete(_RunningDownload running, String path) {
-    _finish(running, DownloadEvent.completed(
-      downloadId: running.downloadId,
-      filePath: path,
-    ));
+    _finish(
+      running,
+      DownloadEvent.completed(downloadId: running.downloadId, filePath: path),
+    );
   }
 
   void _fail(_RunningDownload running, String code, String message) {
@@ -738,12 +782,15 @@ class YtDlpDownloader {
     running.requestStop();
     // Do not report success or let the caller remove the staging directory
     // while an unresponsive process might still be writing to it.
-    await running.done.future.timeout(const Duration(seconds: 3), onTimeout: () {
-      throw const DownloadError(
-        'yt-dlp-stop-timeout',
-        'yt-dlp did not stop in time',
-      );
-    });
+    await running.done.future.timeout(
+      const Duration(seconds: 3),
+      onTimeout: () {
+        throw const DownloadError(
+          'yt-dlp-stop-timeout',
+          'yt-dlp did not stop in time',
+        );
+      },
+    );
   }
 
   /// Kills all running processes without emitting a terminal event
