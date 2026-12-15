@@ -184,6 +184,7 @@ void main() {
                 ? 'https://media.example/feed'
                 : 'http://127.0.0.1:9/f.bin',
             if (typed) 'streamKind': 'dash',
+            if (typed) 'title': 'Lesson 3.1',
           }),
         );
         await Future<void>.delayed(const Duration(milliseconds: 200));
@@ -202,6 +203,9 @@ void main() {
           engine.requests.single.streamKind,
           typed ? StreamKind.dash : null,
         );
+        if (typed) {
+          expect(engine.requests.single.destination, '/tmp/dl/Lesson 3.1.mpd');
+        }
         expect(replies, hasLength(1));
         expect(replies.single['id'], 'r1');
         expect(replies.single['ok'], isTrue);

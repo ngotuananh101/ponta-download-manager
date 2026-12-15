@@ -147,7 +147,14 @@ class NativeHost {
     Map<String, Object?> message,
   ) async {
     final probe = message['type'] == 'stream.probe';
-    final fields = {'type', 'id', 'url', 'streamKind', if (!probe) 'height'};
+    final fields = {
+      'type',
+      'id',
+      'url',
+      'streamKind',
+      if (!probe) ...['height', 'title'],
+    };
+    final title = message['title'];
     final height = message['height'];
     if (message.containsKey('height') &&
         (height is! int || height < 1 || height > 16384)) {
@@ -166,6 +173,7 @@ class NativeHost {
         uri.host.isEmpty ||
         uri.authority.contains('@') ||
         (uri.scheme != 'http' && uri.scheme != 'https') ||
+        (message.containsKey('title') && title is! String) ||
         message.keys.any((key) => !fields.contains(key))) {
       return _error(
         id,
@@ -202,7 +210,10 @@ class NativeHost {
       final result = await client.createDownload(
         CreateDownloadRequest(
           url: url,
-          destination: p.join(downloadDirectory, 'stream'),
+          destination: p.join(
+            downloadDirectory,
+            _streamFileName(title as String?, kind),
+          ),
           conflictPolicy: FileConflictPolicy.rename,
           streamKind: kind,
         ),
@@ -229,6 +240,35 @@ class NativeHost {
       'stream-outcome-unknown',
       'PDM did not confirm whether the stream was added.',
     );
+  }
+
+  static String _streamFileName(String? title, StreamKind kind) {
+    if (title == null) return 'stream';
+    final clean = title
+        .replaceAll(RegExp(r'[/\\:*?"<>|\x00-\x1f\x7f-\x9f]'), ' ')
+        .replaceAll(RegExp(r'\s+'), ' ')
+        .replaceAll(RegExp(r'^[. ]+|[. ]+$'), '');
+    final stem = StringBuffer();
+    var bytes = 0;
+    for (final rune in clean.runes) {
+      // Leave room for the extension and any conflict suffix in a 255-byte name.
+      bytes += rune <= 0x7f ? 1 : rune <= 0x7ff ? 2 : rune <= 0xffff ? 3 : 4;
+      if (bytes > 220) break;
+      stem.writeCharCode(rune);
+    }
+    var name = stem.toString().replaceFirst(RegExp(r'[. ]+$'), '');
+    if (name.isEmpty) return 'stream';
+    final device = name.split('.').first.trimRight();
+    final reserved = RegExp(
+      r'^(?:CON|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³])$',
+      caseSensitive: false,
+    );
+    if (reserved.hasMatch(device)) {
+      name = '_$name';
+    }
+    // The engine replaces the placeholder extension with yt-dlp's actual
+    // output extension. This keeps dots within the title intact.
+    return '$name.${kind == StreamKind.hls ? 'm3u8' : 'mpd'}';
   }
 
   Future<Map<String, Object?>> _handleCreate(

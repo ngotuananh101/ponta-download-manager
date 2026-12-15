@@ -103,7 +103,8 @@ function initPopup(doc, chromeApi, {
     badge.textContent = network ? item.streamKind.toUpperCase() : item.type;
     const name = doc.createElement('span');
     name.className = 'name';
-    name.textContent = network ? (item.streamKind === 'dash' ? 'DASH manifest' : 'HLS playlist')
+    name.textContent = network
+      ? item.title || (item.streamKind === 'dash' ? 'DASH manifest' : 'HLS playlist')
       : item.fileName || item.url;
     if (!network) name.title = item.url;
     row.append(badge, name);

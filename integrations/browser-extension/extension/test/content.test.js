@@ -205,6 +205,16 @@ test('only the active source gets intrinsic dimensions, even after a duplicate',
   ]);
 });
 
+test('only the selected video source gets the player title', () => {
+  const video = Object.assign(el('video', {title: 'Lesson 3.1'}, [
+    el('source', {src: 'selected.m3u8'}), el('source', {src: 'other.m3u8'}),
+  ]), {currentSrc: 'https://example.com/page/selected.m3u8'});
+  const rows = collectMedia(fakeDoc([video]));
+  assert.deepEqual(rows.map(({fileName, videoTitle}) => [fileName, videoTitle]), [
+    ['selected.m3u8', 'Lesson 3.1'], ['other.m3u8', undefined],
+  ]);
+});
+
 test('debounced metadata events publish changed dimensions but skip identical scans', () => {
   const video = el('video', {src: 'movie.mp4'});
   const doc = fakeDoc([video]);

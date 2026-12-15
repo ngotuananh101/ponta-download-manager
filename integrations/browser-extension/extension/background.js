@@ -368,7 +368,8 @@ function sendDownload(
     } else if (directStream && ['stream-outcome-unknown', 'timeout', 'connection-closed'].includes(reply.code)) {
       finish(unconfirmedStream);
     } else if (directStream) {
-      const upgrade = ['invalid-message', 'stream-upgrade-required'].includes(reply.code);
+      const upgrade = ['invalid-message', 'stream-upgrade-required'].includes(reply.code) ||
+        (reply.code === 'invalid-params' && options.title);
       finish({ok: false, code: upgrade ? 'stream-upgrade-required' : 'stream-download-failed',
         message: upgrade ? STREAM_UPGRADE_MESSAGE : 'PDM could not add the stream.'});
     } else {
@@ -412,6 +413,7 @@ function sendDownload(
     const message = directStream ? {type, id, url, streamKind: options.streamKind}
       : resolving ? {type, id} : {type, id, url, fileName};
     if (directStream && options.height !== undefined) message.height = options.height;
+    if (directStream && options.title) message.title = options.title;
     if (!directStream && cookie) {
       message.cookie = cookie;
     }
@@ -1097,39 +1099,70 @@ async function domMediaId(tabId, url) {
   return Array.from(new Uint8Array(hash), (byte) => byte.toString(16).padStart(2, '0')).join('');
 }
 
-async function mergeMediaItems(tabId, dom, captured) {
+function textTitle(value) {
+  if (typeof value !== 'string') return undefined;
+  // A browser may return its address as the title of a document without one.
+  const title = value.replace(/[\u0000-\u001f\u007f-\u009f\u{202a}-\u{202e}\u{2066}-\u{2069}]/gu, ' ')
+    .replace(/\s+/g, ' ').trim();
+  if (!title || /\b(?:https?:\/\/|blob:|data:)|^\S+[\/?#]\S+$/i.test(title)) return undefined;
+  return title.slice(0, 512);
+}
+
+function playlistTitle(candidate, videoTitle, tabTitle) {
+  const title = textTitle(videoTitle) || textTitle(tabTitle);
+  if (title) return title;
+  try {
+    // Only the final path component, never the query or a decoded URL.
+    const leaf = decodeURIComponent(new URL(candidate.url).pathname.split('/').pop());
+    if (!/\.(?:m3u8|mpd)$/i.test(leaf) || /[\/\\?#=&]/.test(leaf)) return undefined;
+    const stem = textTitle(leaf.replace(/\.(?:m3u8|mpd)$/i, ''));
+    if (stem && /[\p{L}\p{N}]/u.test(stem) &&
+        !/^(?:index|playlist|master|manifest|main|media|stream|video|live|chunklist)$/i.test(stem)) return stem;
+  } catch { /* Ignore malformed path escapes. */ }
+  return undefined;
+}
+
+async function mergeMediaItems(tab, dom, captured) {
   const remaining = new Map(captured.map((item) => [item.url, item]));
   const capturedUrls = new Set(remaining.keys());
-  const publicRow = (item) => ({
-    source: 'network', candidateId: item.id, streamKind: item.streamKind, expiresAt: item.expiresAt,
-    ...(playlistDownloadsEnabled && {downloadAvailable: true}),
-  });
+  const publicRow = (item, videoTitle) => {
+    const title = playlistTitle(item, videoTitle, tab.title);
+    return {
+      source: 'network', candidateId: item.id, streamKind: item.streamKind, expiresAt: item.expiresAt,
+      ...(title && {title}),
+      ...(playlistDownloadsEnabled && {downloadAvailable: true}),
+    };
+  };
   const result = [];
   for (const item of dom) {
     const url = withoutFragment(item.url);
     const match = remaining.get(url);
     if (match) {
       remaining.delete(url);
-      result.push({...publicRow(match), domId: await domMediaId(tabId, item.url)});
+      result.push({...publicRow(match, item.videoTitle), domId: await domMediaId(tab.id, item.url)});
     } else if (!capturedUrls.has(url)) {
       result.push(item);
     }
   }
-  return [...result, ...Array.from(remaining.values(), publicRow)];
+  return [...result, ...Array.from(remaining.values(), (item) => publicRow(item))];
 }
 
-async function currentPlaylist(chromeApi, candidateId) {
+async function currentPlaylist(chromeApi, candidateId, withTitle = false) {
   const view = activeViewVersion;
   const tab = await activeTab(chromeApi);
   if (typeof tab?.id !== 'number' || tab.incognito) return null;
   const valid = playlistCapture.guard(tab.id);
   const items = await playlistCapture.list(tab.id);
   if (!items.some(({id}) => id === candidateId)) return null;
+  const dom = withTitle ? await new Promise((resolve) => getMediaForTab(chromeApi, tab.id, resolve)) : [];
   const current = await activeTab(chromeApi);
   if (current?.id !== tab.id || current.url !== tab.url) return null;
   // Re-read after checking the active tab; same-URL reloads invalidate IDs too.
   const candidate = (await playlistCapture.list(tab.id)).find(({id}) => id === candidateId);
-  return candidate ? {candidate, valid: () => view === activeViewVersion && valid() && candidate.expiresAt > Date.now()} : null;
+  if (!candidate) return null;
+  const title = withTitle ? playlistTitle(candidate,
+    dom.find(({url}) => withoutFragment(url) === candidate.url)?.videoTitle, current.title) : undefined;
+  return {candidate, title, valid: () => view === activeViewVersion && valid() && candidate.expiresAt > Date.now()};
 }
 
 const streamRequests = new Map();
@@ -1228,7 +1261,7 @@ function handleMessage(chromeApi, message, sender, sendResponse) {
           }
           const valid = playlistCapture.guard(tabId);
           playlistCapture.list(tabId)
-            .then((captured) => mergeMediaItems(tabId, items, captured))
+            .then((captured) => mergeMediaItems(tabs[0], items, captured))
             .then((merged) => sendResponse({items: valid() ? merged : items}),
               () => sendResponse({items}));
         });
@@ -1260,12 +1293,12 @@ function handleMessage(chromeApi, message, sender, sendResponse) {
             !(await playlistHeights(chromeApi, candidateId))?.includes(height))) {
           return sendResponse({ok: false, code: 'invalid-height', message: 'Select Auto or refresh qualities.'});
         }
-        const match = await currentPlaylist(chromeApi, candidateId);
+        const match = await currentPlaylist(chromeApi, candidateId, true);
         const kind = match?.candidate.streamKind;
         if ((kind !== 'hls' && kind !== 'dash') || !match.valid()) return unavailable();
         sendDownload(chromeApi, match.candidate.url, undefined, undefined, undefined,
           ({ok, code, message}) => sendResponse(ok ? {ok} : {ok, code, message}),
-          {type: 'stream.download', streamKind: kind, height});
+          {type: 'stream.download', streamKind: kind, height, title: match.title});
       })().catch(unavailable);
       return true;
     }
@@ -1461,7 +1494,10 @@ function setupExtension(chromeApi, options) {
     }
     if (chromeApi.tabs.onUpdated) {
       chromeApi.tabs.onUpdated.addListener((tabId, changeInfo) => {
-        if (!changeInfo.url) return;
+        if (!changeInfo.url) {
+          if (typeof changeInfo.title === 'string') mediaChanged();
+          return;
+        }
         const url = changeInfo.url;
         clearMediaForTab(chromeApi, tabId, () => {
           mediaChanged();

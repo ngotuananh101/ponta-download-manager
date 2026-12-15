@@ -515,9 +515,12 @@ void main() {
 
     const selected = 'bv[height=720]+ba/b[height=720]/bv[height=720]';
     test(
-      'an extensionless paused HLS job recovers and publishes through yt-dlp',
+      'a paused HLS job recovers and publishes its full dotted title',
       () async {
         const url = 'https://media.example/watch?stream=1';
+        const title = 'Bài 3.1';
+        final occupied = File(p.join(tempDir.path, '$title.mp4'))
+          ..writeAsStringSync('keep');
         final argsLog = p.join(tempDir.path, 'argv.txt');
         final fake = await makeFakeYtDlp('''#!/bin/sh
 printf '%s\\n' "\$@" > '$argsLog'
@@ -538,8 +541,9 @@ printf '%s\\n' "\$output"
           final info = await first.createDownload(
             CreateDownloadRequest(
               url: url,
-              destination: p.join(tempDir.path, 'stream'),
+              destination: p.join(tempDir.path, '$title.m3u8'),
               paused: true,
+              conflictPolicy: FileConflictPolicy.rename,
               ytDlpFormat: selected,
               streamKind: StreamKind.hls,
             ),
@@ -561,7 +565,8 @@ printf '%s\\n' "\$output"
         await recovered.resumeDownload(id);
         final done = await finished;
         expect(done.downloadId, id);
-        expect(done.filePath, p.join(tempDir.path, 'stream.mp4'));
+        expect(done.filePath, p.join(tempDir.path, '$title (1).mp4'));
+        expect(occupied.readAsStringSync(), 'keep');
         expect(File(done.filePath).readAsStringSync(), 'synthetic media');
         final argv = File(argsLog).readAsLinesSync();
         expect(

@@ -354,6 +354,57 @@ test('network rows merge with fresh DOM scans without exposing the captured URL'
   assert.equal(separate.response().items.length, 2);
 });
 
+for (const [scenario, videoTitle, tabTitle, leaf, expected] of [
+  ['prefer the matched player title', '  Bài 3.1  ', 'Course', 'intro.m3u8', 'Bài 3.1'],
+  ['prefer the tab title to the playlist basename', undefined, '  Course  ', 'intro.m3u8', 'Course'],
+  ['use the playlist basename without its query', undefined, 'https://cdn.example.com/private?sig=secret-sentinel',
+    'Lesson%203.1.mpd', 'Lesson 3.1'],
+  ['skip generic playlist names', undefined, '', 'master.m3u8', undefined],
+  ['use the tab title without a matching player', undefined, 'Recorded lesson', 'index.m3u8', 'Recorded lesson'],
+  ['skip URL-shaped tab titles', undefined, 'cdn.example.com/master.m3u8?sig=secret-sentinel',
+    'master.m3u8', undefined],
+]) {
+  test(`playlist display and native download ${scenario}`, async () => {
+    const f = withPlaylistCapture();
+    const candidate = f.sessionValues['pdmPlaylists:1'].items[0];
+    candidate.url = f.url.replace('/get?', `/${leaf}?`);
+    candidate.streamKind = leaf.endsWith('.mpd') ? 'dash' : 'hls';
+    f.chromeApi.tabs.query = (_, cb) => cb([{id: 1, title: tabTitle}]);
+    emitMessage(f.listeners, {type: 'media.found', items: [
+      {type: 'video', url: 'https://cdn.example.com/unrelated.m3u8', videoTitle: 'Unrelated player'},
+      ...(videoTitle ? [{type: 'video', url: candidate.url + '#player', videoTitle}] : []),
+    ]}, {tab: {id: 1}});
+    const {items} = await emitMessage(f.listeners, {type: 'media.list'}).completed;
+    const row = items.find(({source}) => source === 'network');
+    assert.equal(row.title, expected);
+    assert.ok(!JSON.stringify(row).includes('secret-sentinel'));
+    assert.equal(f.ports.length, 0);
+
+    const download = emitMessage(f.listeners,
+      {type: 'playlist.download', candidateId: row.candidateId, title: 'Not trusted'});
+    await drainBrowserCallbacks();
+    const [port] = f.ports;
+    const [request] = port.posted;
+    assert.deepEqual(request, {type: 'stream.download', id: request.id,
+      url: candidate.url, streamKind: candidate.streamKind, ...(expected && {title: expected})});
+    assert.deepEqual(f.cookieRequests, []);
+    port._emitMessage({id: request.id, ok: true});
+    assert.deepEqual(await download.completed, {ok: true});
+  });
+}
+
+test('a tab title update refreshes open popups without discarding the playlist', async () => {
+  const f = withPlaylistCapture();
+  const notifications = [];
+  f.chromeApi.runtime.sendMessage = (message) => notifications.push(message);
+  f.chromeApi.tabs.query = (_, cb) => cb([{id: 1, title: 'New title'}]);
+  f.listeners.tabUpdated[0](1, {title: 'New title'});
+  assert.deepEqual(notifications, [{type: 'media.changed'}]);
+  const {items: [row]} = await emitMessage(f.listeners, {type: 'media.list'}).completed;
+  assert.equal(row.candidateId, 'pick-1');
+  assert.equal(row.title, 'New title');
+});
+
 test('an opaque DOM download still works after network permission revocation', async () => {
   const f = withPlaylistCapture();
   const url = f.url + '#player';
@@ -455,9 +506,10 @@ test('switching tabs during the last candidate read prevents native dispatch', a
 });
 
 test('an old desktop peer requires an update without retry or leaking diagnostics', async () => {
-  for (const code of ['invalid-message', 'stream-upgrade-required']) {
+  for (const code of ['invalid-message', 'stream-upgrade-required', 'invalid-params']) {
     const f = withPlaylistCapture({download: true});
-const reply = emitMessage(f.listeners, {type: 'playlist.download', candidateId: 'pick-1'});
+    f.chromeApi.tabs.query = (_, cb) => cb([{id: 1, title: 'Course'}]);
+    const reply = emitMessage(f.listeners, {type: 'playlist.download', candidateId: 'pick-1'});
     await drainBrowserCallbacks();
     const [port] = f.ports;
     port._emitMessage({id: port.posted[0].id, ok: false, code, message: f.url});

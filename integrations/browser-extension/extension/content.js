@@ -60,7 +60,7 @@ function fileNameFromMediaUrl(url) {
 function collectMedia(doc) {
   const seen = new Map();
   const items = [];
-  const add = (raw, type, dimensions = {}) => {
+  const add = (raw, type, dimensions = {}, videoTitle) => {
     if (!raw) {
       return;
     }
@@ -78,6 +78,7 @@ function collectMedia(doc) {
       if (dimensions.width || (!previous.height && dimensions.height)) {
         Object.assign(previous, {type}, dimensions);
       }
+      if (videoTitle && !previous.videoTitle) previous.videoTitle = videoTitle;
       return;
     }
     const resolvedType = type || mediaType(url);
@@ -90,6 +91,7 @@ function collectMedia(doc) {
       type: resolvedType,
       referrer: doc.baseURI,
       ...dimensions,
+      ...(videoTitle && {videoTitle}),
     };
     seen.set(url, item);
     items.push(item);
@@ -109,7 +111,8 @@ function collectMedia(doc) {
       // currentSrc identifies the selected resource, not the layout box or a sibling.
       const {videoWidth: width, videoHeight: height} = media;
       const active = media.currentSrc || media.getAttribute('src');
-      add(active, tagType, width > 0 && height > 0 ? {width, height} : {});
+      add(active, tagType, width > 0 && height > 0 ? {width, height} : {},
+        media.getAttribute('title')?.trim().slice(0, 512));
     }
   }
   for (const link of doc.querySelectorAll('a[href]')) {
@@ -170,7 +173,7 @@ if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.id) {
     new MutationObserver(scheduleScan).observe(document.body, {
       childList: true,
       subtree: true,
-      attributeFilter: ['src', 'href', 'label', 'size'],
+      attributeFilter: ['src', 'href', 'label', 'size', 'title'],
     });
   }
 }

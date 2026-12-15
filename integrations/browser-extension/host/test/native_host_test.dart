@@ -273,6 +273,35 @@ void main() {
       expect(request.conflictPolicy, FileConflictPolicy.rename);
     });
 
+    test('typed native stream uses a safe title as its destination stem', () async {
+      when(() => client.createDownload(any())).thenAnswer((_) async => info());
+      final replies = await runWith(host(), [
+        {...streamMessage, 'title': ' ../Bài 3.1: Cài đặt\\part\n<> '},
+        {...streamMessage, 'title': ' CON.lesson. '},
+        {...streamMessage, 'title': ' ... / <> '},
+        {...streamMessage, 'title': '界' * 100},
+      ]);
+      expect(replies.map((r) => r['ok']), everyElement(isTrue));
+      final requests = verify(() => client.createDownload(captureAny())).captured
+          .cast<CreateDownloadRequest>();
+      expect(requests.map((r) => r.destination), [
+        '/tmp/dl/Bài 3.1 Cài đặt part.mpd',
+        '/tmp/dl/_CON.lesson.mpd',
+        '/tmp/dl/stream',
+        '/tmp/dl/${'界' * 73}.mpd',
+      ]);
+    });
+
+    test('stream title is accepted only as text on stream.download', () async {
+      final replies = await runWith(host(), [
+        {...streamMessage, 'title': 1},
+        {...streamMessage, 'title': null},
+        {...streamMessage, 'type': 'stream.probe', 'title': 'Lesson'},
+      ]);
+      expect(replies.map((r) => r['code']), everyElement(IpcErrorCode.invalidParams));
+      verifyNever(() => client.createDownload(any()));
+    });
+
     test(
       'typed native command rejects bad kinds, URL userinfo, and credential fields',
       () async {

@@ -290,6 +290,16 @@ test('shows network candidates while the probe is pending, without URL markup', 
   assert.deepEqual(chromeApi.sent.at(-1), {type: 'media.download', domId: 'dom-1'});
 });
 
+test('renders the detected playlist title as text, without a URL tooltip', () => {
+  const title = 'Bài 3.1 <video>';
+  const {doc} = openPopup({media: [
+    {source: 'network', candidateId: 'pick-1', streamKind: 'hls', title},
+  ]});
+  const [, name] = doc.byId.list.children[0].children;
+  assert.equal(name.textContent, title);
+  assert.ok(!name.title);
+});
+
 test('capture invalidation refreshes merged rows and discards older replies', () => {
   const doc = fakeDoc();
   const chromeApi = fakeChrome();

@@ -114,8 +114,12 @@ supported automatically.
 - Click **Download** on a detected HLS or DASH candidate to send it to PDM
   for download via yt-dlp. This requires an up-to-date PDM and native host.
   The action sends no browser credentials; a candidate may not be independently
-  downloadable. **Sent** means the engine accepted a job, not that the transfer
-  finished.
+  downloadable. The popup uses the matching video element's title, the active
+  tab title, or a descriptive playlist basename, in that order. PDM uses that
+  title for the download, removes unsafe filename characters, and keeps the
+  extension of the media yt-dlp produces. If no usable title is found, the row
+  keeps its generic label and the file starts with `stream`. **Sent** means the
+  engine accepted a job, not that the transfer finished.
 - Opening the popup also probes the active tab with yt-dlp: if the
   site is supported, the popup lists the video's formats (resolution,
   size, video-only/audio-only markers) and the chosen one downloads
