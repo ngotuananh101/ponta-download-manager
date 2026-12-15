@@ -5,6 +5,7 @@ import 'package:download_api/download_api.dart';
 import 'package:download_core/download_core.dart';
 import 'package:download_limiter/download_limiter.dart';
 import 'package:download_transport/download_transport.dart' show HttpTransport;
+import 'package:logging/logging.dart';
 import 'package:test/test.dart';
 
 import 'memory_sink.dart';
@@ -423,8 +424,22 @@ void main() {
   group('representation consistency', () {
     final url = Uri.parse('https://example.test/file');
 
-    for (final tag in [null, 'W/"v1"']) {
-      test('does not split a resource with validator $tag', () async {
+    for (final (tag, validator) in [
+      (null, 'missing'),
+      ('W/"opaque-validator"', 'weak'),
+      ('invalid-opaque-validator', 'invalid'),
+    ]) {
+      test('does not split a resource when the validator is $validator', () async {
+        final previous = Logger.root.level;
+        Logger.root.level = Level.FINE;
+        final messages = <String>[];
+        final listener = Logger.root.onRecord.listen((record) {
+          messages.add(record.message);
+        });
+        addTearDown(() async {
+          await listener.cancel();
+          Logger.root.level = previous;
+        });
         final sink = MemorySink();
         final transport = _RepresentationTransport(
           supportsRange: true,
@@ -447,6 +462,11 @@ void main() {
         expect(result.status, DownloadStatus.completed);
         expect(sink.bytes, [2, 2, 2, 2]);
         expect(transport.ranges, [(null, null)]);
+        final log = messages.join('\n');
+        expect(log, contains('segmented=false'));
+        expect(log, contains('validator=$validator'));
+        expect(log, contains('segmentBlockers=no-strong-etag'));
+        expect(log, isNot(contains('opaque-validator')));
       });
     }
 

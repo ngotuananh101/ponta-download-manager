@@ -244,16 +244,13 @@ function isInterceptableUrl(url) {
   );
 }
 
-// The browser's suggested file name, if any, wins over the URL;
-// it may carry a directory, so only the last segment is used.
+// A browser filename may carry a directory; only keep the last segment.
+function browserFileName(item) {
+  return item.filename?.split('/').pop().split('\\').pop() || undefined;
+}
+
 function fileNameFromDownloadItem(item) {
-  if (item.filename) {
-    const base = item.filename.split('/').pop().split('\\').pop();
-    if (base) {
-      return base;
-    }
-  }
-  return fileNameFromUrl(item.url);
+  return browserFileName(item) ?? fileNameFromUrl(item.url);
 }
 
 function randomId() {
@@ -882,6 +879,8 @@ function handleDeterminingFilename(chromeApi, item, suggest) {
     entry.suggest = suggest;
     return true;
   }
+  // The response filename may only be known at this stage, after onCreated.
+  entry.fileName = browserFileName(item) ?? entry.fileName;
   entry.suggest = suggest;
   startHandoff(chromeApi, entry, item);
   return true;

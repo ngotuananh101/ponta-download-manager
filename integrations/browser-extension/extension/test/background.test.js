@@ -691,6 +691,26 @@ test('an accepted handoff cancels and erases only after the native reply', () =>
   assert.equal(notifications[0].title, 'Download added');
 });
 
+test('handoff uses the browser filename learned after the download was created', () => {
+  const {chromeApi, listeners, ports} = fakeChrome();
+  installed(chromeApi, listeners);
+  const item = {id: 50, url: 'https://example.test/download?token=opaque', state: 'in_progress'};
+  emitDownloadCreated(listeners, item);
+  assert.equal(ports.length, 0);
+  const state = emitDeterminingFilename(listeners, {...item, filename: '/tmp/Project archive.zip'});
+  assert.equal(state.deferred, true);
+  assert.equal(ports[0].posted[0].fileName, 'Project archive.zip');
+});
+
+test('handoff keeps the early browser filename when the later event has no name', () => {
+  const {chromeApi, listeners, ports} = fakeChrome();
+  installed(chromeApi, listeners);
+  const item = {id: 51, url: 'https://example.test/download', state: 'in_progress'};
+  emitDownloadCreated(listeners, {...item, filename: 'Early name.zip'});
+  emitDeterminingFilename(listeners, item);
+  assert.equal(ports[0].posted[0].fileName, 'Early name.zip');
+});
+
 test('a rejected handoff resumes the browser download and suggests its name', () => {
   const {chromeApi, listeners, ports, cancelled, erased, paused, resumed,
     notifications} = fakeChrome();

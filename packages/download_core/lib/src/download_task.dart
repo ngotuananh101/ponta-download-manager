@@ -181,10 +181,12 @@ class DownloadTask {
       var segmented = false;
       // Without a strong validator, separate requests can serve different
       // representations even if their lengths and range bounds agree.
-      if (_eTag != null &&
-          info.supportsRange &&
-          info.contentLength != null &&
-          info.contentLength! > 0) {
+      final segmentBlockers = [
+        if (_eTag == null) 'no-strong-etag',
+        if (!info.supportsRange) 'range-not-advertised',
+        if (_total <= 0) 'no-positive-content-length',
+      ];
+      if (segmentBlockers.isEmpty) {
         final validation = await _runStartupStage(
           'range validation',
           () =>
@@ -194,6 +196,7 @@ class DownloadTask {
           return _finish(DownloadStatus.cancelled);
         }
         segmented = validation.valid;
+        if (!segmented) segmentBlockers.add('range-validation-failed');
         if (segmented &&
             validation.totalBytes != null &&
             validation.totalBytes != _total) {
@@ -207,9 +210,16 @@ class DownloadTask {
           _total = validation.totalBytes!;
         }
       }
+      final validator = switch (tag) {
+        null => 'missing',
+        _ when _eTag != null => 'strong',
+        _ when tag.startsWith('W/') => 'weak',
+        _ => 'invalid',
+      };
       _log.fine(
         'Download $id probed: finalUrl=$_finalUrl contentType=${info.contentType} '
-        'total=$_total segmented=$segmented',
+        'total=$_total segmented=$segmented validator=$validator '
+        'segmentBlockers=${segmentBlockers.isEmpty ? 'none' : segmentBlockers.join(',')}',
       );
       // A pause that landed during the probe takes effect here: wait
       // for resume instead of starting the download while paused.
