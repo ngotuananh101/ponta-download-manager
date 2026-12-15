@@ -13,3 +13,4 @@ export 'src/models/yt_dlp_probe_result.dart';
 export 'src/transport/download_transport.dart';
 export 'src/transport/range_validation.dart';
 export 'src/transport/resource_info.dart';
+export 'src/transport/resource_location.dart';

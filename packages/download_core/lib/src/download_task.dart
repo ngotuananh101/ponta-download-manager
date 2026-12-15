@@ -198,7 +198,8 @@ class DownloadTask {
         final rangeTag = validation.eTag;
         if (!validation.valid) {
           segmentBlockers.add('range-validation-failed');
-        } else if (validation.finalUrl != null && validation.finalUrl != _finalUrl) {
+        } else if (validation.finalUrl != null &&
+            !sameResourceLocation(validation.finalUrl!, _finalUrl!)) {
           segmentBlockers.add('range-url-changed');
         } else if (rangeTag != null && _eTag != null && rangeTag != _eTag) {
           segmentBlockers.add('range-etag-changed');
@@ -439,7 +440,7 @@ class DownloadTask {
     // belong to this representation. Restart instead of splicing.
     if (_eTag == null ||
         _eTag != resumeETag ||
-        _finalUrl != (resumeFinalUrl ?? url)) {
+        !sameResourceLocation(_finalUrl!, resumeFinalUrl ?? url)) {
       return state;
     }
     for (final entry in resumeFrom) {

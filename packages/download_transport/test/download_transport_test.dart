@@ -26,6 +26,7 @@ void main() {
   String? lastAcceptEncoding;
   String? lastCookie;
   String? lastReferer;
+  var signedCounter = 0;
 
   setUpAll(() async {
     server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
@@ -44,6 +45,14 @@ void main() {
         if (path == '/redirect') {
           response.statusCode = HttpStatus.found;
           response.headers.set('location', '/file');
+          await response.close();
+          return;
+        }
+        if (path == '/signed') {
+          // A CDN signed URL gets fresh credentials on every redirect.
+          final signature = ++signedCounter;
+          response.statusCode = HttpStatus.found;
+          response.headers.set('location', '/file?sig=$signature');
           await response.close();
           return;
         }
@@ -392,6 +401,36 @@ void main() {
           .openStream(base.resolve('/file'), start: 100, end: 199)
           .fold<List<int>>([], (acc, chunk) => acc..addAll(chunk));
       expect(bytes, body.sublist(100, 200));
+    });
+
+    test('accepts a 206 from a rotated signed query on the same path', () async {
+      final bytes = await transport
+          .openStream(
+            base.resolve('/signed'),
+            start: 100,
+            end: 199,
+            expectedFinalUrl: base.resolve('/file?sig=old'),
+            expectedTotalBytes: 1024,
+          )
+          .fold<List<int>>([], (acc, chunk) => acc..addAll(chunk));
+      expect(bytes, body.sublist(100, 200));
+    });
+
+    test('rejects a 206 from a different resource path', () async {
+      await expectLater(
+        transport
+            .openStream(
+              base.resolve('/redirect'),
+              start: 100,
+              end: 199,
+              expectedFinalUrl: base.resolve('/other'),
+              expectedTotalBytes: 1024,
+            )
+            .drain<void>(),
+        throwsA(
+          isA<DownloadError>().having((e) => e.code, 'code', 'range-ignored'),
+        ),
+      );
     });
 
     test('sends Cookie and Referer headers on a segment stream', () async {

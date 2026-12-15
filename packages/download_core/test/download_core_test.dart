@@ -566,6 +566,90 @@ void main() {
       expect(sink.bytes, [1, 2, 3, 4]);
     });
 
+    test('reuses a checkpoint when only the signed query rotated', () async {
+      final sink = MemorySink();
+      // The partial file already holds the first 256 saved bytes.
+      await sink.write(0, body.sublist(0, 256));
+      final task = DownloadTask(
+        transport: HttpTransport(),
+        sink: sink,
+        url: base.resolve('/file?fresh=1'),
+        id: 'signed-resume',
+        maxConnections: 2,
+        resumeFrom: const [
+          SegmentProgress(segmentId: 0, start: 0, end: 511, downloaded: 256),
+          SegmentProgress(segmentId: 1, start: 512, end: 1023, downloaded: 0),
+        ],
+        resumeETag: '"v1"',
+        resumeFinalUrl: base.resolve('/file?sig=old'),
+      );
+      final result = await task.run();
+      expect(result.status, DownloadStatus.completed);
+      expect(sink.bytes, body);
+      expect(requestedRanges.first, 'bytes=0-0');
+      expect(
+        requestedRanges.skip(1),
+        unorderedEquals(['bytes=256-511', 'bytes=512-1023']),
+      );
+    });
+
+    test('follows rotating signed URL queries within one transfer', () async {
+      final fixture = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => fixture.close(force: true));
+      final source = Uri.parse('http://127.0.0.1:${fixture.port}/download');
+      final data = List<int>.generate(8, (i) => i);
+      final ranges = <String>[];
+      var signatures = 0;
+      fixture.listen((request) async {
+        final response = request.response;
+        if (request.uri.path == '/download') {
+          // A CDN signed URL gets fresh credentials on every redirect.
+          await response.redirect(Uri.parse('/file?sig=${++signatures}'));
+          return;
+        }
+        final range = request.headers.value('range');
+        response.headers.set('etag', '"v1"');
+        if (request.method == 'HEAD') {
+          response.headers.set('accept-ranges', 'bytes');
+          response.headers.contentLength = data.length;
+        } else {
+          ranges.add(range ?? 'full');
+          if (range == null) {
+            response.headers.contentLength = data.length;
+            response.add(data);
+          } else {
+            final match = RegExp(r'bytes=(\d+)-(\d+)').firstMatch(range)!;
+            final start = int.parse(match.group(1)!);
+            final end = int.parse(match.group(2)!);
+            response.statusCode = HttpStatus.partialContent;
+            response.headers.set(
+              'content-range',
+              'bytes $start-$end/${data.length}',
+            );
+            response.headers.contentLength = end - start + 1;
+            response.add(data.sublist(start, end + 1));
+          }
+        }
+        await response.close();
+      });
+      final transport = HttpTransport();
+      addTearDown(transport.close);
+      final sink = MemorySink();
+      final task = DownloadTask(
+        transport: transport,
+        sink: sink,
+        url: source,
+        id: 'rotating-signed-url',
+        maxConnections: 2,
+      );
+      final result = await task.run();
+      expect(result.status, DownloadStatus.completed);
+      expect(sink.bytes, data);
+      expect(ranges, ['bytes=0-0', ...ranges.skip(1)]);
+      expect(ranges.skip(1).toSet(), {'bytes=0-3', 'bytes=4-7'});
+      expect(signatures, greaterThanOrEqualTo(4));
+    });
+
     for (final (changedTarget, hasTag) in [
       (true, true), (false, true), (true, false), (false, false),
     ]) {

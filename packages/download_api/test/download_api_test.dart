@@ -18,6 +18,28 @@ void main() {
       expect(typed.toJson()['streamKind'], 'hls');
     },
   );
+  group('sameResourceLocation', () {
+    test('ignores rotating query signatures and fragments', () {
+      Uri uri(String value) => Uri.parse(value);
+      expect(
+        sameResourceLocation(
+          uri('https://cdn.example/file.zip?sig=old'),
+          uri('https://cdn.example/file.zip?sig=new#part'),
+        ),
+        isTrue,
+      );
+    });
+
+    test('rejects a different scheme, host, port or path', () {
+      Uri uri(String value) => Uri.parse(value);
+      final base = uri('https://cdn.example/file.zip?sig=1');
+      expect(sameResourceLocation(base, uri('http://cdn.example/file.zip')), isFalse);
+      expect(sameResourceLocation(base, uri('https://other.example/file.zip')), isFalse);
+      expect(sameResourceLocation(base, uri('https://cdn.example:8443/file.zip')), isFalse);
+      expect(sameResourceLocation(base, uri('https://cdn.example/other.zip')), isFalse);
+    });
+  });
+
   group('DownloadInfo', () {
     test('round-trips through JSON', () {
       const info = DownloadInfo(

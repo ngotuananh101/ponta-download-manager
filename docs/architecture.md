@@ -271,12 +271,15 @@ Validate:
 -   The remote representation has not changed, when a strong ETag is available.
 
 For a fresh multi-connection transfer, a validated range GET may enable
-segmentation even without a strong ETag. Check the final URL, byte bounds
-and total length on every segment. Without a strong ETag, same-length
-changes at the same URL cannot reliably be detected. Never send a weak
-ETag in `If-Range`, reuse saved bytes across runs, or append to an
-interrupted segment without a strong validator. Restart that segment
-from its own first byte instead.
+segmentation even without a strong ETag. Check the resource location, byte
+bounds and total length on every segment. The resource location is the
+final URL's scheme, host, port and path: signed query parameters may rotate
+between requests without changing the resource. A different origin or path
+is a different resource. Without a strong ETag, same-length changes at the
+same location cannot reliably be detected. Never send a weak ETag in
+`If-Range`, reuse saved bytes across runs, or append to an interrupted
+segment without a strong validator. Restart that segment from its own
+first byte instead.
 
 If the server ignores Range and returns `200 OK`, do not write that full
 response into a segment offset. Fall back to single-stream mode or fail

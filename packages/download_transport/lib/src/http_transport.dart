@@ -171,7 +171,10 @@ class HttpTransport implements DownloadTransport {
     if (response.statusCode == HttpStatus.partialContent) {
       final violation =
           expectedFinalUrl != null &&
-              _finalUrl(url, response) != expectedFinalUrl
+              !sameResourceLocation(
+                _finalUrl(url, response),
+                expectedFinalUrl,
+              )
           ? 'Server answered 206 from a different resource URL'
           : _contentRangeViolation(
               response,
