@@ -86,9 +86,6 @@ Widget app({
         browserIntegrationStatusProvider.overrideWith(
           (ref) async => browserIntegration,
         ),
-      // The native library behind DropTarget is not bundled in a test
-      // VM, so the screen renders without the native target here.
-      dropTargetEnabledProvider.overrideWithValue(false),
     ],
     child: const PdmApp(),
   );
@@ -409,47 +406,44 @@ void main() {
     expect(find.text('OFF'), findsOneWidget);
   });
 
-  testWidgets('shows the drop zone when there are no downloads', (
+  testWidgets('shows the file table even when there are no downloads', (
     tester,
   ) async {
     await pumpApp(tester, downloads: const []);
-    expect(find.text('Drag-and-drop URL or torrent file'), findsOneWidget);
+    expect(find.text('Name'), findsOneWidget);
+    expect(find.text('Status'), findsOneWidget);
+    expect(find.text('Added'), findsOneWidget);
+    expect(find.text('Drag-and-drop URL or torrent file'), findsNothing);
   });
 
-  testWidgets('the drop zone hides instead of squeezing short rows', (
-    tester,
-  ) async {
-    const second = Download(
-      id: 'dl-2',
-      url: 'http://127.0.0.1:9/g.bin',
-      fileName: 'g.bin',
-      state: DownloadState.completed,
-      downloadedBytes: 1000,
-      totalBytes: 1000,
-    );
-    // A 346px window leaves 194px under the 32px table header: both
-    // 40px rows fit, but only 114px would remain for the zone, so the
-    // zone hides and the rows keep their full height instead of being
-    // capped at 74px to make room for a 120px strip.
+  testWidgets('keeps the file table when search has no matches', (tester) async {
+    await pumpApp(tester);
+    await tester.enterText(find.byType(TextField), 'missing-file');
+    await tester.pumpAndSettle();
+    expect(find.text('Name'), findsOneWidget);
+    expect(find.text('f.bin'), findsNothing);
+    expect(find.text('No downloads match.'), findsOneWidget);
+  });
+
+  testWidgets('uses the available table height for file rows', (tester) async {
     await pumpApp(
       tester,
-      downloads: const [_download, second],
+      downloads: [
+        for (var i = 1; i <= 8; i++)
+          Download(
+            id: 'dl-$i',
+            url: 'https://example.com/file-$i.bin',
+            fileName: 'file-$i.bin',
+            state: DownloadState.completed,
+            downloadedBytes: 1000,
+            totalBytes: 1000,
+            createdAt: DateTime.utc(2026, 1, 9 - i),
+          ),
+      ],
       size: const Size(950, 346),
     );
-    expect(find.text('Drag-and-drop URL or torrent file'), findsNothing);
-    expect(find.text('f.bin'), findsOneWidget);
-    expect(find.text('g.bin'), findsOneWidget);
-    expect(tester.getSize(find.byType(ListView)).height, 80);
-  });
-
-  testWidgets('the drop zone hides when its area is too small', (tester) async {
-    await pumpApp(tester);
-    expect(find.text('Drag-and-drop URL or torrent file'), findsOneWidget);
-    // At 260px tall the body leaves less than the 120px the zone
-    // needs under the 32px table header: the zone hides and the row
-    // keeps the space instead.
-    await pumpApp(tester, size: const Size(950, 260));
-    expect(find.text('f.bin'), findsOneWidget);
+    expect(find.text('Name'), findsOneWidget);
+    expect(find.text('file-4.bin').hitTestable(), findsOneWidget);
     expect(find.text('Drag-and-drop URL or torrent file'), findsNothing);
   });
 
@@ -482,15 +476,6 @@ void main() {
     await pumpApp(tester, downloads: const [downloading]);
     expect(find.text('Downloading'), findsOneWidget);
     expect(find.text('1.0 KiB'), findsOneWidget);
-  });
-
-  testWidgets('tapping the drop zone does not open the add dialog', (
-    tester,
-  ) async {
-    await pumpApp(tester, downloads: const []);
-    await tester.tap(find.text('Drag-and-drop URL or torrent file'));
-    await tester.pumpAndSettle();
-    expect(find.byType(PdmDialog), findsNothing);
   });
 
   testWidgets('a failed probe shows the error in xs text', (tester) async {
@@ -643,14 +628,6 @@ void main() {
         paused: true,
       ),
     ).called(1);
-  });
-
-  testWidgets('the drop zone hint uses xs text', (tester) async {
-    await pumpApp(tester, downloads: const []);
-    final hintStyle = tester
-        .widget<Text>(find.text('Drag-and-drop URL or torrent file'))
-        .style;
-    expect(hintStyle?.fontSize, 12);
   });
 
   testWidgets('the add dialog uses xs text', (tester) async {

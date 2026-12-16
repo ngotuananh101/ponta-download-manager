@@ -15,7 +15,6 @@ import 'package:pdm/features/settings/data/json_settings_repository.dart';
 import 'package:pdm/features/downloads/presentation/screens/downloads_screen.dart';
 import 'package:pdm/features/downloads/presentation/providers/download_state.dart';
 import 'package:pdm/core/providers/file_dialog_providers.dart';
-import 'package:pdm/features/downloads/providers/download_providers.dart';
 import 'package:pdm/features/settings/domain/app_settings.dart';
 import 'package:pdm/features/settings/domain/browser_integration_snapshot.dart';
 import 'package:pdm/features/settings/presentation/browser_integration_section.dart';
@@ -67,7 +66,6 @@ void main() {
             () => '${temp.path}/os',
           ),
           directoryPickerProvider.overrideWithValue(picker ?? () async => null),
-          dropTargetEnabledProvider.overrideWithValue(false),
           downloadsProvider.overrideWith((ref) => Stream.value([])),
           browserIntegrationStatusProvider.overrideWith(
             (ref) async => snapshot,

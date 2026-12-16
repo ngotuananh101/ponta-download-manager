@@ -37,10 +37,6 @@ dependencies:
   # names it directly for the tray/window types.
   nativeapi: ^0.6.0
   nativeapi_flutter: ^0.6.0
-  # file_picker 13 ships federated platform implementations. desktop_drop is
-  # not used: it pins cross_file ^0.4.0 while file_picker 13 needs
-  # ^0.3.5+4, so drag-and-drop is done by the platform runners instead
-  # (linux/runner/drop_target.cc, windows/runner/drop_target.cpp).
   file_picker: ^13.3.3
   material_ui: ^1.11.0
 

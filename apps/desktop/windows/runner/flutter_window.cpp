@@ -4,7 +4,6 @@
 #include <cstdint>
 #include <flutter/standard_method_codec.h>
 
-#include "drop_target.h"
 #include "flutter/generated_plugin_registrant.h"
 
 FlutterWindow::FlutterWindow(const flutter::DartProject& project)
@@ -42,10 +41,6 @@ bool FlutterWindow::OnCreate() {
           result->NotImplemented();
         }
       });
-
-  // Window-wide drag-and-drop: OLE walks up from the window under the
-  // cursor, so registering the top-level window covers the Flutter child.
-  drop_target_attach(flutter_controller_->engine()->messenger(), GetHandle());
 
   // Dart owns startup visibility after loading preferences and initializing
   // the tray. A first-frame Show() would override start-in-tray preferences.

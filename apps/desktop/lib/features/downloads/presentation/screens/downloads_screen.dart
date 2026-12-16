@@ -10,7 +10,6 @@ import 'package:pdm/app/about_dialog.dart';
 import 'package:pdm/app/app_header.dart';
 import 'package:pdm/app/snail_icon.dart';
 import 'package:pdm/core/error/failures.dart';
-import 'package:pdm/core/services/drop_target_channel.dart';
 import 'package:pdm/core/providers/file_dialog_providers.dart';
 import 'package:pdm/core/providers/window_action_providers.dart';
 import 'package:pdm/features/downloads/domain/services/download_export.dart';
@@ -20,7 +19,6 @@ import 'package:pdm/features/downloads/presentation/delete_download_dialog.dart'
 import 'package:pdm/features/downloads/presentation/download_details_panel.dart';
 import 'package:pdm/features/downloads/presentation/download_table.dart';
 import 'package:pdm/features/downloads/presentation/downloads_filtering.dart';
-import 'package:pdm/features/downloads/presentation/drop_parsing.dart';
 import 'package:pdm/features/downloads/presentation/file_conflict_dialog.dart';
 import 'package:pdm/features/downloads/presentation/new_download_dialog.dart';
 import 'package:pdm/features/downloads/presentation/text_input_dialog.dart';
@@ -30,15 +28,13 @@ import 'package:pdm/features/downloads/providers/download_providers.dart';
 import 'package:pdm/shared/widgets/update_dot.dart';
 import 'package:pdm/shared/theme/app_theme.dart';
 import 'package:pdm/shared/theme/app_tokens.dart';
-import 'package:pdm/shared/widgets/dashed_border.dart';
 import 'package:pdm/shared/widgets/pdm_dialog.dart';
 
 /// The home screen, laid out like Free Download Manager: a custom
 /// title bar on top, a toolbar (select / sort / filter / Add / search /
-/// menu), the download table (or a drop zone when empty), and a status
-/// bar with the total speed at the bottom. The background is one
-/// uniform color; the toolbar, the table and the status bar are not
-/// separated by borders.
+/// menu), the download table, and a status bar with the total speed
+/// at the bottom. The toolbar, table, and status bar share a uniform
+/// background without separating borders.
 class DownloadsScreen extends ConsumerStatefulWidget {
   const DownloadsScreen({super.key});
 
@@ -52,7 +48,6 @@ class _DownloadsScreenState extends ConsumerState<DownloadsScreen> {
   String _query = '';
   final _searchController = TextEditingController();
   final _selected = <String>{};
-  bool _dragOver = false;
 
   // Submenu controllers: the level-2 menus (Set priority, Add tag,
   // Export/Import) open only on tap, so each owns a MenuController
@@ -77,21 +72,8 @@ class _DownloadsScreenState extends ConsumerState<DownloadsScreen> {
   /// Whether snail mode is currently ON.
   bool _snailMode = false;
 
-  /// Unsubscribes from the native drop target; null when not subscribed.
-  VoidCallback? _stopListeningForDrops;
-
-  @override
-  void initState() {
-    super.initState();
-    if (ref.read(dropTargetEnabledProvider)) {
-      _stopListeningForDrops = DropTargetChannel.listen(_onDropEvent);
-    }
-  }
-
   @override
   void dispose() {
-    _stopListeningForDrops?.call();
-    _stopListeningForDrops = null;
     _searchController.dispose();
     super.dispose();
   }
@@ -132,7 +114,7 @@ class _DownloadsScreenState extends ConsumerState<DownloadsScreen> {
       children: [
         _buildToolbar(visible),
         if (_selected.isNotEmpty) _buildBulkBar(items),
-        Expanded(child: _buildBody(items, visible)),
+        Expanded(child: _buildTable(visible)),
         if (_detailsOpen && statusFile != null)
           DownloadDetailsPanel(
             download: statusFile,
@@ -655,79 +637,24 @@ class _DownloadsScreenState extends ConsumerState<DownloadsScreen> {
     }
   }
 
-  // --- Body: table / drop zone ---
+  // --- File table ---
 
-  Widget _buildBody(List<Download> items, List<Download> visible) {
-    final Widget content;
-    if (items.isEmpty && _filter == DownloadFilter.all && _query.isEmpty) {
-      content = _buildDropZone();
-    } else if (visible.isEmpty) {
-      content = const Center(child: Text('No downloads match.'));
-    } else {
-      content = _buildTable(visible);
-    }
-
-    final stack = Stack(
-      children: [
-        content,
-        if (_dragOver)
-          Positioned.fill(
-            child: IgnorePointer(
-              child: Container(
-                color: Theme.of(context).colorScheme.primary
-                    .withValues(alpha: 0.08),
-                child: const Center(child: Text('Drop to add download')),
-              ),
-            ),
-          ),
-      ],
-    );
-    // The drop target is native and window-wide (see
-    // dropTargetEnabledProvider); this tree only paints the highlight.
-    return stack;
-  }
-
-  /// The FDM table on top, the drop zone filling the rest below it.
-  /// The zone shows only when it gets its 120px without squeezing the
-  /// rows: either the rows fit fully with 120px left over, or there
-  /// are so many rows they overflow the body on their own (then the
-  /// rows scroll under a 120px zone, as before). Otherwise the zone
-  /// hides and the rows keep their full height: a 120px strip under
-  /// rows capped to make room for it helps nobody.
   Widget _buildTable(List<Download> visible) {
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        const headerHeight = 32.0;
-        const rowHeight = 40.0;
-        const minDropZoneHeight = 120.0;
-        final available = constraints.maxHeight;
-        final bodyAfterHeader = available - headerHeight;
-        final rowsNatural = visible.length * rowHeight;
-        final showDropZone =
-            bodyAfterHeader >= minDropZoneHeight &&
-            (rowsNatural + minDropZoneHeight <= bodyAfterHeader ||
-                rowsNatural > bodyAfterHeader);
-        final rowsCap = showDropZone && rowsNatural > bodyAfterHeader
-            ? bodyAfterHeader - minDropZoneHeight
-            : bodyAfterHeader;
-        final rowsHeight = (visible.length * rowHeight).clamp(
-          0.0,
-          rowsCap.clamp(0.0, double.infinity),
-        );
-        return Column(
-          children: [
-            _buildTableHeader(),
-            SizedBox(
-              height: rowsHeight,
-              child: ListView.builder(
-                itemCount: visible.length,
-                itemBuilder: (context, index) => _buildTableRow(visible[index]),
-              ),
-            ),
-            if (showDropZone) Expanded(child: _buildDropZone()),
-          ],
-        );
-      },
+    final searching = _filter != DownloadFilter.all || _query.isNotEmpty;
+    return Column(
+      children: [
+        _buildTableHeader(),
+        Expanded(
+          child: visible.isEmpty
+              ? Center(
+                  child: Text(searching ? 'No downloads match.' : 'No downloads yet.'),
+                )
+              : ListView.builder(
+                  itemCount: visible.length,
+                  itemBuilder: (context, index) => _buildTableRow(visible[index]),
+                ),
+        ),
+      ],
     );
   }
 
@@ -1475,67 +1402,6 @@ class _DownloadsScreenState extends ConsumerState<DownloadsScreen> {
             .showSnackBar(SnackBar(content: Text(failure.message)));
       }
     }, (_) {});
-  }
-
-  Widget _buildDropZone() {
-    final colorScheme = Theme.of(context).colorScheme;
-    return Padding(
-      padding: const EdgeInsets.all(AppSpacing.s4),
-      child: DashedBorder(
-        color: _dragOver ? colorScheme.primary : colorScheme.outline,
-        radius: AppRadius.lg,
-        // Drop-only: no tap handler, so clicking the zone does nothing.
-        // A download is added from the toolbar or by dropping a URL.
-        child: Center(
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(Icons.mouse, size: 20, color: colorScheme.onSurfaceVariant),
-              const SizedBox(width: AppSpacing.s2),
-              Text(
-                'Drag-and-drop URL or torrent file',
-                style: AppTextSize.xs.textStyle(
-                  color: colorScheme.onSurfaceVariant,
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-
-  /// Turns a native drop event into the highlight and the added
-  /// downloads.
-  ///
-  /// The runner sends these on the platform thread; the handler only
-  /// updates state and starts the work.
-  void _onDropEvent(DropEvent event) {
-    switch (event) {
-      case DropEnteredEvent():
-      case DropMovedEvent():
-        if (!_dragOver) setState(() => _dragOver = true);
-      case DropExitedEvent():
-        if (_dragOver) setState(() => _dragOver = false);
-      case DropDroppedEvent(:final payload):
-        if (_dragOver) setState(() => _dragOver = false);
-        unawaited(_onDrop(payload));
-    }
-  }
-
-  Future<void> _onDrop(DropPayload payload) async {
-    final result = parseDroppedContent(payload);
-    if (result.hasTorrent && mounted) {
-      ScaffoldMessenger.of(context)
-          .showSnackBar(const SnackBar(content: Text('Torrent chưa hỗ trợ.')));
-    } else if (result.hasOtherFile && result.urls.isEmpty && mounted) {
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(const SnackBar(content: Text('Chỉ hỗ trợ kéo-thả URL.')));
-    }
-    for (final url in result.urls) {
-      await _addDownload(url);
-    }
   }
 
   // --- Status bar ---

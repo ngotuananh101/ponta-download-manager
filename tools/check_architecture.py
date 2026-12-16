@@ -202,8 +202,7 @@ def _rule(source, target, package, owner_package):
         if (other_layer == 'data' or package in INFRASTRUCTURE
                 or package in PLATFORM_IO_PACKAGES or local == 'core/app_data_dir.dart'
                 or (local.startswith('app/') and local not in APP_CHROME)
-                or (local.startswith('core/services/') and local not in (
-                    'core/services/drop_target_channel.dart', 'core/services/window_api.dart'))):
+                or (local.startswith('core/services/') and local != 'core/services/window_api.dart')):
             return 'Presentation must use action/port providers, not concrete adapters'
         if target in ('dart:io', 'dart:ffi', 'dart:isolate') and not (
                 target == 'dart:io' and source.startswith(DESKTOP + 'shared/widgets/')):

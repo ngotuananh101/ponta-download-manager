@@ -19,14 +19,6 @@ final downloadsActionsProvider = Provider<DownloadsActions>((ref) {
   return DownloadsActions(ref.watch(downloadRepositoryProvider));
 });
 
-/// Whether the native drag-and-drop target is available.
-///
-/// The target lives in the platform runners (`linux/runner/drop_target.cc`,
-/// `windows/runner/drop_target.cpp`), not in a plugin, and a widget
-/// test has no runner behind the `pdm/drop_target` channel. Tests
-/// override this to false so the screen renders without subscribing.
-final dropTargetEnabledProvider = Provider<bool>((ref) => true);
-
 /// Opens a downloaded file or shows it in the file manager. A
 /// separate provider so tests can record launches instead of opening
 /// real files.

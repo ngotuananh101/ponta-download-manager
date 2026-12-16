@@ -177,7 +177,7 @@ import '../providers/bindings.dart';
 import '../domain/port.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:download_external/external_tool_models.dart';
-import 'package:pdm/core/services/drop_target_channel.dart';
+import 'package:pdm/core/services/window_api.dart';
 import 'package:pdm/shared/widgets/file_thumbnail.dart';
 ''')
         self.desktop('shared/widgets/file_thumbnail.dart', "import 'dart:io' show File;")

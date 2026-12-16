@@ -714,9 +714,9 @@ desktop; its events and snapshots alone determine download status and
 progress. The IPC host serves external clients such as the browser host.
 
 Desktop Core helpers are feature-independent. Presentation may use native
-UI chrome and drag-and-drop events, model-only external tool exports, and
-shared rendering widgets such as the `Image.file` thumbnail. File discovery,
-workflow reads and writes, and tool operations stay behind injected actions.
+UI chrome, model-only external tool exports, and shared rendering widgets
+such as the `Image.file` thumbnail. File discovery, workflow reads and
+writes, and tool operations stay behind injected actions.
 
 The scheduler receives an engine-owned task factory and optional publication
 capability. It owns attempt ordering and the synchronous publication fence;
