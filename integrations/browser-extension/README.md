@@ -37,15 +37,32 @@ Standard browser profile locations are detected; custom `--user-data-dir`,
 Snap/Flatpak browser sandboxes and policy-managed installations are not
 supported automatically.
 
+## Build the extension
+
+Use Node.js 24.15+ (on the Node 24 LTS line). From the repository root:
+
+```sh
+cd integrations/browser-extension
+npm ci --ignore-scripts --no-audit --no-fund
+npm test
+npm run build
+```
+
+The build generates `integrations/browser-extension/dist/`. In Chromium,
+select this directory with **Load unpacked**. After rebuilding, click
+**Reload** on the extension card. For a temporary Firefox install, select
+`dist/manifest.json` in `about:debugging`. Do not load the raw `extension/`
+source directory. The popup and Settings use bundled Vue without a server.
+
 ## Source checkout setup (Linux)
 
-1. From the repository root, run `flutter pub get` and
-   `bash tools/build_native_host.sh linux`, then build the app with
+1. Build the extension as above. From the repository root, run `flutter pub get`
+   and `bash tools/build_native_host.sh linux`, then build the app with
    `flutter build linux --release` from `apps/desktop`.
 2. Start the release bundle to use automatic registration and setup above.
    Debug builds do not register a native host pointing at a disposable build.
 3. For development with `flutter run`, load
-   `integrations/browser-extension/extension/` through **Load unpacked**,
+   `integrations/browser-extension/dist/` through **Load unpacked**,
    then run `bash integrations/browser-extension/install.sh` to compile
    the host to `~/.local/bin/pdm-native-host` and register detected browsers.
    Alternatively, use `install.sh --host /absolute/path/to/pdm-native-host`
@@ -56,9 +73,9 @@ supported automatically.
 
 ## Behaviour
 
-- The popup's **Settings** menu (gear button, collapsed by default) holds the
-  **Intercept downloads** and **Detect stream playlists** switches and the
-  **Excluded sites** list.
+- **Settings** opens or focuses a separate browser tab with the **Intercept
+  downloads** and **Detect stream playlists** switches and the **Excluded sites**
+  list. That page does not scan the active tab for media or run a probe.
 - Download interception is on by default: every
   http(s) browser download is paused and handed to PDM; the browser's
   own download is cancelled only once PDM accepts it. If PDM rejects
@@ -100,7 +117,7 @@ supported automatically.
   player's source is a `blob:` URL. On installation or upgrade the browser may
   ask you to approve the extension's required `webRequest` and `webNavigation`
   permissions. Reload an already open tab to start detecting playlists. Turn
-  the switch off in the popup to stop capture and discard candidates. The
+  the switch off in Settings to stop capture and discard candidates. The
   setting is saved across restarts. Capture does not inspect response bodies,
   collect credentials, or modify browser requests. Candidates are tab-scoped
   and expire after 10 minutes.
@@ -151,8 +168,8 @@ native host into a real profile for this check.
 ## Known limitations
 
 - Network detection covers successful HTTP(S) GET responses attributable to
-  the top-level document after navigation. If you enable capture again in the
-  popup, reload the tab to begin observing the current page.
+  the top-level document after navigation. If you enable capture again in
+  Settings, reload the media tab to begin observing the current page.
 - Network detection does not replace `blob:` links, inspect private tabs or
   iframes, or bypass DRM or access controls.
 

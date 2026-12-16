@@ -1,8 +1,3 @@
-// PDM popup probe helpers: pure functions for the yt-dlp probe rows
-// of the popup (status line + formats, rendered into the popup's one
-// list). Kept pure so node tests can drive them with a fake DOM,
-// mirroring content.js.
-
 function formatBytes(bytes) {
   if (bytes == null || Number.isNaN(bytes)) {
     return '';
@@ -112,7 +107,7 @@ function probeErrorMessage(message) {
 
 // Maps a background probe reply ({ok, probe} or {ok: false, code,
 // message}) to a render state. `null` is never passed here — the
-// loading state is a separate explicit state (see renderProbe).
+// popup owns the loading state separately.
 function probeState(reply) {
   if (!reply || reply.ok === false) {
     if (reply && reply.code === 'internal') {
@@ -163,112 +158,4 @@ function probeState(reply) {
   };
 }
 
-// Marks a Download button with the outcome of its send. The popup may
-// only claim success once PDM answered: 'Sent' when it accepted the
-// download, 'Failed' (with the reason as a tooltip) when it did not,
-// and the button stays live so the user can try again.
-function markDownloadButton(button, reply) {
-  if (!reply || reply.ok === false) {
-    button.disabled = false;
-    button.textContent = 'Failed';
-    button.title =
-      (reply && reply.message) || 'Could not send the download to PDM';
-    return;
-  }
-  button.textContent = 'Sent';
-  button.title = '';
-}
-
-// Renders a probe state into the popup's header status line and its
-// one list. `state` is either {state: 'loading'} or a probeState()
-// result. `onDownload` is called with {format, fileName} and the
-// format's button when it is clicked; the button starts disabled with
-// 'Sending…' and the caller settles it with markDownloadButton when
-// the background answers.
-//
-// The rows are appended to `#list`, after any page-media rows already
-// there, so yt-dlp formats and scanned media read as one list. The
-// returned array holds the rows that were appended (empty for a
-// non-formats state), so the caller can place them above the media
-// rows instead of below them.
-function probeView(doc, state, onDownload) {
-  const statusEl = doc.getElementById('probe-status');
-  const titleEl = doc.getElementById('probe-title');
-  if (!statusEl || !titleEl) {
-    return [];
-  }
-  const rows = [];
-  if (state.state === 'loading') {
-    statusEl.className = '';
-    statusEl.hidden = false;
-    statusEl.textContent = 'Checking this page for downloads…';
-    titleEl.hidden = true;
-    return rows;
-  }
-  if (state.state === 'formats') {
-    const probe = state.probe;
-    statusEl.className = '';
-    statusEl.hidden = true;
-    titleEl.hidden = !probe.title;
-    titleEl.textContent = probe.title || '';
-    for (const format of probe.formats) {
-      const row = doc.createElement('li');
-      const badge = doc.createElement('span');
-      badge.className = 'badge ' + formatBadge(format);
-      badge.textContent = formatBadge(format);
-      const label = doc.createElement('span');
-      label.className = 'name';
-      label.textContent = formatLabel(format);
-      label.title = format.formatId;
-      const button = doc.createElement('button');
-      button.textContent = 'Download';
-      button.addEventListener('click', () => {
-        button.disabled = true;
-        button.textContent = 'Sending…';
-        onDownload(
-          {format, fileName: fileNameForProbe(probe, format)},
-          button,
-        );
-      });
-      row.append(badge, label, button);
-      rows.push(row);
-    }
-    return rows;
-  }
-  statusEl.className = state.state === 'error' ? 'error' : '';
-  statusEl.hidden = false;
-  statusEl.textContent = state.message;
-  titleEl.hidden = true;
-  return rows;
-}
-
-// Build options from numbers only. Auto remains usable even without metadata.
-function setQualityOptions(doc, select, heights) {
-  const valid = Array.isArray(heights) ? heights.filter((height) =>
-    Number.isInteger(height) && height > 0 && height <= 16384) : [];
-  select.innerHTML = '';
-  for (const height of ['', ...[...new Set(valid)].sort((a, b) => b - a)]) {
-    const option = doc.createElement('option');
-    option.value = String(height);
-    option.textContent = height ? `${height}p` : 'Auto';
-    select.append(option);
-  }
-  select.disabled = !valid.length;
-  select.title = valid.length ? 'Auto selects best available quality' : 'Quality unavailable. Download uses Auto.';
-}
-
-if (typeof module !== 'undefined' && module.exports) {
-  module.exports = {
-    setQualityOptions,
-    formatBytes,
-    formatKind,
-    formatBadge,
-    formatLabel,
-    sanitizeFileName,
-    fileNameForProbe,
-    probeErrorMessage,
-    probeState,
-    probeView,
-    markDownloadButton,
-  };
-}
+export {formatBytes, formatKind, formatBadge, formatLabel, sanitizeFileName, fileNameForProbe, probeState};

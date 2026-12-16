@@ -32,8 +32,20 @@ Bundled tools: run `tools/fetch_external_tools.sh` once before building —
 ffmpeg, yt-dlp and quickjs are fetched into `apps/desktop/bundle/bin/` and
 are not committed (see `tools/THIRD_PARTY.md`). Also run
 `bash tools/build_native_host.sh linux` (or `windows` on Windows) before a
-release build to ship the native messaging host. The release workflow does
-both steps automatically.
+release build to ship the native messaging host.
+
+Release builds also need the browser extension bundle. Use Node.js 24.15+
+(on the Node 24 LTS line) and run from the repository root:
+
+```sh
+cd integrations/browser-extension
+npm ci --ignore-scripts --no-audit --no-fund
+npm run build
+```
+
+This generates `integrations/browser-extension/dist/` for **Load unpacked**
+and desktop packaging. Desktop debug builds can omit it. The release workflow
+prepares the bundled tools, native host, and extension automatically.
 
 ## Commands
 
@@ -67,8 +79,8 @@ artifacts without creating a release.
 start time of the Flutter release build into the binary.
 
 For a local release with the same metadata, put Flutter and Git on `PATH`,
-prepare the bundled tools/native host as described above, then run from the
-repository root (use the target matching your build host):
+prepare the bundled tools, native host, and extension as described above,
+then run from the repository root (use the target matching your build host):
 
 ```sh
 python3 tools/build_desktop.py linux

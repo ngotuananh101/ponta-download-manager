@@ -1221,6 +1221,13 @@ async function playlistHeights(chromeApi, candidateId) {
 }
 
 // Answers messages from the popup and from content scripts.
+function isSettingsSender(chromeApi, sender) {
+  // Top-level options pages can carry sender.tab. Content scripts still
+  // cannot read or change settings, even on a similarly named URL.
+  return !sender?.tab || (typeof sender.url === 'string' &&
+    sender.url === chromeApi.runtime.getURL?.('options.html'));
+}
+
 function handleMessage(chromeApi, message, sender, sendResponse) {
   if (!message || typeof message.type !== 'string') {
     return false;
@@ -1231,7 +1238,7 @@ function handleMessage(chromeApi, message, sender, sendResponse) {
       return true;
     }
     case 'playlist.capture.set': {
-      if (sender?.tab || typeof message.enabled !== 'boolean') return false;
+      if (!isSettingsSender(chromeApi, sender) || typeof message.enabled !== 'boolean') return false;
       playlistCapture.setEnabled(message.enabled)
         .then((enabled) => sendResponse({enabled}), () => sendResponse({ok: false}));
       return true;
@@ -1385,7 +1392,7 @@ function handleMessage(chromeApi, message, sender, sendResponse) {
       return true;
     }
     case 'intercept.get': {
-      if (sender?.tab) return false;
+      if (!isSettingsSender(chromeApi, sender)) return false;
       syncExclusions(chromeApi);
       if (settingsWaiters) {
         settingsWaiters.push(sendResponse);
@@ -1395,7 +1402,7 @@ function handleMessage(chromeApi, message, sender, sendResponse) {
       return false;
     }
     case 'intercept.exclusions.update': {
-      if (sender?.tab) return false;
+      if (!isSettingsSender(chromeApi, sender)) return false;
       const site = siteHostname(message.site);
       if (!site || !['add', 'remove'].includes(message.action)) {
         sendResponse({ok: false, code: 'invalid-site'});
@@ -1405,7 +1412,7 @@ function handleMessage(chromeApi, message, sender, sendResponse) {
       return true;
     }
     case 'intercept.set': {
-      if (sender?.tab) return false;
+      if (!isSettingsSender(chromeApi, sender)) return false;
       setInterceptEnabled(chromeApi, message.enabled !== false);
       sendResponse({ok: true});
       return false;

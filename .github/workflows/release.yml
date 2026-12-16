@@ -59,9 +59,24 @@ jobs:
             (cd "$dir" && dart test && dart analyze)
           done
 
-      - name: Extension tests
-        working-directory: integrations/browser-extension/extension
-        run: node --test
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: integrations/browser-extension/package-lock.json
+
+      - name: Test and build browser extension
+        working-directory: integrations/browser-extension
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm test
+          npm run build
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: browser-extension
+          path: integrations/browser-extension/dist
+          if-no-files-found: error
 
       - name: Tools tests
         run: |
@@ -117,6 +132,11 @@ jobs:
       - name: Build native messaging host
         shell: bash
         run: bash tools/build_native_host.sh windows
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: browser-extension
+          path: integrations/browser-extension/dist
 
       - name: Build Windows
         run: python tools/build_desktop.py windows
@@ -212,6 +232,11 @@ jobs:
       # pdm-native-host when it registers the host with each browser.
       - name: Build native messaging host
         run: bash tools/build_native_host.sh linux
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: browser-extension
+          path: integrations/browser-extension/dist
 
       - name: Build Linux
         run: python3 tools/build_desktop.py linux

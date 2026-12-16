@@ -1753,6 +1753,23 @@ test('intercept get and set round-trip through storage', () => {
   assert.deepEqual(reply.response(), {enabled: false, excludedSites: []});
 });
 
+test('the extension options tab can read and write settings without gaining download access', async () => {
+  const f = withPlaylistCapture();
+  const optionsUrl = 'chrome-extension://pdm/options.html';
+  f.chromeApi.runtime.getURL = (file) => `chrome-extension://pdm/${file}`;
+  const sender = {url: optionsUrl, tab: {id: 5}};
+  const send = (message) => emitMessage(f.listeners, message, sender);
+  assert.equal(send({type: 'intercept.get'}).response()?.enabled, true);
+  assert.deepEqual(send({type: 'intercept.set', enabled: false}).response(), {ok: true});
+  assert.equal((await send({type: 'playlist.capture.set', enabled: false}).completed).enabled, false);
+  assert.deepEqual((await send({type: 'intercept.exclusions.update', action: 'add', site: 'example.test'}).completed).excludedSites,
+    ['example.test']);
+  assert.equal(send({type: 'playlist.download', candidateId: 'opaque'}).response(), undefined);
+  assert.equal(emitMessage(f.listeners, {type: 'intercept.get'}, {
+    tab: {id: 6}, url: 'https://example.test/options.html',
+  }).response(), undefined);
+});
+
 const updateSite = (listeners, action, site, sender) => emitMessage(listeners,
   {type: 'intercept.exclusions.update', action, site}, sender);
 

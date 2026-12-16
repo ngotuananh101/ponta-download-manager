@@ -1,0 +1,6 @@
+/* Toolbar popups size themselves from their content. Avoid viewport units
+   here: the initial viewport may be smaller than the requested popup. */
+body.toolbar-popup {
+  width: 540px;
+  min-height: 320px;
+}

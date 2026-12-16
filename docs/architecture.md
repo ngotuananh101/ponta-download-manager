@@ -740,8 +740,8 @@ The checker resolves relative and package imports, including conditional
 branches and re-exports, and checks selected runtime manifest edges.
 Generated `part` files belong to their libraries. This is a dependency
 check, not a substitute for Dart analysis, behavioral tests, or API review.
-Use the Dart and Flutter suites, extension `node --test`, and Python tools
-suite for local Linux verification. Validate native window behavior,
+Use the Dart and Flutter suites, extension `npm test` and `npm run build`,
+and Python tools suite for local Linux verification. Validate native window behavior,
 filesystem recovery, and browser handoff separately on approved Windows,
 macOS (where applicable), and real Chromium/Firefox test profiles.
 
