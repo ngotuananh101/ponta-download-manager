@@ -79,7 +79,7 @@ for arg in "$@"; do
   esac
 done
 
-if [ "$WANT_LINUX" -eq 0 ] && [ "$WANT_WINDOWS" -eq 0 ]; then
+if [[ "$WANT_LINUX" -eq 0 && "$WANT_WINDOWS" -eq 0 ]]; then
   case "$(uname -s)" in
     Linux) WANT_LINUX=1 ;;
     MINGW*|MSYS*|CYGWIN*) WANT_WINDOWS=1 ;;
@@ -88,8 +88,9 @@ if [ "$WANT_LINUX" -eq 0 ] && [ "$WANT_WINDOWS" -eq 0 ]; then
 fi
 
 need() {
-  command -v "$1" >/dev/null 2>&1 || {
-    echo "Missing required tool: $1" >&2
+  local tool="$1"
+  command -v "$tool" >/dev/null 2>&1 || {
+    echo "Missing required tool: $tool" >&2
     exit 1
   }
 }
@@ -97,10 +98,11 @@ need curl
 need gzip
 
 sha256_of() {
+  local file="$1"
   if command -v sha256sum >/dev/null 2>&1; then
-    sha256sum "$1" | cut -d' ' -f1
+    sha256sum "$file" | cut -d' ' -f1
   else
-    shasum -a 256 "$1" | cut -d' ' -f1
+    shasum -a 256 "$file" | cut -d' ' -f1
   fi
 }
 
@@ -109,10 +111,12 @@ sha256_of() {
 # exits 8), yt-dlp takes --version. Windows binaries cannot be
 # executed on a Linux host, so they only need to exist and be non-empty.
 linux_usable() {
-  [ -x "$1" ] && [ -s "$1" ] && "$1" "$2" >/dev/null 2>&1
+  local binary="$1" flag="$2"
+  [[ -x "$binary" && -s "$binary" ]] && "$binary" "$flag" >/dev/null 2>&1
 }
 windows_usable() {
-  [ -s "$1" ]
+  local binary="$1"
+  [[ -s "$binary" ]]
 }
 
 # download <url> <out> [expected-sha256] [direct-first]
@@ -127,7 +131,7 @@ download() {
   local url="$1" out="$2" want="${3:-}" direct_first="${4:-0}"
   local -a candidates=() mirrors=()
 
-  if [ "$direct_first" -eq 1 ]; then
+  if [[ "$direct_first" -eq 1 ]]; then
     candidates+=("$url")
   fi
   case "$url" in
@@ -137,11 +141,12 @@ download() {
         mirrors+=("$mirror$url")
       done
       ;;
+    *) ;;
   esac
-  if [ ${#mirrors[@]} -gt 0 ]; then
+  if [[ ${#mirrors[@]} -gt 0 ]]; then
     candidates+=("${mirrors[@]}")
   fi
-  if [ "$direct_first" -eq 0 ]; then
+  if [[ "$direct_first" -eq 0 ]]; then
     candidates+=("$url")
   fi
 
@@ -156,10 +161,10 @@ download() {
       echo "  download failed, trying the next mirror" >&2
       continue
     fi
-    if [ -n "$want" ]; then
+    if [[ -n "$want" ]]; then
       local got
       got="$(sha256_of "$out")"
-      if [ "$got" != "$want" ]; then
+      if [[ "$got" != "$want" ]]; then
         echo "  checksum mismatch (expected $want, got $got)" >&2
         continue
       fi
@@ -193,7 +198,7 @@ fetch_checksum() {
   hash="$(tr -d '\r' < "$tmp" |
     awk -v a="$asset" '$2 == a { print $1; exit }')"
   rm -f "$tmp"
-  if [ -z "$hash" ]; then
+  if [[ -z "$hash" ]]; then
     echo "No checksum for $asset in $url" >&2
     exit 1
   fi
@@ -212,12 +217,12 @@ fetch_linux() {
   trap 'rm -rf "$tmp"' RETURN
 
   # --- ffmpeg (johnvansickle static build, pinned GitHub asset) ---
-  if [ "$FORCE" -eq 0 ] && linux_usable "$BIN_DIR/ffmpeg" -version; then
+  if [[ "$FORCE" -eq 0 ]] && linux_usable "$BIN_DIR/ffmpeg" -version; then
     echo "ffmpeg already present, skipping"
   else
     download "$FFMPEG_LINUX_URL" "$tmp/ffmpeg.gz" "$FFMPEG_LINUX_SHA256"
     gzip -dc "$tmp/ffmpeg.gz" > "$tmp/ffmpeg"
-    [ -s "$tmp/ffmpeg" ] || {
+    [[ -s "$tmp/ffmpeg" ]] || {
       echo "empty ffmpeg after decompression" >&2
       exit 1
     }
@@ -228,7 +233,7 @@ fetch_linux() {
   fi
 
   # --- yt-dlp (GitHub release, standalone binary) ---
-  if [ "$FORCE" -eq 0 ] && linux_usable "$BIN_DIR/yt-dlp" --version; then
+  if [[ "$FORCE" -eq 0 ]] && linux_usable "$BIN_DIR/yt-dlp" --version; then
     echo "yt-dlp already present, skipping"
   else
     local want
@@ -245,7 +250,7 @@ fetch_linux() {
 
   # --- qjs (quickjs-ng, pinned GitHub asset) ---
   # quickjs-ng's qjs answers --version with its version and exit 0.
-  if [ "$FORCE" -eq 0 ] && linux_usable "$BIN_DIR/qjs" --version; then
+  if [[ "$FORCE" -eq 0 ]] && linux_usable "$BIN_DIR/qjs" --version; then
     echo "qjs already present, skipping"
   else
     download "$QJS_LINUX_URL" "$BIN_DIR/qjs" "$QJS_LINUX_SHA256"
@@ -262,13 +267,13 @@ fetch_windows() {
   trap 'rm -rf "$tmp"' RETURN
 
   # --- ffmpeg.exe (gyan.dev essentials build, pinned GitHub asset) ---
-  if [ "$FORCE" -eq 0 ] && windows_usable "$BIN_DIR/ffmpeg.exe"; then
+  if [[ "$FORCE" -eq 0 ]] && windows_usable "$BIN_DIR/ffmpeg.exe"; then
     echo "ffmpeg.exe already present, skipping"
   else
     download \
       "$FFMPEG_WINDOWS_URL" "$tmp/ffmpeg.gz" "$FFMPEG_WINDOWS_SHA256"
     gzip -dc "$tmp/ffmpeg.gz" > "$tmp/ffmpeg.exe"
-    [ -s "$tmp/ffmpeg.exe" ] || {
+    [[ -s "$tmp/ffmpeg.exe" ]] || {
       echo "empty ffmpeg.exe after decompression" >&2
       exit 1
     }
@@ -277,7 +282,7 @@ fetch_windows() {
   fi
 
   # --- yt-dlp.exe (GitHub release, standalone binary) ---
-  if [ "$FORCE" -eq 0 ] && windows_usable "$BIN_DIR/yt-dlp.exe"; then
+  if [[ "$FORCE" -eq 0 ]] && windows_usable "$BIN_DIR/yt-dlp.exe"; then
     echo "yt-dlp.exe already present, skipping"
   else
     local want
@@ -293,7 +298,7 @@ fetch_windows() {
   # --- qjs.exe (quickjs-ng, pinned GitHub asset) ---
   # Cannot be executed on a Linux host, so it is only checked for
   # content, like ffmpeg.exe and yt-dlp.exe.
-  if [ "$FORCE" -eq 0 ] && windows_usable "$BIN_DIR/qjs.exe"; then
+  if [[ "$FORCE" -eq 0 ]] && windows_usable "$BIN_DIR/qjs.exe"; then
     echo "qjs.exe already present, skipping"
   else
     download "$QJS_WINDOWS_URL" "$BIN_DIR/qjs.exe" "$QJS_WINDOWS_SHA256"
@@ -301,10 +306,10 @@ fetch_windows() {
   fi
 }
 
-if [ "$WANT_LINUX" -eq 1 ]; then
+if [[ "$WANT_LINUX" -eq 1 ]]; then
   fetch_linux
 fi
-if [ "$WANT_WINDOWS" -eq 1 ]; then
+if [[ "$WANT_WINDOWS" -eq 1 ]]; then
   fetch_windows
 fi
 

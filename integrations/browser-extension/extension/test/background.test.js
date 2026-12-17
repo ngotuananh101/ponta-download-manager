@@ -1773,6 +1773,22 @@ test('the extension options tab can read and write settings without gaining down
 const updateSite = (listeners, action, site, sender) => emitMessage(listeners,
   {type: 'intercept.exclusions.update', action, site}, sender);
 
+test('a closed exclusion reply channel does not reject the saved edit or send a second reply', async () => {
+  const f = fakeChrome();
+  installed(f.chromeApi, f.listeners);
+  const replies = [];
+  const asyncReply = f.listeners.message[0](
+    {type: 'intercept.exclusions.update', action: 'add', site: 'closed.test'}, {}, (reply) => {
+      replies.push(reply);
+      throw new Error('Reply channel closed');
+    },
+  );
+  assert.equal(asyncReply, true);
+  await drainBrowserCallbacks();
+  assert.deepEqual(replies, [{ok: true, excludedSites: ['closed.test'], syncPending: true}]);
+  assert.deepEqual(f.storageValues.pdmExcludedSites, ['closed.test']);
+});
+
 function exclusionDownload(id, url, extra) {
   return {id, url, filename: 'file.zip', state: 'in_progress', ...extra};
 }
@@ -2333,6 +2349,42 @@ test('a silent host cannot block future sync or apply an expired acknowledgement
   await drainBrowserCallbacks();
   assert.deepEqual(f.storageValues.pdmExcludedSites, ['pending.test', 'new.test']);
   assert.deepEqual(f.storageValues.pdmPendingExclusionEdits, {});
+});
+
+test('an exclusion sync setup failure leaves edits available for the next sync', async () => {
+  const f = syncBrowser();
+  const setTimeout = f.fakeTimers.setTimeout;
+  f.fakeTimers.setTimeout = () => {
+    f.fakeTimers.setTimeout = setTimeout;
+    throw new Error('Could not schedule reply timeout');
+  };
+  await updateSite(f.listeners, 'add', 'pending.test').completed;
+  await drainBrowserCallbacks();
+  assert.equal(f.requests.length, 0);
+  assert.deepEqual(f.storageValues.pdmPendingExclusionEdits, {'pending.test': true});
+
+  f.open();
+  await drainBrowserCallbacks();
+  assert.equal(f.requests.length, 1);
+  assert.deepEqual(f.requests[0].message.edits, {'pending.test': true});
+  f.requests[0].answer({ok: true, excludedSites: ['pending.test']});
+  await drainBrowserCallbacks();
+  assert.deepEqual(f.storageValues.pdmPendingExclusionEdits, {});
+});
+
+test('failed exclusion notifications do not block saved edits or their acknowledgements', async () => {
+  const f = syncBrowser();
+  f.chromeApi.runtime.sendMessage = () => { throw new Error('Could not notify settings pages'); };
+  const reply = await updateSite(f.listeners, 'add', 'first.test').completed;
+  assert.deepEqual(reply, {ok: true, excludedSites: ['first.test'], syncPending: true});
+  await drainBrowserCallbacks();
+  f.requests[0].answer({ok: true, excludedSites: ['first.test']});
+  await drainBrowserCallbacks();
+  assert.deepEqual(f.storageValues.pdmPendingExclusionEdits, {});
+
+  assert.equal((await updateSite(f.listeners, 'add', 'second.test').completed).ok, true);
+  await drainBrowserCallbacks();
+  assert.deepEqual(f.requests[1].message.edits, {'second.test': true});
 });
 
 test('browser startup reads desktop even when no browser rules exist', async () => {

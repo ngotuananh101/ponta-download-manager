@@ -11,11 +11,17 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
+BUILD_TARGETS = {
+    "linux": "linux",
+    "windows": "windows",
+}
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("target", choices=("linux", "windows"))
+    parser.add_argument("target", choices=tuple(BUILD_TARGETS))
     args = parser.parse_args()
+    target = BUILD_TARGETS[args.target]
     root = Path(__file__).resolve().parent.parent
     try:
         commit = subprocess.check_output(
@@ -39,7 +45,7 @@ def main():
     print(f"Build commit: {commit}\nBuild time (UTC): {timestamp}", flush=True)
     try:
         return subprocess.run(
-            [flutter, "build", args.target, "--release",
+            [flutter, "build", target, "--release",
              f"--dart-define=PDM_BUILD_COMMIT={commit}",
              f"--dart-define=PDM_BUILD_TIME={timestamp}"],
             cwd=root / "apps" / "desktop",

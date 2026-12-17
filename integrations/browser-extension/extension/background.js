@@ -86,9 +86,7 @@ const MEDIA_KEY = 'mediaByTab';
 const mediaByTab = new Map();
 
 function mediaStore(chromeApi) {
-  return chromeApi.storage && chromeApi.storage.session
-    ? chromeApi.storage.session
-    : null;
+  return chromeApi.storage?.session ?? null;
 }
 
 function getMediaForTab(chromeApi, tabId, callback) {
@@ -98,7 +96,7 @@ function getMediaForTab(chromeApi, tabId, callback) {
     return;
   }
   store.get({[MEDIA_KEY]: {}}, (items) => {
-    const byTab = (items && items[MEDIA_KEY]) || {};
+    const byTab = items?.[MEDIA_KEY] || {};
     callback(byTab[tabId] || []);
   });
 }
@@ -115,7 +113,7 @@ function setMediaForTab(chromeApi, tabId, items) {
     return;
   }
   store.get({[MEDIA_KEY]: {}}, (stored) => {
-    const byTab = {...((stored && stored[MEDIA_KEY]) || {})};
+    const byTab = {...stored?.[MEDIA_KEY]};
     byTab[tabId] = items;
     store.set({[MEDIA_KEY]: byTab}, () => notifyMediaChanged(chromeApi));
   });
@@ -130,7 +128,7 @@ function clearMediaForTab(chromeApi, tabId, onCleared = () => {}) {
   }
   store.get({[MEDIA_KEY]: {}}, (stored) => {
     if (consumeLastError(chromeApi)) return;
-    const byTab = {...((stored && stored[MEDIA_KEY]) || {})};
+    const byTab = {...stored?.[MEDIA_KEY]};
     if (!(tabId in byTab)) {
       onCleared();
       return;
@@ -220,16 +218,14 @@ let handoffTimers = defaultTimers;
 // download in a state the caller must not assume. Returns it so
 // callers can tell success from failure.
 function consumeLastError(chromeApi) {
-  const error = chromeApi.runtime && chromeApi.runtime.lastError;
+  const error = chromeApi.runtime?.lastError;
   return error || null;
 }
 
 function fileNameFromUrl(url) {
   try {
     const parsed = new URL(url);
-    const segments = parsed.pathname.split('/').filter(Boolean);
-    const last = segments[segments.length - 1];
-    return last || undefined;
+    return parsed.pathname.split('/').filter(Boolean).at(-1);
   } catch {
     return undefined;
   }
@@ -254,10 +250,7 @@ function fileNameFromDownloadItem(item) {
 }
 
 function randomId() {
-  if (typeof crypto !== 'undefined' && crypto.randomUUID) {
-    return crypto.randomUUID();
-  }
-  return `req-${Date.now()}-${Math.floor(Math.random() * 1e9)}`;
+  return crypto.randomUUID();
 }
 
 function showError(chromeApi, message) {
@@ -285,9 +278,9 @@ function sendDownload(
   onResult,
   options,
 ) {
-  const clock = (options && options.timers) || handoffTimers;
+  const clock = options?.timers || handoffTimers;
   const timeoutMessage =
-    (options && options.timeoutMessage) ||
+    options?.timeoutMessage ||
     'PDM did not respond in time — the download was not added';
   const id = options?.id || randomId();
   const resolving = options?.type === 'handoff.resolve';
@@ -350,6 +343,13 @@ function sendDownload(
       onResult(result);
     }
   }
+  function streamFailure(reply) {
+    if (['stream-outcome-unknown', 'timeout', 'connection-closed'].includes(reply.code)) return unconfirmedStream;
+    const upgrade = ['invalid-message', 'stream-upgrade-required'].includes(reply.code) ||
+      (reply.code === 'invalid-params' && options.title);
+    return {ok: false, code: upgrade ? 'stream-upgrade-required' : 'stream-download-failed',
+      message: upgrade ? STREAM_UPGRADE_MESSAGE : 'PDM could not add the stream.'};
+  }
   function onMessage(reply) {
     if (!reply || settled) return;
     if (!ready) {
@@ -363,22 +363,9 @@ function sendDownload(
       return;
     }
     if (reply.id !== id) return;
-    if (reply.ok) {
-      finish({ok: true, downloadId: reply.downloadId});
-    } else if (directStream && ['stream-outcome-unknown', 'timeout', 'connection-closed'].includes(reply.code)) {
-      finish(unconfirmedStream);
-    } else if (directStream) {
-      const upgrade = ['invalid-message', 'stream-upgrade-required'].includes(reply.code) ||
-        (reply.code === 'invalid-params' && options.title);
-      finish({ok: false, code: upgrade ? 'stream-upgrade-required' : 'stream-download-failed',
-        message: upgrade ? STREAM_UPGRADE_MESSAGE : 'PDM could not add the stream.'});
-    } else {
-      finish({
-        ok: false,
-        code: reply.code,
-        message: reply.message || 'Download failed',
-      });
-    }
+    if (reply.ok) finish({ok: true, downloadId: reply.downloadId});
+    else if (directStream) finish(streamFailure(reply));
+    else finish({ok: false, code: reply.code, message: reply.message || 'Download failed'});
   }
   function onDisconnect() {
     if (settled) {
@@ -410,18 +397,16 @@ function sendDownload(
       return;
     }
     const type = options?.type || 'download.create';
-    const message = directStream ? {type, id, url, streamKind: options.streamKind}
-      : resolving ? {type, id} : {type, id, url, fileName};
-    if (directStream && options.height !== undefined) message.height = options.height;
-    if (directStream && options.title) message.title = options.title;
-    if (!directStream && cookie) {
-      message.cookie = cookie;
-    }
-    if (!directStream && referrer) {
-      message.referrer = referrer;
-    }
-    if (!directStream && ytDlpFormat) {
-      message.ytDlpFormat = ytDlpFormat;
+    const message = {type, id};
+    if (directStream) {
+      Object.assign(message, {url, streamKind: options.streamKind});
+      if (options.height !== undefined) message.height = options.height;
+      if (options.title) message.title = options.title;
+    } else {
+      if (!resolving) Object.assign(message, {url, fileName});
+      if (cookie) message.cookie = cookie;
+      if (referrer) message.referrer = referrer;
+      if (ytDlpFormat) message.ytDlpFormat = ytDlpFormat;
     }
     try {
       port.postMessage(message);
@@ -437,7 +422,7 @@ function sendDownload(
     }
   }
   function sendWithCookies() {
-    const cookiesApi = chromeApi.cookies && chromeApi.cookies.getAll;
+    const cookiesApi = chromeApi.cookies?.getAll;
     if (resolving || typeof cookiesApi !== 'function') {
       post();
     } else {
@@ -536,7 +521,7 @@ function probeYtDlp(chromeApi, url, sendResponse) {
     return;
   }
   const onMessage = (reply) => {
-    if (!reply || reply.id !== id) {
+    if (reply?.id !== id) {
       return;
     }
     if (reply.ok) {
@@ -573,7 +558,7 @@ function probeYtDlp(chromeApi, url, sendResponse) {
       finish({ok: false, code: 'connection-closed', message: 'Connection to PDM closed'});
     }
   };
-  const cookiesApi = chromeApi.cookies && chromeApi.cookies.getAll;
+  const cookiesApi = chromeApi.cookies?.getAll;
   if (typeof cookiesApi !== 'function') {
     post();
     return;
@@ -900,7 +885,7 @@ function releaseIntercept(chromeApi, entry) {
 function applyExclusions(chromeApi, sites) {
   if (!Array.isArray(sites)) return;
   excludedSites = [...new Set(sites.map(siteHostname).filter(Boolean))];
-  for (const entry of [...pendingIntercept.values()]) {
+  for (const entry of pendingIntercept.values()) {
     if (entry.hosts && isExcluded(entry.hosts)) releaseIntercept(chromeApi, entry);
   }
 }
@@ -968,7 +953,7 @@ function saveExclusions(chromeApi, sites, edits, didMigrate) {
   return new Promise((resolve, reject) => {
     chromeApi.storage.local.set({pdmExcludedSites: sites, pdmPendingExclusionEdits: exclusionValues(edits),
       pdmExclusionsMigrated: didMigrate}, () => {
-      if (consumeLastError(chromeApi)) return reject();
+      if (consumeLastError(chromeApi)) return reject(new Error('Could not save exclusions'));
       pendingEdits = edits;
       migrated = didMigrate;
       applyExclusions(chromeApi, sites);
@@ -994,8 +979,12 @@ function updateExclusions(chromeApi, action, site) {
 }
 
 function notifyExclusions(chromeApi) {
-  chromeApi.runtime.sendMessage?.({type: 'exclusions.changed', ...interceptSettings()},
-    () => consumeLastError(chromeApi));
+  try {
+    chromeApi.runtime.sendMessage?.({type: 'exclusions.changed', ...interceptSettings()},
+      () => consumeLastError(chromeApi));
+  } catch {
+    // Broadcasting is best effort and must not fail a committed edit.
+  }
 }
 
 function retryPendingExclusions(chromeApi) {
@@ -1009,9 +998,17 @@ function syncExclusions(chromeApi, reconnect = false) {
     return;
   }
   syncRunning = true;
+  const finishSync = () => {
+    const retry = retrySync && syncOffline;
+    syncRunning = false;
+    retrySync = false;
+    notifyExclusions(chromeApi);
+    if (retry) syncExclusions(chromeApi);
+  };
   exclusionWrites.then(() => {
     if (!interceptLoaded) {
       syncRunning = false;
+      retrySync = false;
       return;
     }
     // Before the first confirmed merge, seed additions from legacy storage.
@@ -1054,12 +1051,7 @@ function syncExclusions(chromeApi, reconnect = false) {
       exclusionWrites = exclusionWrites.then(() => {
         syncOffline = true;
         return finish(error ? null : reply);
-      }).catch(() => { syncOffline = true; }).then(() => {
-        syncRunning = false;
-        notifyExclusions(chromeApi);
-        if (retrySync && syncOffline) syncExclusions(chromeApi);
-        retrySync = false;
-      });
+      }).catch(() => { syncOffline = true; }).then(finishSync);
     };
     // Leave room for the IPC handshake and request timeouts. A hung host
     // must not permanently suppress retries or commit a late response.
@@ -1069,15 +1061,19 @@ function syncExclusions(chromeApi, reconnect = false) {
     } catch {
       done(null);
     }
+  }).catch(() => {
+    // No acknowledgement was committed; keep pending edits for retry.
+    syncOffline = true;
+    finishSync();
   });
 }
 
 function setInterceptEnabled(chromeApi, enabled) {
   interceptEnabled = enabled;
   if (!enabled) {
-    for (const entry of [...pendingIntercept.values()]) releaseIntercept(chromeApi, entry);
+    for (const entry of pendingIntercept.values()) releaseIntercept(chromeApi, entry);
   }
-  if (chromeApi.storage && chromeApi.storage.local) {
+  if (chromeApi.storage?.local) {
     chromeApi.storage.local.set({pdmIntercept: enabled}, () => {});
   }
 }
@@ -1104,7 +1100,8 @@ function textTitle(value) {
   // A browser may return its address as the title of a document without one.
   const title = value.replace(/[\u0000-\u001f\u007f-\u009f\u{202a}-\u{202e}\u{2066}-\u{2069}]/gu, ' ')
     .replace(/\s+/g, ' ').trim();
-  if (!title || /\b(?:https?:\/\/|blob:|data:)|^\S+[\/?#]\S+$/i.test(title)) return undefined;
+  const looksLikeAddress = !title.includes(' ') && /[/?#]/.test(title.slice(1, -1));
+  if (!title || looksLikeAddress || /\b(?:https?:\/\/|blob:|data:)/i.test(title)) return undefined;
   return title.slice(0, 512);
 }
 
@@ -1114,7 +1111,7 @@ function playlistTitle(candidate, videoTitle, tabTitle) {
   try {
     // Only the final path component, never the query or a decoded URL.
     const leaf = decodeURIComponent(new URL(candidate.url).pathname.split('/').pop());
-    if (!/\.(?:m3u8|mpd)$/i.test(leaf) || /[\/\\?#=&]/.test(leaf)) return undefined;
+    if (!/\.(?:m3u8|mpd)$/i.test(leaf) || /[/\\?#=&]/.test(leaf)) return undefined;
     const stem = textTitle(leaf.replace(/\.(?:m3u8|mpd)$/i, ''));
     if (stem && /[\p{L}\p{N}]/u.test(stem) &&
         !/^(?:index|playlist|master|manifest|main|media|stream|video|live|chunklist)$/i.test(stem)) return stem;
@@ -1228,6 +1225,138 @@ function isSettingsSender(chromeApi, sender) {
     sender.url === chromeApi.runtime.getURL?.('options.html'));
 }
 
+function handleMediaList(chromeApi, sendResponse) {
+  if (!chromeApi.tabs?.query) {
+    sendResponse({items: []});
+    return false;
+  }
+  chromeApi.tabs.query({active: true, currentWindow: true}, (tabs) => {
+    const tab = tabs?.[0];
+    if (typeof tab?.id !== 'number') {
+      sendResponse({items: []});
+      return;
+    }
+    getMediaForTab(chromeApi, tab.id, (items) => {
+      if (!chromeApi.permissions?.contains || tab.incognito) {
+        sendResponse({items});
+        return;
+      }
+      const valid = playlistCapture.guard(tab.id);
+      playlistCapture.list(tab.id)
+        .then((captured) => mergeMediaItems(tab, items, captured))
+        .then((merged) => sendResponse({items: valid() ? merged : items}),
+          () => sendResponse({items}))
+        .catch(() => { /* The popup may have closed. */ });
+    });
+  });
+  return true;
+}
+
+async function isAvailableHeight(chromeApi, candidateId, height) {
+  return Number.isInteger(height) && height >= 1 && height <= 16384 &&
+    (await playlistHeights(chromeApi, candidateId))?.includes(height);
+}
+
+function handlePlaylistDownload(chromeApi, message, sendResponse) {
+  if (!playlistDownloadsEnabled) {
+    sendResponse({ok: false, code: 'stream-download-disabled', message: 'Stream downloads are not enabled.'});
+    return false;
+  }
+  const {candidateId, height} = message;
+  const unavailable = () => sendResponse({ok: false, code: 'stream-candidate-unavailable',
+    message: 'This playlist is no longer available.'});
+  if (typeof candidateId !== 'string') {
+    unavailable();
+    return false;
+  }
+  const download = async () => {
+    if ('height' in message && !await isAvailableHeight(chromeApi, candidateId, height)) {
+      return sendResponse({ok: false, code: 'invalid-height', message: 'Select Auto or refresh qualities.'});
+    }
+    const match = await currentPlaylist(chromeApi, candidateId, true);
+    const kind = match?.candidate.streamKind;
+    if ((kind !== 'hls' && kind !== 'dash') || !match.valid()) return unavailable();
+    sendDownload(chromeApi, match.candidate.url, undefined, undefined, undefined,
+      ({ok, code, message}) => sendResponse(ok ? {ok} : {ok, code, message}),
+      {type: 'stream.download', streamKind: kind, height, title: match.title});
+  };
+  download().catch(unavailable);
+  return true;
+}
+
+function sendDownloadRequest(chromeApi, message, format, sendResponse) {
+  if (typeof message.url !== 'string') {
+    sendResponse({ok: false, code: 'bad-request', message: 'No URL'});
+    return false;
+  }
+  // Report the native host's result, not just whether the message was sent.
+  sendDownload(chromeApi, message.url, message.fileName, message.referrer, format, (result) => {
+    const {ok, code, message} = result;
+    sendResponse({ok, ...(code && {code}), ...(message && {message})});
+  });
+  return true;
+}
+
+function handleMediaDownload(chromeApi, message, sendResponse) {
+  if (typeof message.domId !== 'string') return sendDownloadRequest(chromeApi, message, undefined, sendResponse);
+  const unavailable = () => sendResponse({ok: false, code: 'media-unavailable',
+    message: 'This media item is no longer available.'});
+  const download = async () => {
+    const tab = await activeTab(chromeApi);
+    if (typeof tab?.id !== 'number') return unavailable();
+    const items = await new Promise((resolve) => getMediaForTab(chromeApi, tab.id, resolve));
+    const ids = await Promise.all(items.map(({url}) => domMediaId(tab.id, url)));
+    const item = items[ids.indexOf(message.domId)];
+    const current = await activeTab(chromeApi);
+    if (!item || current?.id !== tab.id || current.url !== tab.url) return unavailable();
+    sendDownload(chromeApi, item.url, item.fileName, item.referrer, undefined, sendResponse);
+  };
+  download().catch(unavailable);
+  return true;
+}
+
+function handleYtDlpProbe(chromeApi, sendResponse) {
+  const unavailable = () => sendResponse({ok: false, code: 'no-active-tab', message: 'No active tab'});
+  if (!chromeApi.tabs?.query) {
+    unavailable();
+    return false;
+  }
+  chromeApi.tabs.query({active: true, currentWindow: true}, (tabs) => {
+    const tabUrl = tabs?.[0]?.url;
+    if (typeof tabUrl !== 'string' || !tabUrl) return unavailable();
+    probeYtDlp(chromeApi, tabUrl, sendResponse);
+  });
+  return true;
+}
+
+function handleInterceptMessage(chromeApi, message, sender, sendResponse) {
+  if (!isSettingsSender(chromeApi, sender)) return false;
+  if (message.type === 'intercept.get') {
+    syncExclusions(chromeApi);
+    if (settingsWaiters) {
+      settingsWaiters.push(sendResponse);
+      return true;
+    }
+    sendResponse(interceptSettings());
+    return false;
+  }
+  if (message.type === 'intercept.set') {
+    setInterceptEnabled(chromeApi, message.enabled !== false);
+    sendResponse({ok: true});
+    return false;
+  }
+
+  const site = siteHostname(message.site);
+  if (!site || !['add', 'remove'].includes(message.action)) {
+    sendResponse({ok: false, code: 'invalid-site'});
+    return false;
+  }
+  updateExclusions(chromeApi, message.action, site).then(sendResponse).catch(() => {
+    // The settings page may have closed after the edit was saved.
+  });
+  return true;
+}
+
 function handleMessage(chromeApi, message, sender, sendResponse) {
   if (!message || typeof message.type !== 'string') {
     return false;
@@ -1244,37 +1373,14 @@ function handleMessage(chromeApi, message, sender, sendResponse) {
       return true;
     }
     case 'media.found': {
-      const tabId = sender && sender.tab && sender.tab.id;
+      const tabId = sender?.tab?.id;
       if (typeof tabId === 'number' && Array.isArray(message.items)) {
         setMediaForTab(chromeApi, tabId, message.items);
       }
       return false;
     }
-    case 'media.list': {
-      if (!chromeApi.tabs || !chromeApi.tabs.query) {
-        sendResponse({items: []});
-        return false;
-      }
-      chromeApi.tabs.query({active: true, currentWindow: true}, (tabs) => {
-        const tabId = tabs && tabs[0] && tabs[0].id;
-        if (typeof tabId !== 'number') {
-          sendResponse({items: []});
-          return;
-        }
-        getMediaForTab(chromeApi, tabId, (items) => {
-          if (!chromeApi.permissions?.contains || tabs[0].incognito) {
-            sendResponse({items});
-            return;
-          }
-          const valid = playlistCapture.guard(tabId);
-          playlistCapture.list(tabId)
-            .then((captured) => mergeMediaItems(tabs[0], items, captured))
-            .then((merged) => sendResponse({items: valid() ? merged : items}),
-              () => sendResponse({items}));
-        });
-      });
-      return true;
-    }
+    case 'media.list':
+      return handleMediaList(chromeApi, sendResponse);
     case 'playlist.probe': {
       if (sender?.tab || !playlistDownloadsEnabled || typeof message.candidateId !== 'string') return false;
       playlistHeights(chromeApi, message.candidateId).then(
@@ -1282,141 +1388,18 @@ function handleMessage(chromeApi, message, sender, sendResponse) {
         () => sendResponse({ok: false}));
       return true;
     }
-    case 'playlist.download': {
-      if (sender?.tab) return false;
-      if (!playlistDownloadsEnabled) {
-        sendResponse({ok: false, code: 'stream-download-disabled', message: 'Stream downloads are not enabled.'});
-        return false;
-      }
-      const unavailable = () => sendResponse({ok: false, code: 'stream-candidate-unavailable',
-        message: 'This playlist is no longer available.'});
-      if (typeof message.candidateId !== 'string') {
-        unavailable();
-        return false;
-      }
-      (async () => {
-        const {height, candidateId} = message;
-        if ('height' in message && (!Number.isInteger(height) || height < 1 || height > 16384 ||
-            !(await playlistHeights(chromeApi, candidateId))?.includes(height))) {
-          return sendResponse({ok: false, code: 'invalid-height', message: 'Select Auto or refresh qualities.'});
-        }
-        const match = await currentPlaylist(chromeApi, candidateId, true);
-        const kind = match?.candidate.streamKind;
-        if ((kind !== 'hls' && kind !== 'dash') || !match.valid()) return unavailable();
-        sendDownload(chromeApi, match.candidate.url, undefined, undefined, undefined,
-          ({ok, code, message}) => sendResponse(ok ? {ok} : {ok, code, message}),
-          {type: 'stream.download', streamKind: kind, height, title: match.title});
-      })().catch(unavailable);
-      return true;
-    }
-    case 'media.download': {
-      if (typeof message.domId === 'string') {
-        const unavailable = () => sendResponse({ok: false, code: 'media-unavailable',
-          message: 'This media item is no longer available.'});
-        (async () => {
-          const tab = await activeTab(chromeApi);
-          if (typeof tab?.id !== 'number') return unavailable();
-          const items = await new Promise((resolve) => getMediaForTab(chromeApi, tab.id, resolve));
-          const ids = await Promise.all(items.map(({url}) => domMediaId(tab.id, url)));
-          const item = items[ids.indexOf(message.domId)];
-          const current = await activeTab(chromeApi);
-          if (!item || current?.id !== tab.id || current.url !== tab.url) return unavailable();
-          sendDownload(chromeApi, item.url, item.fileName, item.referrer, undefined, sendResponse);
-        })().catch(unavailable);
-        return true;
-      }
-      if (typeof message.url !== 'string') {
-        sendResponse({ok: false, code: 'bad-request', message: 'No URL'});
-        return false;
-      }
-      // Answer with PDM's own result: the popup marks the download
-      // sent only once PDM accepted it, so a failure there is shown on
-      // the button instead of a false "Sent".
-      sendDownload(
-        chromeApi,
-        message.url,
-        message.fileName,
-        message.referrer,
-        undefined,
-        (result) => {
-          const response = {ok: result.ok};
-          if (result.code) response.code = result.code;
-          if (result.message) response.message = result.message;
-          sendResponse(response);
-        },
-      );
-      return true;
-    }
-    case 'ytdlp.probe': {
-      if (!chromeApi.tabs || !chromeApi.tabs.query) {
-        sendResponse({
-          ok: false,
-          code: 'no-active-tab',
-          message: 'No active tab',
-        });
-        return false;
-      }
-      chromeApi.tabs.query({active: true, currentWindow: true}, (tabs) => {
-        const tabUrl = tabs && tabs[0] && tabs[0].url;
-        if (typeof tabUrl !== 'string' || !tabUrl) {
-          sendResponse({
-            ok: false,
-            code: 'no-active-tab',
-            message: 'No active tab',
-          });
-          return;
-        }
-        probeYtDlp(chromeApi, tabUrl, sendResponse);
-      });
-      return true;
-    }
-    case 'ytdlp.download': {
-      if (typeof message.url !== 'string') {
-        sendResponse({ok: false, code: 'bad-request', message: 'No URL'});
-        return false;
-      }
-      // Same as media.download: the answer is PDM's, not the forward's.
-      sendDownload(
-        chromeApi,
-        message.url,
-        message.fileName,
-        message.referrer,
-        message.formatId,
-        (result) => {
-          const response = {ok: result.ok};
-          if (result.code) response.code = result.code;
-          if (result.message) response.message = result.message;
-          sendResponse(response);
-        },
-      );
-      return true;
-    }
-    case 'intercept.get': {
-      if (!isSettingsSender(chromeApi, sender)) return false;
-      syncExclusions(chromeApi);
-      if (settingsWaiters) {
-        settingsWaiters.push(sendResponse);
-        return true;
-      }
-      sendResponse(interceptSettings());
-      return false;
-    }
-    case 'intercept.exclusions.update': {
-      if (!isSettingsSender(chromeApi, sender)) return false;
-      const site = siteHostname(message.site);
-      if (!site || !['add', 'remove'].includes(message.action)) {
-        sendResponse({ok: false, code: 'invalid-site'});
-        return false;
-      }
-      updateExclusions(chromeApi, message.action, site).then(sendResponse);
-      return true;
-    }
-    case 'intercept.set': {
-      if (!isSettingsSender(chromeApi, sender)) return false;
-      setInterceptEnabled(chromeApi, message.enabled !== false);
-      sendResponse({ok: true});
-      return false;
-    }
+    case 'playlist.download':
+      return !sender?.tab && handlePlaylistDownload(chromeApi, message, sendResponse);
+    case 'media.download':
+      return handleMediaDownload(chromeApi, message, sendResponse);
+    case 'ytdlp.probe':
+      return handleYtDlpProbe(chromeApi, sendResponse);
+    case 'ytdlp.download':
+      return sendDownloadRequest(chromeApi, message, message.formatId, sendResponse);
+    case 'intercept.get':
+    case 'intercept.exclusions.update':
+    case 'intercept.set':
+      return handleInterceptMessage(chromeApi, message, sender, sendResponse);
     default:
       return false;
   }
@@ -1430,7 +1413,7 @@ function setupExtension(chromeApi, options) {
   interceptLoaded = false;
   pendingProbes.clear();
   pendingIntercept.clear();
-  handoffTimers = (options && options.timers) || defaultTimers;
+  handoffTimers = options?.timers || defaultTimers;
   loadInterceptSetting(chromeApi);
   recoverHandoffs(chromeApi);
   playlistDownloadsEnabled = options?.playlistDownloadsEnabled ?? PLAYLIST_DOWNLOADS_ENABLED_BY_DEFAULT;
@@ -1465,7 +1448,7 @@ function setupExtension(chromeApi, options) {
     sendDownload(chromeApi, url, fileNameFromUrl(url), info.pageUrl);
   });
 
-  if (chromeApi.downloads && chromeApi.downloads.onCreated) {
+  if (chromeApi.downloads?.onCreated) {
     chromeApi.downloads.onCreated.addListener((item) => {
       if (chromeApi.downloads.onDeterminingFilename) {
         // Two-stage: pause now, defer the Save As dialog and settle
@@ -1479,7 +1462,7 @@ function setupExtension(chromeApi, options) {
     });
   }
 
-  if (chromeApi.downloads && chromeApi.downloads.onDeterminingFilename) {
+  if (chromeApi.downloads?.onDeterminingFilename) {
     chromeApi.downloads.onDeterminingFilename.addListener(
       (item, suggest) => {
         return handleDeterminingFilename(chromeApi, item, suggest);
@@ -1519,7 +1502,7 @@ function setupExtension(chromeApi, options) {
 }
 
 // In the real extension, `chrome` is the global API object.
-if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.id) {
+if (typeof chrome !== 'undefined' && chrome.runtime?.id) {
   setupExtension(chrome);
 }
 

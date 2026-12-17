@@ -221,3 +221,49 @@ test('quality loads at most two at once and skips a removed candidate queued by 
   await settle();
   expect(probes.map(({id}) => id)).toEqual(['first', 'second', 'fourth']);
 });
+
+test('status regions use native output elements without explicit status roles', async () => {
+  let list, probe, finish;
+  const view = await mount({
+    items: [stream('one')],
+    handlers: {
+      'media.list': (done) => { list = done; },
+      'ytdlp.probe': (done) => { probe = done; },
+      'playlist.download': (done) => { finish = done; },
+    },
+  });
+  const probeStatus = view.find('#probe-status');
+  expect(probeStatus.tagName).toBe('OUTPUT');
+  expect(probeStatus.hasAttribute('role')).toBe(false);
+  expect(view.root.querySelector('[role="status"]')).toBeNull();
+  probe({ok: true, probe: {supported: false, errorCode: 'yt-dlp-unsupported'}});
+  list({items: [stream('one')]});
+  await settle();
+  view.download().click();
+  await settle();
+  finish({ok: false, code: 'stream-upgrade-required'});
+  await settle();
+  const feedback = view.find('.feedback');
+  expect(feedback.tagName).toBe('OUTPUT');
+  expect(feedback.hasAttribute('role')).toBe(false);
+  expect(feedback.title).toBe('');
+  expect(feedback.textContent).toContain('Update the Ponta desktop app');
+  expect(view.root.querySelector('[role="status"]')).toBeNull();
+});
+
+test('empty state uses native output while keeping its copy', async () => {
+  const view = await mount({
+    handlers: {
+      'media.list': (reply) => reply({items: []}),
+      'ytdlp.probe': (reply) => reply({ok: true, probe: {supported: false, errorCode: 'yt-dlp-unsupported'}}),
+    },
+  });
+  const empty = view.find('#empty');
+  expect(empty.tagName).toBe('DIV');
+  expect(empty.querySelector('h2').textContent).toBe('No media found');
+  const emptyStatus = empty.querySelector('output.muted');
+  expect(emptyStatus.tagName).toBe('OUTPUT');
+  expect(emptyStatus.hasAttribute('role')).toBe(false);
+  expect(emptyStatus.textContent).toBe('Start playback and check again.');
+  expect(view.root.querySelector('[role="status"]')).toBeNull();
+});

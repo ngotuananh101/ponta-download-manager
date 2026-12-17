@@ -18,7 +18,7 @@ HOST_DIR="$ROOT/integrations/browser-extension/host"
 OUT_DIR="$ROOT/apps/desktop/bundle/bin"
 
 TARGET="${1:-}"
-if [ -z "$TARGET" ]; then
+if [[ -z "$TARGET" ]]; then
   case "$(uname -s)" in
   MINGW* | MSYS* | CYGWIN*) TARGET=windows ;;
   *) TARGET=linux ;;
@@ -39,7 +39,7 @@ mkdir -p "$OUT_DIR"
 echo "Compiling the native host for $TARGET..."
 dart compile exe "$HOST_DIR/bin/native_host.dart" -o "$OUT_DIR/$NAME"
 
-if [ ! -x "$OUT_DIR/$NAME" ] && [ ! -f "$OUT_DIR/$NAME" ]; then
+if [[ ! -x "$OUT_DIR/$NAME" && ! -f "$OUT_DIR/$NAME" ]]; then
   echo "expected $OUT_DIR/$NAME to be produced" >&2
   exit 1
 fi

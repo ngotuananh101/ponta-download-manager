@@ -39,8 +39,7 @@ function isMediaUrl(url) {
 function fileNameFromMediaUrl(url) {
   try {
     const parsed = new URL(url);
-    const segments = parsed.pathname.split('/');
-    const last = segments[segments.length - 1];
+    const last = parsed.pathname.split('/').at(-1);
     if (!last) {
       return 'media';
     }
@@ -54,25 +53,24 @@ function fileNameFromMediaUrl(url) {
   }
 }
 
+function resolveMediaUrl(raw, baseURI) {
+  if (!raw) return undefined;
+  try {
+    const url = new URL(raw, baseURI || 'http://localhost/');
+    if (url.protocol === 'http:' || url.protocol === 'https:') return url.href;
+  } catch { /* Ignore malformed URLs. */ }
+  return undefined;
+}
+
 // Scans a document-like object ({querySelectorAll, baseURI}) and
 // returns deduped {url, fileName, type} items. Kept pure so node
 // tests can drive it with a fake DOM.
 function collectMedia(doc) {
   const seen = new Map();
   const items = [];
-  const add = (raw, type, dimensions = {}, videoTitle) => {
-    if (!raw) {
-      return;
-    }
-    let url;
-    try {
-      url = new URL(raw, doc.baseURI || 'http://localhost/').href;
-    } catch {
-      return;
-    }
-    if (!url.startsWith('http://') && !url.startsWith('https://')) {
-      return;
-    }
+  const add = (raw, type, {videoTitle, ...dimensions} = {}) => {
+    const url = resolveMediaUrl(raw, doc.baseURI);
+    if (!url) return;
     const previous = seen.get(url);
     if (previous) {
       if (dimensions.width || (!previous.height && dimensions.height)) {
@@ -111,8 +109,10 @@ function collectMedia(doc) {
       // currentSrc identifies the selected resource, not the layout box or a sibling.
       const {videoWidth: width, videoHeight: height} = media;
       const active = media.currentSrc || media.getAttribute('src');
-      add(active, tagType, width > 0 && height > 0 ? {width, height} : {},
-        media.getAttribute('title')?.trim().slice(0, 512));
+      add(active, tagType, {
+        ...(width > 0 && height > 0 && {width, height}),
+        videoTitle: media.getAttribute('title')?.trim().slice(0, 512),
+      });
     }
   }
   for (const link of doc.querySelectorAll('a[href]')) {
@@ -129,7 +129,7 @@ function scanAndSend() {
   // 'Extension context invalidated.' Bail out silently — a page
   // refresh re-injects a fresh script. The try/catch covers the race
   // where invalidation lands between the check and the call.
-  if (typeof chrome === 'undefined' || !chrome.runtime || !chrome.runtime.id) {
+  if (typeof chrome === 'undefined' || !chrome.runtime?.id) {
     return;
   }
   try {
@@ -145,7 +145,7 @@ function scanAndSend() {
 
 // In the real extension, scan once at load and re-scan (debounced)
 // when the DOM changes, so dynamically added media is picked up.
-if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.id) {
+if (typeof chrome !== 'undefined' && chrome.runtime?.id) {
   chrome.runtime.onMessage?.addListener((message, sender) => {
     if (sender.id !== chrome.runtime.id || message?.type !== 'media.rescan' ||
         message.url !== document.location.href) return;

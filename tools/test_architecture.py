@@ -146,7 +146,7 @@ const interpolated = "${'text'} import 'dart:io';";
 ''')
         self.desktop('features/downloads/data/entity.g.dart',
                      "part of '../domain/entity.dart';\n")
-        self.assertEqual('', self.diagnostics())
+        self.assertEqual(self.diagnostics(), '')
 
     def test_part_of_uri_cannot_reclassify_the_owning_library(self):
         self.desktop('features/downloads/domain/entity.dart', '''
@@ -204,7 +204,7 @@ dev_dependencies: {download_storage: any, download_transport: any}
 ''')
         self.write('packages/download_scheduler/test/file_fixture.dart',
                    "import 'package:download_storage/download_storage.dart';")
-        self.assertEqual('', self.diagnostics())
+        self.assertEqual(self.diagnostics(), '')
 
 
 if __name__ == '__main__':

@@ -25,21 +25,23 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
-      - uses: subosito/flutter-action@v2
+      - uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2
         with:
           flutter-version: '3.50.0'
           channel: stable
 
       - name: Get dependencies
-        run: flutter pub get
+        run: flutter pub get --enforce-lockfile
 
       - name: Install Linux build dependencies
         run: |
@@ -59,7 +61,7 @@ jobs:
             (cd "$dir" && dart test && dart analyze)
           done
 
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5da9c38 # v6
         with:
           node-version: '24'
           cache: npm
@@ -72,7 +74,7 @@ jobs:
           npm test
           npm run build
 
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: browser-extension
           path: integrations/browser-extension/dist
@@ -80,14 +82,16 @@ jobs:
 
       - name: Tools tests
         run: |
-          python3 -m pip install --quiet pytest
+          python3 -m pip install --quiet --only-binary ':all:' pytest
           python3 -m pytest tools/ -q
 
   build-windows:
     needs: test
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
       # flutter-action extracts the SDK ZIP with unzip, which is not on
       # every Windows runner image's Git Bash PATH.
@@ -99,7 +103,7 @@ jobs:
         shell: bash
         run: command -v unzip
 
-      - uses: subosito/flutter-action@v2
+      - uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2
         with:
           flutter-version: '3.50.0'
           channel: stable
@@ -110,7 +114,7 @@ jobs:
         run: python packaging/read_version.py >> "$GITHUB_OUTPUT"
 
       - name: Get dependencies
-        run: flutter pub get
+        run: flutter pub get --enforce-lockfile
 
       # The Windows branch of download_platform is the reason this fix
       # exists: it calls SHGetKnownFolderPath through win32. The Linux test
@@ -133,7 +137,7 @@ jobs:
         shell: bash
         run: bash tools/build_native_host.sh windows
 
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: browser-extension
           path: integrations/browser-extension/dist
@@ -168,19 +172,19 @@ jobs:
           New-Item -ItemType Directory -Force -Path dist | Out-Null
           Compress-Archive -Path 'apps\desktop\build\windows\x64\runner\Release\*' -DestinationPath "dist\pdm-${{ steps.version.outputs.version }}-windows-x64-portable.zip"
 
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: pdm-${{ steps.version.outputs.version }}-windows-x64-setup.exe
           path: dist/pdm-${{ steps.version.outputs.version }}-windows-x64-setup.exe
           if-no-files-found: error
 
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: pdm-${{ steps.version.outputs.version }}-windows-x64.msi
           path: dist/pdm-${{ steps.version.outputs.version }}-windows-x64.msi
           if-no-files-found: error
 
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: pdm-${{ steps.version.outputs.version }}-windows-x64-portable.zip
           path: dist/pdm-${{ steps.version.outputs.version }}-windows-x64-portable.zip
@@ -190,9 +194,11 @@ jobs:
     needs: test
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
-      - uses: subosito/flutter-action@v2
+      - uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2
         with:
           flutter-version: '3.50.0'
           channel: stable
@@ -222,7 +228,7 @@ jobs:
           sudo gem install fpm
 
       - name: Get dependencies
-        run: flutter pub get
+        run: flutter pub get --enforce-lockfile
 
       - name: Fetch external tools
         run: bash tools/fetch_external_tools.sh linux
@@ -233,7 +239,7 @@ jobs:
       - name: Build native messaging host
         run: bash tools/build_native_host.sh linux
 
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: browser-extension
           path: integrations/browser-extension/dist
@@ -272,9 +278,9 @@ jobs:
           # NOT published as an AppImage any more (the continuous asset
           # 404s) — upstream ships it as a shell script instead, pinned
           # to a commit so the build is reproducible.
-          curl -fL -o linuxdeploy-x86_64.AppImage https://github.com/linuxdeploy/linuxdeploy/releases/download/continuous/linuxdeploy-x86_64.AppImage
-          curl -fL -o linuxdeploy-plugin-gtk.sh https://raw.githubusercontent.com/linuxdeploy/linuxdeploy-plugin-gtk/3b67a1d1c1b0c8268f57f2bce40fe2d33d409cea/linuxdeploy-plugin-gtk.sh
-          curl -fL -o appimagetool-x86_64.AppImage https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+          curl --proto '=https' --proto-redir '=https' -fL -o linuxdeploy-x86_64.AppImage https://github.com/linuxdeploy/linuxdeploy/releases/download/continuous/linuxdeploy-x86_64.AppImage
+          curl --proto '=https' --proto-redir '=https' -fL -o linuxdeploy-plugin-gtk.sh https://raw.githubusercontent.com/linuxdeploy/linuxdeploy-plugin-gtk/3b67a1d1c1b0c8268f57f2bce40fe2d33d409cea/linuxdeploy-plugin-gtk.sh
+          curl --proto '=https' --proto-redir '=https' -fL -o appimagetool-x86_64.AppImage https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
           chmod +x linuxdeploy-x86_64.AppImage linuxdeploy-plugin-gtk.sh appimagetool-x86_64.AppImage
           ./linuxdeploy-x86_64.AppImage --appimage-extract
           mv squashfs-root linuxdeploy-root
@@ -297,25 +303,25 @@ jobs:
         run: |
           tar -czf "dist/pdm-${{ steps.version.outputs.version }}-linux-x64-portable.tar.gz" -C apps/desktop/build/linux/x64/release bundle
 
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: pdm-${{ steps.version.outputs.version }}-linux-x64.deb
           path: dist/pdm-${{ steps.version.outputs.version }}-linux-x64.deb
           if-no-files-found: error
 
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: pdm-${{ steps.version.outputs.version }}-linux-x64.rpm
           path: dist/pdm-${{ steps.version.outputs.version }}-linux-x64.rpm
           if-no-files-found: error
 
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: pdm-${{ steps.version.outputs.version }}-linux-x64.AppImage
           path: dist/pdm-${{ steps.version.outputs.version }}-linux-x64.AppImage
           if-no-files-found: error
 
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: pdm-${{ steps.version.outputs.version }}-linux-x64-portable.tar.gz
           path: dist/pdm-${{ steps.version.outputs.version }}-linux-x64-portable.tar.gz
@@ -324,9 +330,11 @@ jobs:
   release:
     needs: [build-windows, build-linux]
     if: startsWith(github.ref, 'refs/tags/v')
+    permissions:
+      contents: write
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           pattern: pdm-*
           path: dist
@@ -335,7 +343,7 @@ jobs:
       - name: List artifacts
         run: ls -la dist
 
-      - uses: softprops/action-gh-release@v3
+      - uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3
         with:
           files: dist/*
           generate_release_notes: true

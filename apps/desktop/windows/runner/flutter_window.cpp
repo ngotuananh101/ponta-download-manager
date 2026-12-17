@@ -9,7 +9,7 @@
 FlutterWindow::FlutterWindow(const flutter::DartProject& project)
     : project_(project) {}
 
-FlutterWindow::~FlutterWindow() {}
+FlutterWindow::~FlutterWindow() = default;
 
 bool FlutterWindow::OnCreate() {
   if (!Win32Window::OnCreate()) {
@@ -42,13 +42,12 @@ bool FlutterWindow::OnCreate() {
         }
       });
 
-  // Dart owns startup visibility after loading preferences and initializing
-  // the tray. A first-frame Show() would override start-in-tray preferences.
-  flutter_controller_->engine()->SetNextFrameCallback([]() {});
+  flutter_controller_->engine()->SetNextFrameCallback([]() {
+    // Dart owns startup visibility after loading preferences and initializing
+    // the tray. A first-frame Show() would override start-in-tray preferences.
+  });
 
-  // Flutter can complete the first frame before the "show window" callback is
-  // registered. The following call ensures a frame is pending to ensure the
-  // window is shown. It is a no-op if the first frame hasn't completed yet.
+  // Request another frame if Flutter already rendered before registration.
   flutter_controller_->ForceRedraw();
 
   return true;
@@ -72,15 +71,13 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
     std::optional<LRESULT> result =
         flutter_controller_->HandleTopLevelWindowProc(hwnd, message, wparam,
                                                       lparam);
-    if (result) {
+    if (result.has_value()) {
       return *result;
     }
   }
 
-  switch (message) {
-    case WM_FONTCHANGE:
-      flutter_controller_->engine()->ReloadSystemFonts();
-      break;
+  if (message == WM_FONTCHANGE) {
+    flutter_controller_->engine()->ReloadSystemFonts();
   }
 
   return Win32Window::MessageHandler(hwnd, message, wparam, lparam);

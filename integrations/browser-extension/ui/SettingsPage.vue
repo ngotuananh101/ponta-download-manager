@@ -120,12 +120,12 @@ onUnmounted(() => {
           <label for="intercept">Intercept browser downloads</label>
           <p id="intercept-detail" class="muted">Send browser downloads to the Ponta desktop app.</p>
         </div>
-        <input id="intercept" class="switch" type="checkbox" role="switch" aria-describedby="intercept-detail"
+        <input id="intercept" class="switch" type="checkbox" role="switch" :aria-checked="String(intercept.enabled)" aria-describedby="intercept-detail"
           :checked="intercept.enabled" :disabled="!intercept.ready || intercept.saving"
           @change="saveToggle($event, intercept, 'intercept.set')">
       </div>
       <p v-if="intercept.error" role="alert" class="error">{{ intercept.error }}</p>
-      <p v-else-if="intercept.saving || !intercept.ready" role="status" class="muted">{{ intercept.saving ? 'Saving…' : 'Loading…' }}</p>
+      <output v-else-if="intercept.saving || !intercept.ready" class="muted">{{ intercept.saving ? 'Saving…' : 'Loading…' }}</output>
     </section>
 
     <section class="panel" aria-labelledby="capture-heading">
@@ -135,15 +135,15 @@ onUnmounted(() => {
           <label for="playlist-capture">Detect stream playlists</label>
           <p id="capture-detail" class="muted">Show HLS and DASH streams in the toolbar popup.</p>
         </div>
-        <input id="playlist-capture" class="switch" type="checkbox" role="switch" aria-describedby="capture-detail"
+        <input id="playlist-capture" class="switch" type="checkbox" role="switch" :aria-checked="String(capture.enabled)" aria-describedby="capture-detail"
           :checked="capture.enabled" :disabled="!capture.ready || capture.saving"
           @change="saveToggle($event, capture, 'playlist.capture.set')">
       </div>
       <p v-if="capture.error" role="alert" class="error">{{ capture.error }}</p>
-      <p v-else-if="capture.saving || !capture.ready" role="status" class="muted">{{ capture.saving ? 'Saving…' : 'Loading…' }}</p>
-      <p v-if="capture.enabled && captureJustEnabled && !capture.saving" id="playlist-hint" role="status" class="hint">
+      <output v-else-if="capture.saving || !capture.ready" class="muted">{{ capture.saving ? 'Saving…' : 'Loading…' }}</output>
+      <output v-if="capture.enabled && captureJustEnabled && !capture.saving" id="playlist-hint" class="hint">
         Reload the page you want to detect stream playlists on.
-      </p>
+      </output>
     </section>
 
     <section class="panel" aria-labelledby="excluded-heading">
@@ -159,8 +159,8 @@ onUnmounted(() => {
         </div>
       </form>
       <p id="excluded-status" class="error" role="alert">{{ exclusionError }}</p>
-      <p v-if="exclusionSaving" role="status" class="muted">Saving sites…</p>
-      <p v-if="syncPending" id="excluded-sync" role="status" class="hint">Desktop sync pending. Local rules apply.</p>
+      <output v-if="exclusionSaving" class="muted">Saving sites…</output>
+      <output v-if="syncPending" id="excluded-sync" class="hint">Desktop sync pending. Local rules apply.</output>
       <ul v-if="excludedSites.length" id="excluded-list" class="sites">
         <li v-for="site in excludedSites" :key="site">
           <span>{{ site }}</span>
@@ -180,7 +180,7 @@ onUnmounted(() => {
 .intro p { margin-top: 7px; }
 .panel { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: clamp(14px, 4vw, 22px); margin-top: 12px; }
 .panel h2 { font-size: 17px; margin-bottom: 8px; letter-spacing: -.02em; }
-.panel > p:not(:empty) { margin-top: 8px; }
+.panel > p:not(:empty), .panel > output:not(:empty) { margin-top: 8px; }
 .setting, .sites li { display: flex; gap: 14px; align-items: center; justify-content: space-between; }
 .setting label, form label { font-weight: 650; }
 .setting .muted { margin-top: 3px; }
@@ -192,6 +192,7 @@ onUnmounted(() => {
 .switch::before { content: ''; width: 16px; height: 16px; background: var(--muted); border-radius: 50%; }
 .switch:checked { background: var(--accent); border-color: var(--accent); }
 .switch:checked::before { justify-self: end; background: var(--accent-ink); }
+output { display: block; }
 .hint { color: var(--accent); }
 form { margin-top: 16px; }
 .site-entry { display: flex; align-items: stretch; flex-wrap: wrap; gap: 8px; margin-top: 5px; }

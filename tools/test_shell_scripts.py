@@ -493,10 +493,13 @@ def test_fetch_downloads_binaries_on_clean_clone(tmp_path):
     ffmpeg = bin_dir / "ffmpeg"
     ytdlp_bin = bin_dir / "yt-dlp"
     qjs_bin = bin_dir / "qjs"
-    assert ffmpeg.is_file() and os.access(ffmpeg, os.X_OK)
-    assert ytdlp_bin.is_file() and os.access(ytdlp_bin, os.X_OK)
+    assert ffmpeg.is_file()
+    assert os.access(ffmpeg, os.X_OK)
+    assert ytdlp_bin.is_file()
+    assert os.access(ytdlp_bin, os.X_OK)
     # yt-dlp looks the runtime up by exactly this name.
-    assert qjs_bin.is_file() and os.access(qjs_bin, os.X_OK)
+    assert qjs_bin.is_file()
+    assert os.access(qjs_bin, os.X_OK)
     assert (bin_dir / "ffmpeg.version").read_text().startswith(
         "ffmpeg version fake"
     )

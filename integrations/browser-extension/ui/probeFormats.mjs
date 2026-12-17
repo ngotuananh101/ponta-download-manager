@@ -44,12 +44,9 @@ function formatLabel(format) {
     parts.push(format.note);
   }
   const kind = formatKind(format);
-  const marker =
-    kind === 'video-only'
-      ? 'video only'
-      : kind === 'audio-only'
-        ? 'audio only'
-        : null;
+  let marker = null;
+  if (kind === 'video-only') marker = 'video only';
+  else if (kind === 'audio-only') marker = 'audio only';
   if (marker && parts[0] !== marker) {
     parts.push(marker);
   }
@@ -65,14 +62,18 @@ function formatLabel(format) {
 // plus the other characters unsafe in file names. Falls back to 'video'
 // so the download always has a name.
 function sanitizeFileName(name) {
-  const cleaned = String(name || '')
+  let cleaned = String(name || '')
     .replace(/[/\\:*?"<>|]/g, '')
     .replace(/[\u0000-\u001f\u007f]/g, '')
     .replace(/\.{2,}/g, '.')
     .replace(/\s+/g, ' ')
     .trim()
-    .replace(/^\.+/, '')
-    .replace(/\.+$/, '');
+    .replace(/^\.+/, '');
+  let end = cleaned.length;
+  while (end > 0 && cleaned.charCodeAt(end - 1) === 46) {
+    end--;
+  }
+  cleaned = cleaned.slice(0, end);
   return cleaned || 'video';
 }
 
@@ -110,13 +111,13 @@ function probeErrorMessage(message) {
 // popup owns the loading state separately.
 function probeState(reply) {
   if (!reply || reply.ok === false) {
-    if (reply && reply.code === 'internal') {
+    if (reply?.code === 'internal') {
       return {
         state: 'error',
         message: 'Could not reach the PDM app. Start the app and try again.',
       };
     }
-    const raw = (reply && reply.message) || 'Could not check this page.';
+    const raw = reply?.message || 'Could not check this page.';
     return {
       state: 'error',
       message: probeErrorMessage(raw),

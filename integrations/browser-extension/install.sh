@@ -32,12 +32,12 @@ CHROMIUM_BROWSERS=(
 )
 
 HOST_BIN=""
-while [ $# -gt 0 ]; do
+while [[ $# -gt 0 ]]; do
   case "$1" in
   --host)
     shift
     HOST_BIN="${1:-}"
-    [ -n "$HOST_BIN" ] || {
+    [[ -n "$HOST_BIN" ]] || {
       echo "--host needs a path" >&2
       exit 2
     }
@@ -56,8 +56,8 @@ while [ $# -gt 0 ]; do
   shift
 done
 
-if [ -n "$HOST_BIN" ]; then
-  if [ ! -x "$HOST_BIN" ]; then
+if [[ -n "$HOST_BIN" ]]; then
+  if [[ ! -x "$HOST_BIN" ]]; then
     echo "native host binary not found or not executable: $HOST_BIN" >&2
     exit 1
   fi
@@ -92,7 +92,7 @@ EOF
 registered=0
 for relative in "${CHROMIUM_BROWSERS[@]}"; do
   browser_config="$CONFIG_HOME/$relative"
-  if [ ! -d "$browser_config" ]; then
+  if [[ ! -d "$browser_config" ]]; then
     continue
   fi
   write_manifest "$browser_config/NativeMessagingHosts" \
@@ -101,13 +101,13 @@ for relative in "${CHROMIUM_BROWSERS[@]}"; do
 done
 
 # Firefox keeps its manifests outside XDG_CONFIG_HOME.
-if [ -d "$HOME/.mozilla" ]; then
+if [[ -d "$HOME/.mozilla" ]]; then
   write_manifest "$HOME/.mozilla/native-messaging-hosts" \
     "\"allowed_extensions\": [\"$FIREFOX_ID\"]"
   registered=$((registered + 1))
 fi
 
-if [ "$registered" -eq 0 ]; then
+if [[ "$registered" -eq 0 ]]; then
   echo "No supported browser found; start one once and run this again." >&2
   exit 1
 fi

@@ -125,3 +125,63 @@ test('failed settings reads leave their controls disabled', async () => {
   }
   expect(view.root.textContent).toContain('Settings could not be loaded.');
 });
+
+test('switch aria-checked tracks native checked state through saves and failures', async () => {
+  let finish;
+  const view = await mount({'playlist.capture.set': (reply) => { finish = reply; }});
+  const intercept = view.find('#intercept');
+  const capture = view.find('#playlist-capture');
+  expect(intercept.checked).toBe(true);
+  expect(intercept.getAttribute('aria-checked')).toBe('true');
+  expect(capture.checked).toBe(false);
+  expect(capture.getAttribute('aria-checked')).toBe('false');
+  change(capture, true);
+  await settle();
+  expect(capture.checked).toBe(false);
+  expect(capture.getAttribute('aria-checked')).toBe('false');
+  finish({enabled: true});
+  await settle();
+  expect(capture.checked).toBe(true);
+  expect(capture.getAttribute('aria-checked')).toBe('true');
+  change(capture, false);
+  await settle();
+  finish({ok: false});
+  await settle();
+  expect(capture.checked).toBe(true);
+  expect(capture.getAttribute('aria-checked')).toBe('true');
+  change(intercept, false);
+  await settle();
+  expect(intercept.checked).toBe(true);
+  expect(intercept.getAttribute('aria-checked')).toBe('true');
+});
+
+test('settings status messages use native output elements', async () => {
+  let interceptDone, captureDone, exclusionDone;
+  const view = await mount({
+    'intercept.get': (reply) => { interceptDone = reply; },
+    'playlist.capture.status': (reply) => { captureDone = reply; },
+    'playlist.capture.set': (reply) => reply({enabled: true}),
+    'intercept.exclusions.update': (reply) => { exclusionDone = reply; },
+  });
+  expect([...view.root.querySelectorAll('output')].map((el) => el.textContent.trim()))
+    .toEqual(['Loading…', 'Loading…']);
+  expect(view.root.querySelector('[role="status"]')).toBeNull();
+  interceptDone({enabled: true, excludedSites: ['old.example']});
+  captureDone({enabled: false});
+  await settle();
+  submit(view, 'new.example');
+  await settle();
+  expect(view.find('output.muted').textContent.trim()).toBe('Saving sites…');
+  view.emit({type: 'exclusions.changed', excludedSites: ['old.example', 'new.example'], syncPending: true});
+  await settle();
+  expect(view.find('#excluded-sync').tagName).toBe('OUTPUT');
+  expect(view.find('#excluded-sync').textContent).toContain('Desktop sync pending');
+  exclusionDone({ok: true, excludedSites: ['old.example', 'new.example']});
+  await settle();
+  change(view.find('#playlist-capture'), true);
+  await settle();
+  const hint = view.find('#playlist-hint');
+  expect(hint.tagName).toBe('OUTPUT');
+  expect(hint.hasAttribute('role')).toBe(false);
+  expect(view.root.querySelector('[role="status"]')).toBeNull();
+});

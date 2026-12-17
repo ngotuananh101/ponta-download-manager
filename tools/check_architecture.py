@@ -129,29 +129,38 @@ def _tokens(text):
         pos = end
 
 
+OPEN_DELIMITERS = {'{', '(', '['}
+CLOSE_DELIMITERS = {'}', ')', ']'}
+DIRECTIVES = {'import', 'export', 'part'}
+
+
+def _directive_edges(kind, tokens):
+    condition = 0
+    for is_literal, token, line in tokens:
+        if not is_literal and kind == 'part' and token == 'of':
+            kind = 'part of'
+        elif is_literal and condition == 0:
+            yield Edge(kind, token, line)
+        elif not is_literal and token == ';':
+            return
+        elif not is_literal and token == '(':
+            condition += 1
+        elif not is_literal and token == ')':
+            condition -= 1
+
+
 def _edges(text):
     tokens = iter(_tokens(text))
     depth = 0
-    for literal, token, line in tokens:
-        if literal:
+    for is_literal, token, line in tokens:
+        if is_literal:
             continue
-        if token in ('{', '(', '['):
+        if token in OPEN_DELIMITERS:
             depth += 1
-        elif token in ('}', ')', ']'):
+        elif token in CLOSE_DELIMITERS:
             depth -= 1
-        elif depth == 0 and token in ('import', 'export', 'part'):
-            kind, condition = token, 0
-            for literal, token, line in tokens:
-                if not literal and kind == 'part' and token == 'of':
-                    kind = 'part of'
-                elif literal and condition == 0:
-                    yield Edge(kind, token, line)
-                elif not literal and token == ';':
-                    break
-                elif not literal and token == '(':
-                    condition += 1
-                elif not literal and token == ')':
-                    condition -= 1
+        elif depth == 0 and token in DIRECTIVES:
+            yield from _directive_edges(token, tokens)
 
 
 def _target(source, uri, libraries):
@@ -174,6 +183,31 @@ def _feature(path):
     return None, None
 
 
+def _domain_dependency_allowed(target, package, local, other_layer):
+    return (target.startswith('dart:') and target.removeprefix('dart:') in PURE_DART
+            or package in PURE_PACKAGES or other_layer == 'domain'
+            or local.startswith(('core/models/', 'core/error/')))
+
+
+def _data_dependency_forbidden(other_layer, local):
+    return (other_layer in ('presentation', 'providers')
+            or local.startswith(('app/', 'shared/widgets/', 'shared/theme/')))
+
+
+def _presentation_rule(source, target, package, other_layer, local):
+    if target in EXTERNAL_MODELS:
+        return None
+    if (other_layer == 'data' or package in INFRASTRUCTURE
+            or package in PLATFORM_IO_PACKAGES or local == 'core/app_data_dir.dart'
+            or (local.startswith('app/') and local not in APP_CHROME)
+            or (local.startswith('core/services/') and local != 'core/services/window_api.dart')):
+        return 'Presentation must use action/port providers, not concrete adapters'
+    if target in ('dart:io', 'dart:ffi', 'dart:isolate') and not (
+            target == 'dart:io' and source.startswith(DESKTOP + 'shared/widgets/')):
+        return 'Presentation workflow I/O belongs behind a provider'
+    return None
+
+
 def _rule(source, target, package, owner_package):
     if package in ADAPTERS.get(owner_package, ()):
         return f'{owner_package} must not depend on the {package} adapter'
@@ -188,29 +222,19 @@ def _rule(source, target, package, owner_package):
     if source.startswith(DESKTOP + 'core/') and other_feature:
         return 'desktop Core helpers must not depend on features'
     if layer == 'domain' or source.startswith((DESKTOP + 'core/models/', DESKTOP + 'core/error/')):
-        if (target.startswith('dart:') and target.removeprefix('dart:') in PURE_DART
-                or package in PURE_PACKAGES or other_layer == 'domain'
-                or local.startswith(('core/models/', 'core/error/'))):
+        if _domain_dependency_allowed(target, package, local, other_layer):
             return None
         return 'Domain and shared domain models may only depend on pure contracts and utilities'
-    if layer == 'data' and (other_layer in ('presentation', 'providers')
-                            or local.startswith(('app/', 'shared/widgets/', 'shared/theme/'))):
+    if layer == 'data' and _data_dependency_forbidden(other_layer, local):
         return 'Data must not depend on presentation or DI'
     if layer == 'presentation' or source.startswith(DESKTOP + 'shared/'):
-        if target in EXTERNAL_MODELS:
-            return None
-        if (other_layer == 'data' or package in INFRASTRUCTURE
-                or package in PLATFORM_IO_PACKAGES or local == 'core/app_data_dir.dart'
-                or (local.startswith('app/') and local not in APP_CHROME)
-                or (local.startswith('core/services/') and local != 'core/services/window_api.dart')):
-            return 'Presentation must use action/port providers, not concrete adapters'
-        if target in ('dart:io', 'dart:ffi', 'dart:isolate') and not (
-                target == 'dart:io' and source.startswith(DESKTOP + 'shared/widgets/')):
-            return 'Presentation workflow I/O belongs behind a provider'
+        return _presentation_rule(source, target, package, other_layer, local)
     return None
 
 
-YAML_KEY = re.compile(r"(?P<indent> *)(?:'([\w-]+)'|\"([\w-]+)\"|([\w-]+))\s*:\s*(.*)")
+YAML_KEY = re.compile(
+    r"(?P<indent> *)(?:'([\w-]+)'|\"([\w-]+)\"|([\w-]+))[ \t]*:[ \t]*(.*)"
+)
 FLOW_TOKEN = re.compile(r"#[^\n]*|'[^']*'|\"(?:\\.|[^\"\\])*\"|[\w-]+|[^\s]", re.DOTALL)
 
 
@@ -234,37 +258,45 @@ def _flow_dependencies(text, line):
             key = False
 
 
+def _is_dependencies_key(match):
+    return bool(match) and not match[1] and 'dependencies' in match.groups()[1:4]
+
+
+def _dependency_entries(lines, start):
+    indent = None
+    for number, entry in enumerate(lines, start):
+        if not entry.strip() or entry.lstrip().startswith('#'):
+            continue
+        if not entry.startswith(' '):
+            return
+        item = YAML_KEY.fullmatch(entry)
+        if item:
+            indent = len(item[1]) if indent is None else indent
+            if len(item[1]) == indent:
+                key = next(name for name in item.groups()[1:4] if name is not None)
+                yield key, number
+
+
 def _dependencies(text):
     lines = text.splitlines()
     for index, line in enumerate(lines):
         match = YAML_KEY.fullmatch(line)
-        if not match or match[1] or 'dependencies' not in match.groups()[1:4]:
+        if not _is_dependencies_key(match):
             continue
         value = match[5].strip()
         if value.startswith('{'):
-            yield from _flow_dependencies('\n'.join([value, *lines[index + 1:]]), index + 1)
+            flow = '\n'.join([value, *lines[index + 1:]])
+            yield from _flow_dependencies(flow, index + 1)
             return
         if value and not value.startswith('#'):
             yield None, index + 1
             return
-        indent = None
-        for number, entry in enumerate(lines[index + 1:], index + 2):
-            if not entry.strip() or entry.lstrip().startswith('#'):
-                continue
-            if not entry.startswith(' '):
-                break
-            item = YAML_KEY.fullmatch(entry)
-            if item:
-                indent = len(item[1]) if indent is None else indent
-                if len(item[1]) == indent:
-                    yield next(name for name in item.groups()[1:4] if name is not None), number
+        yield from _dependency_entries(lines[index + 1:], index + 2)
         return
 
 
-def check_architecture(root):
-    """Return sorted source/manifest violations. Tests and dev dependencies are excluded."""
-    libraries = {}
-    manifests = {}
+def _load_packages(root):
+    libraries, manifests = {}, {}
     for pattern in ('apps/*/pubspec.yaml', 'packages/*/pubspec.yaml'):
         for manifest in root.glob(pattern):
             text = manifest.read_text(encoding='utf-8')
@@ -273,53 +305,71 @@ def check_architecture(root):
                 package = name[1]
                 libraries[package] = (manifest.parent / 'lib').relative_to(root).as_posix()
                 manifests[package] = (manifest.relative_to(root).as_posix(), text)
+    return libraries, manifests
 
-    files = {}
-    owners = {}
+
+def _load_sources(root, libraries):
+    files, owners = {}, {}
     for package, lib in libraries.items():
         for path in (root / lib).rglob('*.dart'):
             source = path.relative_to(root).as_posix()
             files[source] = tuple(_edges(path.read_text(encoding='utf-8')))
             owners[source] = package
+    return files, owners
 
+
+def _part_owners(files, libraries):
     part_owners = {}
     for source, edges in files.items():
         for edge in edges:
             if edge.kind == 'part':
                 path, _ = _target(source, edge.uri, libraries)
                 part_owners[path] = source
+    return part_owners
 
-    def targets(source, edge):
-        # A barrel can hide a forbidden concrete type, including behind a
-        # conditional export. Do not follow imports (DI may use adapters).
-        pending = [(source, edge)]
-        seen = set()
-        while pending:
-            parent, link = pending.pop()
-            target, package = _target(parent, link.uri, libraries)
-            if target in seen:
-                continue
-            seen.add(target)
-            yield target, package
-            pending.extend((target, child) for child in reversed(files.get(target, ()))
-                           if child.kind == 'export')
 
+def _edge_targets(source, edge, files, libraries):
+    # A barrel can hide a forbidden concrete type, including behind a
+    # conditional export. Do not follow imports (DI may use adapters).
+    pending = [(source, edge)]
+    seen = set()
+    while pending:
+        parent, link = pending.pop()
+        target, package = _target(parent, link.uri, libraries)
+        if target in seen:
+            continue
+        seen.add(target)
+        yield target, package
+        pending.extend((target, child) for child in reversed(files.get(target, ()))
+                       if child.kind == 'export')
+
+
+def _source_violations(files, owners, libraries, part_owners):
     violations = []
     for source, edges in files.items():
         owner = part_owners.get(source, source)
         for edge in edges:
             if edge.kind in ('part', 'part of'):
                 continue
-            for target, package in targets(source, edge):
-                reason = _rule(owner, target, package, owners[owner])
-                if reason:
-                    detail = f"{edge.kind} {edge.uri!r}"
-                    direct, _ = _target(source, edge.uri, libraries)
-                    if target != direct:
-                        detail += f' exposes {PurePosixPath(target)}'
-                    violations.append(Violation(source, edge.line, f'{reason}: {detail}'))
-                    break
+            violations.extend(_edge_violations(source, owner, edge, files, libraries, owners))
+    return violations
 
+
+def _edge_violations(source, owner, edge, files, libraries, owners):
+    for target, package in _edge_targets(source, edge, files, libraries):
+        reason = _rule(owner, target, package, owners[owner])
+        if not reason:
+            continue
+        detail = f"{edge.kind} {edge.uri!r}"
+        direct, _ = _target(source, edge.uri, libraries)
+        if target != direct:
+            detail += f' exposes {PurePosixPath(target)}'
+        yield Violation(source, edge.line, f'{reason}: {detail}')
+        return
+
+
+def _manifest_violations(manifests):
+    violations = []
     for package, forbidden in ADAPTERS.items():
         if package not in manifests:
             continue
@@ -329,6 +379,16 @@ def check_architecture(root):
                 violations.append(Violation(path, line, 'use an explicit runtime dependencies map'))
             elif dependency in forbidden:
                 violations.append(Violation(path, line, f'forbidden runtime dependency on {dependency}'))
+    return violations
+
+
+def check_architecture(root):
+    """Return sorted source/manifest violations. Tests and dev dependencies are excluded."""
+    libraries, manifests = _load_packages(root)
+    files, owners = _load_sources(root, libraries)
+    part_owners = _part_owners(files, libraries)
+    violations = _source_violations(files, owners, libraries, part_owners)
+    violations.extend(_manifest_violations(manifests))
     return sorted(violations, key=lambda v: (v.path, v.line, v.reason))
 
 

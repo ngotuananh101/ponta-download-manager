@@ -3,6 +3,8 @@
 #include <limits.h>
 #include <unistd.h>
 
+#include <array>
+
 #include <flutter_linux/flutter_linux.h>
 #ifdef GDK_WINDOWING_X11
 #include <gdk/gdkx.h>
@@ -105,13 +107,13 @@ static void my_application_activate(GApplication* application) {
   // still found here.
   GList* existing = gtk_application_get_windows(GTK_APPLICATION(application));
   if (existing != nullptr) {
-    GtkWindow* window = GTK_WINDOW(existing->data);
+    auto* window = GTK_WINDOW(existing->data);
     gtk_window_deiconify(window);
     gtk_window_present(window);
     return;
   }
 
-  GtkWindow* window =
+  auto* window =
       GTK_WINDOW(gtk_application_window_new(GTK_APPLICATION(application)));
 
   // Always set the window title explicitly. Some desktop environments,
@@ -129,20 +131,18 @@ static void my_application_activate(GApplication* application) {
   gtk_window_set_decorated(window, FALSE);
 
   // Load and set application icon from bundle assets if available.
-  char exe_path[PATH_MAX];
-  ssize_t len = readlink("/proc/self/exe", exe_path, sizeof(exe_path) - 1);
+  std::array<char, PATH_MAX> exe_path;
+  const ssize_t len = readlink("/proc/self/exe", exe_path.data(), exe_path.size() - 1);
   if (len != -1) {
     exe_path[len] = '\0';
-    g_autofree gchar* exe_dir = g_path_get_dirname(exe_path);
-    const char* possible_icons[] = {
+    g_autofree gchar* exe_dir = g_path_get_dirname(exe_path.data());
+    const std::array<const char*, 3> possible_icons = {
         "data/flutter_assets/assets/images/icon.png",
         "pdm.png",
-        "com.ponta.pdm.png",
-        nullptr
-    };
-    for (int i = 0; possible_icons[i] != nullptr; ++i) {
+        "com.ponta.pdm.png"};
+    for (const char* icon_name : possible_icons) {
       g_autofree gchar* icon_path =
-          g_build_filename(exe_dir, possible_icons[i], nullptr);
+          g_build_filename(exe_dir, icon_name, nullptr);
       if (g_file_test(icon_path, G_FILE_TEST_EXISTS)) {
         gtk_window_set_icon_from_file(window, icon_path, nullptr);
         gtk_window_set_default_icon_from_file(icon_path, nullptr);
@@ -239,19 +239,11 @@ static gboolean my_application_local_command_line(GApplication* application,
 
 // Implements GApplication::startup.
 static void my_application_startup(GApplication* application) {
-  // MyApplication* self = MY_APPLICATION(object);
-
-  // Perform any actions required at application startup.
-
   G_APPLICATION_CLASS(my_application_parent_class)->startup(application);
 }
 
 // Implements GApplication::shutdown.
 static void my_application_shutdown(GApplication* application) {
-  // MyApplication* self = MY_APPLICATION(object);
-
-  // Perform any actions required at application shutdown.
-
   G_APPLICATION_CLASS(my_application_parent_class)->shutdown(application);
 }
 
@@ -271,7 +263,9 @@ static void my_application_class_init(MyApplicationClass* klass) {
   G_OBJECT_CLASS(klass)->dispose = my_application_dispose;
 }
 
-static void my_application_init(MyApplication* self) {}
+static void my_application_init(MyApplication*) {
+  // No per-instance initialization; GObject zero-initializes the fields.
+}
 
 MyApplication* my_application_new() {
   // Set the program name to the application ID, which helps various systems

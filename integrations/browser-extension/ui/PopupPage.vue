@@ -10,9 +10,11 @@ const count = computed(() => rows.value.length + formats.value.length);
 const settingsError = ref(false);
 const isNetwork = (item) => item.source === 'network';
 const badge = (item) => isNetwork(item) ? item.streamKind.toUpperCase() : item.type;
-const title = (item) => isNetwork(item)
-  ? item.title || (item.streamKind === 'dash' ? 'DASH manifest' : 'HLS playlist')
-  : item.fileName || item.url;
+function streamTitle(item) {
+  if (item.title) return item.title;
+  return item.streamKind === 'dash' ? 'DASH manifest' : 'HLS playlist';
+}
+const title = (item) => isNetwork(item) ? streamTitle(item) : item.fileName || item.url;
 const hasResolution = (item) => !isNetwork(item) && item.type === 'video' && Number.isInteger(item.height) && item.height > 0;
 
 function openSettings() {
@@ -46,13 +48,12 @@ function openSettings() {
         <h1 id="media-heading">Media on this tab</h1>
         <span v-if="count" class="count">{{ count }} {{ count === 1 ? 'item' : 'items' }}</span>
       </div>
-      <p v-if="pageProbe.state === 'loading'" id="probe-status" class="status muted" role="status">
+      <output v-if="pageProbe.state === 'loading'" id="probe-status" class="status muted">
         <span class="scan-dot" aria-hidden="true"></span>Checking this page for downloads…
-      </p>
-      <p v-else-if="pageProbe.message" id="probe-status" class="status" :class="pageProbe.state === 'error' ? 'error' : 'muted'"
-        role="status">{{ pageProbe.message }}</p>
-      <p v-if="mediaPending && pageProbe.state !== 'loading'" class="status muted" role="status">Checking for media…</p>
-      <p v-if="mediaError" class="status error" role="status">Could not refresh media. Reopen the popup to try again.</p>
+      </output>
+      <output v-else-if="pageProbe.message" id="probe-status" class="status" :class="pageProbe.state === 'error' ? 'error' : 'muted'">{{ pageProbe.message }}</output>
+      <output v-if="mediaPending && pageProbe.state !== 'loading'" class="status muted">Checking for media…</output>
+      <output v-if="mediaError" class="status error">Could not refresh media. Reopen the popup to try again.</output>
       <p v-if="formats.length && pageProbe.probe.title" id="probe-title" class="probe-title">{{ pageProbe.probe.title }}</p>
 
       <ul v-if="count" id="list" class="cards">
@@ -60,7 +61,7 @@ function openSettings() {
           <div class="metadata"><span class="badge" :class="formatBadge(row.format)">{{ formatBadge(row.format) }}</span><span>Page format</span></div>
           <h2 class="title">{{ formatLabel(row.format) }}</h2>
           <div class="actions">
-            <p v-if="row.state.action.detail" class="feedback" role="status">{{ row.state.action.detail }}</p>
+            <output v-if="row.state.action.detail" class="feedback">{{ row.state.action.detail }}</output>
             <DownloadAction :state="row.state.action" @download="downloadFormat(row)" />
           </div>
         </li>
@@ -82,18 +83,18 @@ function openSettings() {
               </select>
             </label>
             <DownloadAction :state="row.state.action" @download="downloadMedia(row)" />
-            <p v-if="row.state.action.detail" class="feedback" role="status">{{ row.state.action.detail }}</p>
+            <output v-if="row.state.action.detail" class="feedback">{{ row.state.action.detail }}</output>
           </div>
           <p v-else class="detection-only muted">Detected only · download unavailable</p>
         </li>
       </ul>
 
-      <div v-else-if="!busy && !mediaError" id="empty" class="empty" role="status">
+      <div v-else-if="!busy && !mediaError" id="empty" class="empty">
         <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
           <rect x="3" y="5" width="18" height="14" rx="3"/><path d="m10 9 5 3-5 3z"/>
         </svg>
         <h2>No media found</h2>
-        <p class="muted">Start playback and check again.</p>
+        <output class="muted">Start playback and check again.</output>
       </div>
     </section>
   </main>
@@ -111,7 +112,7 @@ function openSettings() {
 .section-heading { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 10px; }
 .section-heading h1 { font-size: 18px; letter-spacing: -.025em; }
 .count { flex: none; font-size: 11px; color: var(--muted); padding: 2px 8px; background: var(--raised); border-radius: 20px; }
-.status { padding: 0 16px; margin: 8px 0; font-size: 12px; }
+.status { display: block; padding: 0 16px; margin: 8px 0; font-size: 12px; }
 .media .status { padding: 0; }
 .scan-dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--accent); margin-right: 5px; }
 .probe-title { font-weight: 650; color: var(--muted); margin: 8px 0; }
@@ -131,9 +132,10 @@ function openSettings() {
 .actions .button, .quality { font-size: 12px; }
 .quality { display: flex; align-items: center; gap: 6px; color: var(--muted); }
 .quality select { color: var(--text); max-width: 118px; }
-.feedback { flex-basis: 100%; color: var(--muted); overflow-wrap: anywhere; font-size: 12px; order: 1; }
+.feedback { display: block; flex-basis: 100%; color: var(--muted); overflow-wrap: anywhere; font-size: 12px; order: 1; }
 .detection-only { font-size: 12px; margin-top: 6px; }
-.empty { text-align: center; padding: 22px 12px; border: 1px dashed var(--line); border-radius: var(--radius); background: var(--surface); }
+.empty { display: block; text-align: center; padding: 22px 12px; border: 1px dashed var(--line); border-radius: var(--radius); background: var(--surface); }
 .empty svg { color: var(--accent); }
 .empty h2 { font-size: 15px; margin: 4px 0 2px; }
+.empty output { display: block; }
 </style>

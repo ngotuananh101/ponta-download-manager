@@ -88,7 +88,7 @@ def test_collect_parents_exist_as_directories(gen, tmp_path):
 
 def test_rendered_fragment_has_no_duplicate_ids(gen, tmp_path):
     directories, files = gen.collect(make_bundle(tmp_path))
-    xml = gen.render(tmp_path, directories, files)
+    xml = gen.render(directories, files)
     ids = [line.split('Id="', 1)[1].split('"', 1)[0]
            for line in xml.splitlines() if "<Directory " in line]
     duplicates = [i for i, n in collections.Counter(ids).items() if n > 1]
@@ -100,7 +100,7 @@ WIX_NS = "http://wixtoolset.org/schemas/v4/wxs"
 
 def parsed_render(gen, tmp_path):
     directories, files = gen.collect(make_bundle(tmp_path))
-    return ET.fromstring(gen.render(tmp_path, directories, files))
+    return ET.fromstring(gen.render(directories, files))
 
 
 def test_executable_component_carries_the_advertised_shortcut(gen, tmp_path):

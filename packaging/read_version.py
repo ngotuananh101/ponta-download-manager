@@ -27,7 +27,7 @@ def read_version(pubspec=PUBSPEC):
     return match.group(1), match.group(2)
 
 
-def main(argv=None):
+def main():
     version, build = read_version()
     print(f"version={version}")
     print(f"build={build}")

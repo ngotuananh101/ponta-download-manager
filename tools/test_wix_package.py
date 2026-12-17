@@ -83,7 +83,7 @@ def render_files(tmp_path):
         path.write_bytes(b"")
     generator = load_generator()
     directories, files = generator.collect(tmp_path)
-    return ET.fromstring(generator.render(tmp_path, directories, files))
+    return ET.fromstring(generator.render(directories, files))
 
 
 def test_package_is_per_machine():
@@ -153,7 +153,10 @@ def test_advertised_shortcut_lives_in_the_executable_component(tmp_path):
         "the shortcut must belong to the installed executable's component"
     )
     file = component.find(f"{{{WIX_NS}}}File")
-    assert file is not None and file.get("KeyPath") == "yes", (
+    assert file is not None, (
+        "an advertised shortcut launches the component's key file"
+    )
+    assert file.get("KeyPath") == "yes", (
         "an advertised shortcut launches the component's key file"
     )
     assert file.get("Source", "").endswith("pdm.exe")

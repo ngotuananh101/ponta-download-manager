@@ -24,7 +24,10 @@ function createPlaylistCapture(chromeApi, {now = Date.now, onChange = () => {}} 
   function guard(tabId) {
     const current = generation;
     let version = tabVersions.get(tabId);
-    if (!version) tabVersions.set(tabId, version = {});
+    if (!version) {
+      version = {};
+      tabVersions.set(tabId, version);
+    }
     return () => current === generation && tabVersions.get(tabId) === version;
   }
 
@@ -136,7 +139,7 @@ function createPlaylistCapture(chromeApi, {now = Date.now, onChange = () => {}} 
         if (!page || d.documentId !== page.documentId || d.timeStamp < page.timeStamp) return;
       } else {
         const tab = await call(chromeApi.tabs, 'get', d.tabId);
-        if (!tab || tab.incognito !== false) return;
+        if (tab?.incognito !== false) return;
       }
       await write(d.tabId, {
         epoch: crypto.randomUUID(), timeStamp: d.timeStamp,
@@ -149,7 +152,8 @@ function createPlaylistCapture(chromeApi, {now = Date.now, onChange = () => {}} 
   }
 
   function attributable(d, page) {
-    if (!page || !active(d) || !(d.timeStamp >= page.timeStamp)) return false;
+    if (!page || !active(d)) return false;
+    if (!Number.isFinite(d.timeStamp) || !Number.isFinite(page.timeStamp) || d.timeStamp < page.timeStamp) return false;
     return page.documentId != null ? d.documentId === page.documentId
       : web(d.documentUrl) && d.documentUrl === page.documentUrl;
   }
@@ -200,6 +204,7 @@ function createPlaylistCapture(chromeApi, {now = Date.now, onChange = () => {}} 
     const nav = chromeApi.webNavigation;
     const request = chromeApi.webRequest;
     if (!nav?.onCommitted || !request?.onHeadersReceived || !chromeApi.tabs?.get) return;
+    // Match existing browser requests on HTTP(S); this filter does not send requests or downgrade HTTPS.
     const filter = {urls: ['http://*/*', 'https://*/*']};
     const forget = ({requestId}) => {
       if (pendingRequests.has(requestId) || tickets.has(requestId)) {
