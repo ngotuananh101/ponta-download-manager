@@ -224,11 +224,14 @@ function consumeLastError(chromeApi) {
 
 function fileNameFromUrl(url) {
   try {
-    const parsed = new URL(url);
-    return parsed.pathname.split('/').filter(Boolean).at(-1);
+    const segments = new URL(url).pathname.split('/');
+    for (let index = segments.length - 1; index >= 0; index--) {
+      if (segments[index]) return segments[index];
+    }
   } catch {
     return undefined;
   }
+  return undefined;
 }
 
 // Only http(s) can be handed to PDM. blob: and data: URLs live only
@@ -260,6 +263,13 @@ function showError(chromeApi, message) {
     title: 'PDM download failed',
     message,
   });
+}
+
+function streamDownloadMessage(id, url, {streamKind, height, title}) {
+  const message = {type: 'stream.download', id, url, streamKind};
+  if (height !== undefined) message.height = height;
+  if (title) message.title = title;
+  return message;
 }
 
 // Sends one download to PDM through the native host. Shared by the
@@ -396,13 +406,10 @@ function sendDownload(
     if (settled) {
       return;
     }
-    const type = options?.type || 'download.create';
-    const message = {type, id};
-    if (directStream) {
-      Object.assign(message, {url, streamKind: options.streamKind});
-      if (options.height !== undefined) message.height = options.height;
-      if (options.title) message.title = options.title;
-    } else {
+    const message = directStream
+      ? streamDownloadMessage(id, url, options)
+      : {type: options?.type || 'download.create', id};
+    if (!directStream) {
       if (!resolving) Object.assign(message, {url, fileName});
       if (cookie) message.cookie = cookie;
       if (referrer) message.referrer = referrer;

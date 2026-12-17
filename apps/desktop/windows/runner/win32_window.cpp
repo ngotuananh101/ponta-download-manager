@@ -24,9 +24,6 @@ constexpr const wchar_t kGetPreferredBrightnessRegKey[] =
   L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize";
 constexpr const wchar_t kGetPreferredBrightnessRegValue[] = L"AppsUseLightTheme";
 
-// The number of Win32Window objects that currently exist.
-int g_active_window_count = 0;
-
 using EnableNonClientDpiScaling = BOOL __stdcall(HWND hwnd);
 
 // Scale helper to convert logical scaler values to physical using passed in
@@ -59,30 +56,30 @@ class WindowClassRegistrar {
   ~WindowClassRegistrar() = default;
 
   // Returns the singleton registrar instance.
-  static WindowClassRegistrar* GetInstance() {
-    if (!instance_) {
-      instance_ = new WindowClassRegistrar();
+  static WindowClassRegistrar& GetInstance() {
+    static WindowClassRegistrar instance;
+    return instance;
+  }
+
+  void AddWindow() { ++active_window_count_; }
+
+  void RemoveWindow() {
+    if (--active_window_count_ == 0 && class_registered_ &&
+        UnregisterClass(kWindowClassName, GetModuleHandle(nullptr))) {
+      class_registered_ = false;
     }
-    return instance_;
   }
 
   // Returns the name of the window class, registering the class if it hasn't
   // previously been registered.
   const wchar_t* GetWindowClass();
 
-  // Unregisters the window class. Should only be called if there are no
-  // instances of the window.
-  void UnregisterWindowClass();
-
  private:
   WindowClassRegistrar() = default;
 
-  static WindowClassRegistrar* instance_;
-
+  int active_window_count_ = 0;
   bool class_registered_ = false;
 };
-
-WindowClassRegistrar* WindowClassRegistrar::instance_ = nullptr;
 
 const wchar_t* WindowClassRegistrar::GetWindowClass() {
   if (!class_registered_) {
@@ -104,18 +101,18 @@ const wchar_t* WindowClassRegistrar::GetWindowClass() {
   return kWindowClassName;
 }
 
-void WindowClassRegistrar::UnregisterWindowClass() {
-  UnregisterClass(kWindowClassName, nullptr);
-  class_registered_ = false;
-}
-
 Win32Window::Win32Window() {
-  ++g_active_window_count;
+  WindowClassRegistrar::GetInstance().AddWindow();
 }
 
 Win32Window::~Win32Window() {
-  --g_active_window_count;
-  Destroy();
+  if (window_handle_) {
+    // Derived members are already gone. Do not dispatch Win32 messages to
+    // the C++ object while releasing the remaining native handle.
+    SetWindowLongPtr(window_handle_, GWLP_USERDATA, 0);
+    DestroyWindow(window_handle_);
+  }
+  WindowClassRegistrar::GetInstance().RemoveWindow();
 }
 
 bool Win32Window::Create(const std::wstring& title,
@@ -124,7 +121,7 @@ bool Win32Window::Create(const std::wstring& title,
   Destroy();
 
   const wchar_t* window_class =
-      WindowClassRegistrar::GetInstance()->GetWindowClass();
+      WindowClassRegistrar::GetInstance().GetWindowClass();
 
   const POINT target_point = {static_cast<LONG>(origin.x),
                               static_cast<LONG>(origin.y)};
@@ -225,9 +222,6 @@ void Win32Window::Destroy() {
   if (window_handle_) {
     DestroyWindow(window_handle_);
     window_handle_ = nullptr;
-  }
-  if (g_active_window_count == 0) {
-    WindowClassRegistrar::GetInstance()->UnregisterWindowClass();
   }
 }
 

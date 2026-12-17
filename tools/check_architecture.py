@@ -232,10 +232,22 @@ def _rule(source, target, package, owner_package):
     return None
 
 
-YAML_KEY = re.compile(
-    r"(?P<indent> *)(?:'([\w-]+)'|\"([\w-]+)\"|([\w-]+))[ \t]*:[ \t]*(.*)"
-)
+YAML_KEY = re.compile(r'[\w-]+')
 FLOW_TOKEN = re.compile(r"#[^\n]*|'[^']*'|\"(?:\\.|[^\"\\])*\"|[\w-]+|[^\s]", re.DOTALL)
+
+
+def _manifest_entry(line):
+    # Only simple pubspec keys are needed here, not general YAML mappings.
+    content = line.lstrip(' ')
+    key, colon, value = content.partition(':')
+    if not colon:
+        return None
+    key = key.rstrip(' \t')
+    if len(key) >= 2 and key[0] in "'\"" and key[0] == key[-1]:
+        key = key[1:-1]
+    if not YAML_KEY.fullmatch(key):
+        return None
+    return len(line) - len(content), key, value.strip()
 
 
 def _flow_dependencies(text, line):
@@ -258,10 +270,6 @@ def _flow_dependencies(text, line):
             key = False
 
 
-def _is_dependencies_key(match):
-    return bool(match) and not match[1] and 'dependencies' in match.groups()[1:4]
-
-
 def _dependency_entries(lines, start):
     indent = None
     for number, entry in enumerate(lines, start):
@@ -269,21 +277,23 @@ def _dependency_entries(lines, start):
             continue
         if not entry.startswith(' '):
             return
-        item = YAML_KEY.fullmatch(entry)
-        if item:
-            indent = len(item[1]) if indent is None else indent
-            if len(item[1]) == indent:
-                key = next(name for name in item.groups()[1:4] if name is not None)
+        item = _manifest_entry(entry)
+        if item is not None:
+            entry_indent, key, _ = item
+            indent = entry_indent if indent is None else indent
+            if entry_indent == indent:
                 yield key, number
 
 
 def _dependencies(text):
     lines = text.splitlines()
     for index, line in enumerate(lines):
-        match = YAML_KEY.fullmatch(line)
-        if not _is_dependencies_key(match):
+        entry = _manifest_entry(line)
+        if entry is None:
             continue
-        value = match[5].strip()
+        indent, key, value = entry
+        if indent or key != 'dependencies':
+            continue
         if value.startswith('{'):
             flow = '\n'.join([value, *lines[index + 1:]])
             yield from _flow_dependencies(flow, index + 1)

@@ -70,7 +70,7 @@ function sanitizeFileName(name) {
     .trim()
     .replace(/^\.+/, '');
   let end = cleaned.length;
-  while (end > 0 && cleaned.charCodeAt(end - 1) === 46) {
+  while (cleaned[end - 1] === '.') {
     end--;
   }
   cleaned = cleaned.slice(0, end);

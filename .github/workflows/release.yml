@@ -82,8 +82,9 @@ jobs:
 
       - name: Tools tests
         run: |
-          python3 -m pip install --quiet --only-binary ':all:' pytest
-          python3 -m pytest tools/ -q
+          python3 -m venv "$RUNNER_TEMP/pdm-tools-tests"
+          "$RUNNER_TEMP/pdm-tools-tests/bin/python" -m pip install --quiet --only-binary=:all: --require-hashes -r tools/requirements-test.txt
+          "$RUNNER_TEMP/pdm-tools-tests/bin/python" -I -m pytest tools/ -q
 
   build-windows:
     needs: test
@@ -278,9 +279,13 @@ jobs:
           # NOT published as an AppImage any more (the continuous asset
           # 404s) — upstream ships it as a shell script instead, pinned
           # to a commit so the build is reproducible.
-          curl --proto '=https' --proto-redir '=https' -fL -o linuxdeploy-x86_64.AppImage https://github.com/linuxdeploy/linuxdeploy/releases/download/continuous/linuxdeploy-x86_64.AppImage
-          curl --proto '=https' --proto-redir '=https' -fL -o linuxdeploy-plugin-gtk.sh https://raw.githubusercontent.com/linuxdeploy/linuxdeploy-plugin-gtk/3b67a1d1c1b0c8268f57f2bce40fe2d33d409cea/linuxdeploy-plugin-gtk.sh
-          curl --proto '=https' --proto-redir '=https' -fL -o appimagetool-x86_64.AppImage https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+          download_appimage_tool() {
+            local -r https_only='=https'
+            curl --proto "$https_only" --proto-redir "$https_only" -fL -o "$1" "$2"
+          }
+          download_appimage_tool linuxdeploy-x86_64.AppImage https://github.com/linuxdeploy/linuxdeploy/releases/download/continuous/linuxdeploy-x86_64.AppImage
+          download_appimage_tool linuxdeploy-plugin-gtk.sh https://raw.githubusercontent.com/linuxdeploy/linuxdeploy-plugin-gtk/3b67a1d1c1b0c8268f57f2bce40fe2d33d409cea/linuxdeploy-plugin-gtk.sh
+          download_appimage_tool appimagetool-x86_64.AppImage https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
           chmod +x linuxdeploy-x86_64.AppImage linuxdeploy-plugin-gtk.sh appimagetool-x86_64.AppImage
           ./linuxdeploy-x86_64.AppImage --appimage-extract
           mv squashfs-root linuxdeploy-root

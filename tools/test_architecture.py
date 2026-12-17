@@ -106,6 +106,20 @@ dependencies: {download_storage: any, download_transport: any}
             self.assertIn(location, diagnostics)
         self.assertEqual(diagnostics.count('runtime dependency on'), 3)
 
+    def test_manifest_dependency_keys_preserve_quoting_indent_and_line_numbers(self):
+        self.write('packages/download_scheduler/pubspec.yaml', '''name: download_scheduler
+"dependencies" : # runtime only
+  'download_transport' : any
+  download_api:
+    path: ../download_api
+  "download_storage": any
+''')
+        diagnostics = self.diagnostics().splitlines()
+        self.assertEqual(len(diagnostics), 2)
+        for line, dependency in ((3, 'download_transport'), (6, 'download_storage')):
+            self.assertTrue(any(f'pubspec.yaml:{line}:' in item and dependency in item
+                                for item in diagnostics), diagnostics)
+
     def test_conditional_branches_and_exports_are_checked(self):
         self.desktop('features/downloads/domain/port.dart', '''
 export 'port_stub.dart'
