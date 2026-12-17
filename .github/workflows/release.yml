@@ -280,8 +280,9 @@ jobs:
           # 404s) — upstream ships it as a shell script instead, pinned
           # to a commit so the build is reproducible.
           download_appimage_tool() {
+            local -r output_path="$1" url="$2"
             local -r https_only='=https'
-            curl --proto "$https_only" --proto-redir "$https_only" -fL -o "$1" "$2"
+            curl --proto "$https_only" --proto-redir "$https_only" -fL -o "$output_path" "$url"
           }
           download_appimage_tool linuxdeploy-x86_64.AppImage https://github.com/linuxdeploy/linuxdeploy/releases/download/continuous/linuxdeploy-x86_64.AppImage
           download_appimage_tool linuxdeploy-plugin-gtk.sh https://raw.githubusercontent.com/linuxdeploy/linuxdeploy-plugin-gtk/3b67a1d1c1b0c8268f57f2bce40fe2d33d409cea/linuxdeploy-plugin-gtk.sh
