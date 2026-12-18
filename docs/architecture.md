@@ -790,6 +790,44 @@ Security requirements:
 -   Redact credentials and cookies from logs.
 -   Provide clear controls for permissions and browser integration.
 
+### 12.1 BitTorrent offers
+
+The extension scans links in the active top-level document without contacting
+magnet targets. Results are bound to a background-issued navigation generation;
+a popup receives only opaque action tokens and generic labels. Explicit selection
+sends a typed `torrent.offer` via Native Messaging and authenticated IPC, with
+no cookies, authorization or referrer. Desktop restores the adopted application
+window and acknowledges after accepting the prompt, not after starting a job.
+The foreground slot is shared with manual Add. An accepted offer ID is
+idempotent for its two-minute lifetime in the same desktop session; an
+unconfirmed offer is not replayed into a new session.
+
+Opening the prompt does not access the swarm. **Get file list** starts magnet
+metadata resolution; reading a local `.torrent` works offline. **Start download**
+creates a job with the selected file indexes. The in-process Dart engine uses
+vendored `dtorrent_task_v2`, with no extra daemon or native torrent library. It
+accepts v1 info hashes (`btih`) and uses only v1 hashes for hybrid metainfo.
+Limits include 16 KiB per magnet, 8 MiB per metainfo file, 4,096 entries
+(including padding), 16 MiB per piece, and 1 TiB per torrent.
+
+Magnets with trackers do not fall back to DHT. Trackerless magnets may use
+read-only DHT after consent; if lookup finds private metadata, PDM requires the
+original `.torrent` file. Private transfers use only tracker-derived peers.
+Tracker and peer address checks reject local and reserved addresses. Payload
+uses outbound TCP with one peer at a time and a single transfer slot separate
+from HTTP scheduling. No web seeds, peer exchange, incoming payload connections,
+payload upload, or seeding. Snail Mode applies to HTTP, not torrent traffic.
+
+The `torrent_jobs` child table stores verified metainfo, file selection and
+staging ownership. The parent download row remains authoritative for status.
+Selected payload and unselected piece-boundary bytes are staged separately;
+resume rehashes staged bytes rather than assuming a checkpoint is intact.
+Paused jobs stay paused; interrupted and queued jobs can resume from stored
+metainfo. Publication drains the transfer, journals ownership, and performs a
+no-replace move. Only the persisted final state and completion event can mark
+the UI completed. Directory anchoring is currently supported only on Linux x64;
+other builds and the headless engine do not start torrent transfers.
+
 ------------------------------------------------------------------------
 
 ## 13. Platform integration

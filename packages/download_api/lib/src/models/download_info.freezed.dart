@@ -16,7 +16,7 @@ T _$identity<T>(T value) => value;
 /// @nodoc
 mixin _$DownloadInfo {
 
- String get id; String get url; String get fileName; DownloadStatus get status; int get downloadedBytes; int get totalBytes; int get bytesPerSecond; DateTime? get createdAt; String? get filePath; int get priority; List<String> get tags; String? get errorCode; String? get errorMessage;
+ String get id; String get url; String get fileName; DownloadStatus get status; int get downloadedBytes; int get totalBytes; int get bytesPerSecond; DateTime? get createdAt; String? get filePath; int get priority; List<String> get tags; String? get errorCode; String? get errorMessage; DownloadSourceKind get sourceKind; bool get outputIsDirectory;
 /// Create a copy of DownloadInfo
 /// with the given fields replaced by the non-null parameter values.
 @JsonKey(includeFromJson: false, includeToJson: false)
@@ -30,20 +30,20 @@ $DownloadInfoCopyWith<DownloadInfo> get copyWith => _$DownloadInfoCopyWithImpl<D
 @override
 bool operator ==(Object other) {
   final _this = this as DownloadInfo;
-  return identical(this, other) || (other.runtimeType == runtimeType&&other is DownloadInfo&&(identical(other.id, _this.id) || other.id == _this.id)&&(identical(other.url, _this.url) || other.url == _this.url)&&(identical(other.fileName, _this.fileName) || other.fileName == _this.fileName)&&(identical(other.status, _this.status) || other.status == _this.status)&&(identical(other.downloadedBytes, _this.downloadedBytes) || other.downloadedBytes == _this.downloadedBytes)&&(identical(other.totalBytes, _this.totalBytes) || other.totalBytes == _this.totalBytes)&&(identical(other.bytesPerSecond, _this.bytesPerSecond) || other.bytesPerSecond == _this.bytesPerSecond)&&(identical(other.createdAt, _this.createdAt) || other.createdAt == _this.createdAt)&&(identical(other.filePath, _this.filePath) || other.filePath == _this.filePath)&&(identical(other.priority, _this.priority) || other.priority == _this.priority)&&const DeepCollectionEquality().equals(other.tags, _this.tags)&&(identical(other.errorCode, _this.errorCode) || other.errorCode == _this.errorCode)&&(identical(other.errorMessage, _this.errorMessage) || other.errorMessage == _this.errorMessage));
+  return identical(this, other) || (other.runtimeType == runtimeType&&other is DownloadInfo&&(identical(other.id, _this.id) || other.id == _this.id)&&(identical(other.url, _this.url) || other.url == _this.url)&&(identical(other.fileName, _this.fileName) || other.fileName == _this.fileName)&&(identical(other.status, _this.status) || other.status == _this.status)&&(identical(other.downloadedBytes, _this.downloadedBytes) || other.downloadedBytes == _this.downloadedBytes)&&(identical(other.totalBytes, _this.totalBytes) || other.totalBytes == _this.totalBytes)&&(identical(other.bytesPerSecond, _this.bytesPerSecond) || other.bytesPerSecond == _this.bytesPerSecond)&&(identical(other.createdAt, _this.createdAt) || other.createdAt == _this.createdAt)&&(identical(other.filePath, _this.filePath) || other.filePath == _this.filePath)&&(identical(other.priority, _this.priority) || other.priority == _this.priority)&&const DeepCollectionEquality().equals(other.tags, _this.tags)&&(identical(other.errorCode, _this.errorCode) || other.errorCode == _this.errorCode)&&(identical(other.errorMessage, _this.errorMessage) || other.errorMessage == _this.errorMessage)&&(identical(other.sourceKind, _this.sourceKind) || other.sourceKind == _this.sourceKind)&&(identical(other.outputIsDirectory, _this.outputIsDirectory) || other.outputIsDirectory == _this.outputIsDirectory));
 }
 
 @JsonKey(includeFromJson: false, includeToJson: false)
 @override
 int get hashCode {
   final _this = this as DownloadInfo;
-  return Object.hash(runtimeType,_this.id,_this.url,_this.fileName,_this.status,_this.downloadedBytes,_this.totalBytes,_this.bytesPerSecond,_this.createdAt,_this.filePath,_this.priority,const DeepCollectionEquality().hash(_this.tags),_this.errorCode,_this.errorMessage);
+  return Object.hash(runtimeType,_this.id,_this.url,_this.fileName,_this.status,_this.downloadedBytes,_this.totalBytes,_this.bytesPerSecond,_this.createdAt,_this.filePath,_this.priority,const DeepCollectionEquality().hash(_this.tags),_this.errorCode,_this.errorMessage,_this.sourceKind,_this.outputIsDirectory);
 }
 
 @override
 String toString() {
   final _this = this as DownloadInfo;
-  return 'DownloadInfo(id: ${_this.id}, url: ${_this.url}, fileName: ${_this.fileName}, status: ${_this.status}, downloadedBytes: ${_this.downloadedBytes}, totalBytes: ${_this.totalBytes}, bytesPerSecond: ${_this.bytesPerSecond}, createdAt: ${_this.createdAt}, filePath: ${_this.filePath}, priority: ${_this.priority}, tags: ${_this.tags}, errorCode: ${_this.errorCode}, errorMessage: ${_this.errorMessage})';
+  return 'DownloadInfo(id: ${_this.id}, url: ${_this.url}, fileName: ${_this.fileName}, status: ${_this.status}, downloadedBytes: ${_this.downloadedBytes}, totalBytes: ${_this.totalBytes}, bytesPerSecond: ${_this.bytesPerSecond}, createdAt: ${_this.createdAt}, filePath: ${_this.filePath}, priority: ${_this.priority}, tags: ${_this.tags}, errorCode: ${_this.errorCode}, errorMessage: ${_this.errorMessage}, sourceKind: ${_this.sourceKind}, outputIsDirectory: ${_this.outputIsDirectory})';
 }
 
 
@@ -54,7 +54,7 @@ abstract mixin class $DownloadInfoCopyWith<$Res>  {
   factory $DownloadInfoCopyWith(DownloadInfo value, $Res Function(DownloadInfo) _then) = _$DownloadInfoCopyWithImpl;
 @useResult
 $Res call({
- String id, String url, String fileName, DownloadStatus status, int downloadedBytes, int totalBytes, int bytesPerSecond, DateTime? createdAt, String? filePath, int priority, List<String> tags, String? errorCode, String? errorMessage
+ String id, String url, String fileName, DownloadStatus status, int downloadedBytes, int totalBytes, int bytesPerSecond, DateTime? createdAt, String? filePath, int priority, List<String> tags, String? errorCode, String? errorMessage, DownloadSourceKind sourceKind, bool outputIsDirectory
 });
 
 
@@ -71,7 +71,7 @@ class _$DownloadInfoCopyWithImpl<$Res>
 
 /// Create a copy of DownloadInfo
 /// with the given fields replaced by the non-null parameter values.
-@pragma('vm:prefer-inline') @override $Res call({Object? id = null,Object? url = null,Object? fileName = null,Object? status = null,Object? downloadedBytes = null,Object? totalBytes = null,Object? bytesPerSecond = null,Object? createdAt = freezed,Object? filePath = freezed,Object? priority = null,Object? tags = null,Object? errorCode = freezed,Object? errorMessage = freezed,}) {
+@pragma('vm:prefer-inline') @override $Res call({Object? id = null,Object? url = null,Object? fileName = null,Object? status = null,Object? downloadedBytes = null,Object? totalBytes = null,Object? bytesPerSecond = null,Object? createdAt = freezed,Object? filePath = freezed,Object? priority = null,Object? tags = null,Object? errorCode = freezed,Object? errorMessage = freezed,Object? sourceKind = null,Object? outputIsDirectory = null,}) {
   return _then(DownloadInfo(
 id: null == id ? _self.id : id // ignore: cast_nullable_to_non_nullable
 as String,url: null == url ? _self.url : url // ignore: cast_nullable_to_non_nullable
@@ -86,7 +86,9 @@ as String?,priority: null == priority ? _self.priority : priority // ignore: cas
 as int,tags: null == tags ? _self.tags : tags // ignore: cast_nullable_to_non_nullable
 as List<String>,errorCode: freezed == errorCode ? _self.errorCode : errorCode // ignore: cast_nullable_to_non_nullable
 as String?,errorMessage: freezed == errorMessage ? _self.errorMessage : errorMessage // ignore: cast_nullable_to_non_nullable
-as String?,
+as String?,sourceKind: null == sourceKind ? _self.sourceKind : sourceKind // ignore: cast_nullable_to_non_nullable
+as DownloadSourceKind,outputIsDirectory: null == outputIsDirectory ? _self.outputIsDirectory : outputIsDirectory // ignore: cast_nullable_to_non_nullable
+as bool,
   ));
 }
 
@@ -171,10 +173,10 @@ return $default(_that);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult maybeWhen<TResult extends Object?>(TResult Function( String id,  String url,  String fileName,  DownloadStatus status,  int downloadedBytes,  int totalBytes,  int bytesPerSecond,  DateTime? createdAt,  String? filePath,  int priority,  List<String> tags,  String? errorCode,  String? errorMessage)?  $default,{required TResult orElse(),}) {final _that = this;
+@optionalTypeArgs TResult maybeWhen<TResult extends Object?>(TResult Function( String id,  String url,  String fileName,  DownloadStatus status,  int downloadedBytes,  int totalBytes,  int bytesPerSecond,  DateTime? createdAt,  String? filePath,  int priority,  List<String> tags,  String? errorCode,  String? errorMessage,  DownloadSourceKind sourceKind,  bool outputIsDirectory)?  $default,{required TResult orElse(),}) {final _that = this;
 switch (_that) {
 case _DownloadInfo() when $default != null:
-return $default(_that.id,_that.url,_that.fileName,_that.status,_that.downloadedBytes,_that.totalBytes,_that.bytesPerSecond,_that.createdAt,_that.filePath,_that.priority,_that.tags,_that.errorCode,_that.errorMessage);case _:
+return $default(_that.id,_that.url,_that.fileName,_that.status,_that.downloadedBytes,_that.totalBytes,_that.bytesPerSecond,_that.createdAt,_that.filePath,_that.priority,_that.tags,_that.errorCode,_that.errorMessage,_that.sourceKind,_that.outputIsDirectory);case _:
   return orElse();
 
 }
@@ -192,10 +194,10 @@ return $default(_that.id,_that.url,_that.fileName,_that.status,_that.downloadedB
 /// }
 /// ```
 
-@optionalTypeArgs TResult when<TResult extends Object?>(TResult Function( String id,  String url,  String fileName,  DownloadStatus status,  int downloadedBytes,  int totalBytes,  int bytesPerSecond,  DateTime? createdAt,  String? filePath,  int priority,  List<String> tags,  String? errorCode,  String? errorMessage)  $default,) {final _that = this;
+@optionalTypeArgs TResult when<TResult extends Object?>(TResult Function( String id,  String url,  String fileName,  DownloadStatus status,  int downloadedBytes,  int totalBytes,  int bytesPerSecond,  DateTime? createdAt,  String? filePath,  int priority,  List<String> tags,  String? errorCode,  String? errorMessage,  DownloadSourceKind sourceKind,  bool outputIsDirectory)  $default,) {final _that = this;
 switch (_that) {
 case _DownloadInfo():
-return $default(_that.id,_that.url,_that.fileName,_that.status,_that.downloadedBytes,_that.totalBytes,_that.bytesPerSecond,_that.createdAt,_that.filePath,_that.priority,_that.tags,_that.errorCode,_that.errorMessage);case _:
+return $default(_that.id,_that.url,_that.fileName,_that.status,_that.downloadedBytes,_that.totalBytes,_that.bytesPerSecond,_that.createdAt,_that.filePath,_that.priority,_that.tags,_that.errorCode,_that.errorMessage,_that.sourceKind,_that.outputIsDirectory);case _:
   throw StateError('Unexpected subclass');
 
 }
@@ -212,10 +214,10 @@ return $default(_that.id,_that.url,_that.fileName,_that.status,_that.downloadedB
 /// }
 /// ```
 
-@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>(TResult? Function( String id,  String url,  String fileName,  DownloadStatus status,  int downloadedBytes,  int totalBytes,  int bytesPerSecond,  DateTime? createdAt,  String? filePath,  int priority,  List<String> tags,  String? errorCode,  String? errorMessage)?  $default,) {final _that = this;
+@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>(TResult? Function( String id,  String url,  String fileName,  DownloadStatus status,  int downloadedBytes,  int totalBytes,  int bytesPerSecond,  DateTime? createdAt,  String? filePath,  int priority,  List<String> tags,  String? errorCode,  String? errorMessage,  DownloadSourceKind sourceKind,  bool outputIsDirectory)?  $default,) {final _that = this;
 switch (_that) {
 case _DownloadInfo() when $default != null:
-return $default(_that.id,_that.url,_that.fileName,_that.status,_that.downloadedBytes,_that.totalBytes,_that.bytesPerSecond,_that.createdAt,_that.filePath,_that.priority,_that.tags,_that.errorCode,_that.errorMessage);case _:
+return $default(_that.id,_that.url,_that.fileName,_that.status,_that.downloadedBytes,_that.totalBytes,_that.bytesPerSecond,_that.createdAt,_that.filePath,_that.priority,_that.tags,_that.errorCode,_that.errorMessage,_that.sourceKind,_that.outputIsDirectory);case _:
   return null;
 
 }
@@ -227,7 +229,7 @@ return $default(_that.id,_that.url,_that.fileName,_that.status,_that.downloadedB
 @JsonSerializable()
 
 class _DownloadInfo implements DownloadInfo {
-  const _DownloadInfo({required this.id, required this.url, required this.fileName, required this.status, this.downloadedBytes = 0, required this.totalBytes, this.bytesPerSecond = 0, this.createdAt, this.filePath, this.priority = 0,  List<String> tags = const [], this.errorCode, this.errorMessage}): _tags = tags;
+  const _DownloadInfo({required this.id, required this.url, required this.fileName, required this.status, this.downloadedBytes = 0, required this.totalBytes, this.bytesPerSecond = 0, this.createdAt, this.filePath, this.priority = 0,  List<String> tags = const [], this.errorCode, this.errorMessage, this.sourceKind = DownloadSourceKind.http, this.outputIsDirectory = false}): _tags = tags;
   factory _DownloadInfo.fromJson(Map<String, dynamic> json) => _$DownloadInfoFromJson(json);
 
 @override final  String id;
@@ -249,6 +251,8 @@ class _DownloadInfo implements DownloadInfo {
 
 @override final  String? errorCode;
 @override final  String? errorMessage;
+@override@JsonKey() final  DownloadSourceKind sourceKind;
+@override@JsonKey() final  bool outputIsDirectory;
 
 /// Create a copy of DownloadInfo
 /// with the given fields replaced by the non-null parameter values.
@@ -263,18 +267,18 @@ Map<String, dynamic> toJson() {
 
 @override
 bool operator ==(Object other) {
-    return identical(this, other) || (other.runtimeType == runtimeType&&other is _DownloadInfo&&(identical(other.id, id) || other.id == id)&&(identical(other.url, url) || other.url == url)&&(identical(other.fileName, fileName) || other.fileName == fileName)&&(identical(other.status, status) || other.status == status)&&(identical(other.downloadedBytes, downloadedBytes) || other.downloadedBytes == downloadedBytes)&&(identical(other.totalBytes, totalBytes) || other.totalBytes == totalBytes)&&(identical(other.bytesPerSecond, bytesPerSecond) || other.bytesPerSecond == bytesPerSecond)&&(identical(other.createdAt, createdAt) || other.createdAt == createdAt)&&(identical(other.filePath, filePath) || other.filePath == filePath)&&(identical(other.priority, priority) || other.priority == priority)&&const DeepCollectionEquality().equals(other.tags, _tags)&&(identical(other.errorCode, errorCode) || other.errorCode == errorCode)&&(identical(other.errorMessage, errorMessage) || other.errorMessage == errorMessage));
+    return identical(this, other) || (other.runtimeType == runtimeType&&other is _DownloadInfo&&(identical(other.id, id) || other.id == id)&&(identical(other.url, url) || other.url == url)&&(identical(other.fileName, fileName) || other.fileName == fileName)&&(identical(other.status, status) || other.status == status)&&(identical(other.downloadedBytes, downloadedBytes) || other.downloadedBytes == downloadedBytes)&&(identical(other.totalBytes, totalBytes) || other.totalBytes == totalBytes)&&(identical(other.bytesPerSecond, bytesPerSecond) || other.bytesPerSecond == bytesPerSecond)&&(identical(other.createdAt, createdAt) || other.createdAt == createdAt)&&(identical(other.filePath, filePath) || other.filePath == filePath)&&(identical(other.priority, priority) || other.priority == priority)&&const DeepCollectionEquality().equals(other.tags, _tags)&&(identical(other.errorCode, errorCode) || other.errorCode == errorCode)&&(identical(other.errorMessage, errorMessage) || other.errorMessage == errorMessage)&&(identical(other.sourceKind, sourceKind) || other.sourceKind == sourceKind)&&(identical(other.outputIsDirectory, outputIsDirectory) || other.outputIsDirectory == outputIsDirectory));
 }
 
 @JsonKey(includeFromJson: false, includeToJson: false)
 @override
 int get hashCode {
-    return Object.hash(runtimeType,id,url,fileName,status,downloadedBytes,totalBytes,bytesPerSecond,createdAt,filePath,priority,const DeepCollectionEquality().hash(_tags),errorCode,errorMessage);
+    return Object.hash(runtimeType,id,url,fileName,status,downloadedBytes,totalBytes,bytesPerSecond,createdAt,filePath,priority,const DeepCollectionEquality().hash(_tags),errorCode,errorMessage,sourceKind,outputIsDirectory);
 }
 
 @override
 String toString() {
-    return 'DownloadInfo(id: $id, url: $url, fileName: $fileName, status: $status, downloadedBytes: $downloadedBytes, totalBytes: $totalBytes, bytesPerSecond: $bytesPerSecond, createdAt: $createdAt, filePath: $filePath, priority: $priority, tags: $tags, errorCode: $errorCode, errorMessage: $errorMessage)';
+    return 'DownloadInfo(id: $id, url: $url, fileName: $fileName, status: $status, downloadedBytes: $downloadedBytes, totalBytes: $totalBytes, bytesPerSecond: $bytesPerSecond, createdAt: $createdAt, filePath: $filePath, priority: $priority, tags: $tags, errorCode: $errorCode, errorMessage: $errorMessage, sourceKind: $sourceKind, outputIsDirectory: $outputIsDirectory)';
 }
 
 
@@ -285,7 +289,7 @@ abstract mixin class _$DownloadInfoCopyWith<$Res> implements $DownloadInfoCopyWi
   factory _$DownloadInfoCopyWith(_DownloadInfo value, $Res Function(_DownloadInfo) _then) = __$DownloadInfoCopyWithImpl;
 @override @useResult
 $Res call({
- String id, String url, String fileName, DownloadStatus status, int downloadedBytes, int totalBytes, int bytesPerSecond, DateTime? createdAt, String? filePath, int priority, List<String> tags, String? errorCode, String? errorMessage
+ String id, String url, String fileName, DownloadStatus status, int downloadedBytes, int totalBytes, int bytesPerSecond, DateTime? createdAt, String? filePath, int priority, List<String> tags, String? errorCode, String? errorMessage, DownloadSourceKind sourceKind, bool outputIsDirectory
 });
 
 
@@ -302,7 +306,7 @@ class __$DownloadInfoCopyWithImpl<$Res>
 
 /// Create a copy of DownloadInfo
 /// with the given fields replaced by the non-null parameter values.
-@override @pragma('vm:prefer-inline') $Res call({Object? id = null,Object? url = null,Object? fileName = null,Object? status = null,Object? downloadedBytes = null,Object? totalBytes = null,Object? bytesPerSecond = null,Object? createdAt = freezed,Object? filePath = freezed,Object? priority = null,Object? tags = null,Object? errorCode = freezed,Object? errorMessage = freezed,}) {
+@override @pragma('vm:prefer-inline') $Res call({Object? id = null,Object? url = null,Object? fileName = null,Object? status = null,Object? downloadedBytes = null,Object? totalBytes = null,Object? bytesPerSecond = null,Object? createdAt = freezed,Object? filePath = freezed,Object? priority = null,Object? tags = null,Object? errorCode = freezed,Object? errorMessage = freezed,Object? sourceKind = null,Object? outputIsDirectory = null,}) {
   return _then(_DownloadInfo(
 id: null == id ? _self.id : id // ignore: cast_nullable_to_non_nullable
 as String,url: null == url ? _self.url : url // ignore: cast_nullable_to_non_nullable
@@ -317,7 +321,9 @@ as String?,priority: null == priority ? _self.priority : priority // ignore: cas
 as int,tags: null == tags ? _self._tags : tags // ignore: cast_nullable_to_non_nullable
 as List<String>,errorCode: freezed == errorCode ? _self.errorCode : errorCode // ignore: cast_nullable_to_non_nullable
 as String?,errorMessage: freezed == errorMessage ? _self.errorMessage : errorMessage // ignore: cast_nullable_to_non_nullable
-as String?,
+as String?,sourceKind: null == sourceKind ? _self.sourceKind : sourceKind // ignore: cast_nullable_to_non_nullable
+as DownloadSourceKind,outputIsDirectory: null == outputIsDirectory ? _self.outputIsDirectory : outputIsDirectory // ignore: cast_nullable_to_non_nullable
+as bool,
   ));
 }
 

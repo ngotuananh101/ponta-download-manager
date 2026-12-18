@@ -29,6 +29,7 @@
     "scripts": [
       "network_playlist.js",
       "playlist_capture.js",
+      "torrent_bridge.js",
       "background.js"
     ]
   },

@@ -1,4 +1,6 @@
+import 'package:download_api/download_api.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:pdm/features/downloads/data/datasources/download_mapper.dart';
 import 'package:pdm/features/downloads/domain/entities/download.dart';
 import 'package:pdm/features/downloads/presentation/downloads_filtering.dart';
 
@@ -199,6 +201,25 @@ void main() {
         query: '',
       );
       expect(torrent.map((d) => d.id).toList(), ['dl-3']);
+    });
+
+    test('Torrent includes swarm jobs and HTTP metainfo files', () {
+      final torrent = downloadFromInfo(const DownloadInfo(
+        id: 'swarm',
+        url: '',
+        fileName: 'collection',
+        status: DownloadStatus.queued,
+        downloadedBytes: 0,
+        totalBytes: 7,
+        sourceKind: DownloadSourceKind.torrent,
+      ));
+      final visible = visibleDownloads(
+        [_d('http', fileName: 'collection.TORRENT'), torrent, _d('other')],
+        sort: DownloadSort.oldest,
+        filter: DownloadFilter.torrent,
+        query: '',
+      );
+      expect(visible.map((d) => d.id), ['http', 'swarm']);
     });
 
     test('Missing Files keeps missing rows only', () {

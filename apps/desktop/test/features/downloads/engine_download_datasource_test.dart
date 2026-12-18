@@ -210,6 +210,7 @@ void main() {
         );
         async.flushMicrotasks();
         expect(emitted.last.single.state, DownloadState.failed);
+        expect(emitted.last.single.errorCode, 'external-tools-missing');
         expect(
           emitted.last.single.errorMessage,
           'ffmpeg and yt-dlp are required to download streams.',
@@ -224,6 +225,7 @@ void main() {
         );
         async.flushMicrotasks();
         expect(emitted.last.single.state, DownloadState.queued);
+        expect(emitted.last.single.errorCode, isNull);
         expect(emitted.last.single.errorMessage, isNull);
         sub.cancel();
         unawaited(source.dispose());

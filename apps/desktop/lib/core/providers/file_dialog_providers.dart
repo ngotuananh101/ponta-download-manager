@@ -40,6 +40,13 @@ final saveFileProvider = Provider<SaveTextFile>(
   },
 );
 
+final pickTorrentFileProvider = Provider<Future<String?> Function()>(
+  (ref) => () async {
+    final file = await FilePicker.pickFile(type: FileType.custom, allowedExtensions: ['torrent']);
+    return file?.path;
+  },
+);
+
 /// Picks a file to read from with the system file dialog. A separate
 /// provider so tests can answer the picker instead of opening a
 /// real dialog.

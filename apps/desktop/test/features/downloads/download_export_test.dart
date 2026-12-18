@@ -26,6 +26,16 @@ void main() {
     );
   });
 
+  test('exportUrls skips torrents in mixed selections', () {
+    const downloads = [
+      Download(id: 'torrent-1', url: 'magnet:?synthetic', fileName: 'collection',
+        state: DownloadState.completed, totalBytes: 100, isTorrent: true),
+      Download(id: 'http-1', url: 'https://example.com/collection.torrent',
+        fileName: 'collection.torrent', state: DownloadState.completed, totalBytes: 100),
+    ];
+    expect(exportUrls(downloads), 'https://example.com/collection.torrent\n');
+  });
+
   test('exportUrls returns an empty string for no downloads', () {
     expect(exportUrls(const []), isEmpty);
   });

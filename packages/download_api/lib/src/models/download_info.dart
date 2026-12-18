@@ -31,11 +31,15 @@ abstract class DownloadInfo with _$DownloadInfo {
     // JSON without the fields decodes to null.
     String? errorCode,
     String? errorMessage,
+    @Default(DownloadSourceKind.http) DownloadSourceKind sourceKind,
+    @Default(false) bool outputIsDirectory,
   }) = _DownloadInfo;
 
   factory DownloadInfo.fromJson(Map<String, dynamic> json) =>
       _$DownloadInfoFromJson(json);
 }
+
+enum DownloadSourceKind { http, torrent }
 
 enum DownloadStatus {
   queued,

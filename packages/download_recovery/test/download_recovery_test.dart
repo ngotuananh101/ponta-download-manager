@@ -389,7 +389,7 @@ void main() {
         }
         final migrated = sqlite3.open(path);
         try {
-          expect(migrated.userVersion, 6);
+          expect(migrated.userVersion, 7);
         } finally {
           migrated.close();
         }

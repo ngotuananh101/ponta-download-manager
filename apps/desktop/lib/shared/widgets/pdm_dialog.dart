@@ -14,6 +14,7 @@ class PdmDialog extends StatelessWidget {
     required this.child,
     this.actions = const [],
     this.width = 480,
+    this.closeEnabled = true,
   });
 
   /// The title at the top left.
@@ -27,6 +28,8 @@ class PdmDialog extends StatelessWidget {
 
   /// Fixed panel width; the New download design is a wide dialog.
   final double width;
+
+  final bool closeEnabled;
 
   @override
   Widget build(BuildContext context) {
@@ -57,7 +60,7 @@ class PdmDialog extends StatelessWidget {
                   IconButton(
                     icon: const Icon(Icons.close),
                     tooltip: 'Close',
-                    onPressed: () => Navigator.of(context).pop(),
+                    onPressed: closeEnabled ? () => Navigator.of(context).pop() : null,
                     iconSize: 20,
                     padding: EdgeInsets.zero,
                     constraints: const BoxConstraints.tightFor(

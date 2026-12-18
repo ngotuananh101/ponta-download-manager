@@ -19,14 +19,17 @@ class NativeHost {
     required Future<IpcClient> Function() clientFactory,
     required this.downloadDirectory,
     this.runningClientFactory,
+    this.torrentOfferTimeout = const Duration(seconds: 15),
   }) : _clientFactory = clientFactory;
 
   final Future<IpcClient> Function() _clientFactory;
   final String downloadDirectory;
   final Future<IpcClient> Function()? runningClientFactory;
+  final Duration torrentOfferTimeout;
   final _log = Logger('NativeHost');
 
   IpcClient? _client;
+  final _uncertainTorrentOffers = <String>{};
 
   Future<void> run(
     Stream<List<int>> input,
@@ -68,8 +71,8 @@ class NativeHost {
           }
         });
       },
-      onError: (Object e) {
-        _log.warning('Dropping malformed native message: $e');
+      onError: (Object _) {
+        _log.warning('Dropping malformed native message');
       },
       onDone: () async {
         await queue;
@@ -115,6 +118,9 @@ class NativeHost {
         return _error(id, 'settings-unavailable', 'Could not sync settings');
       }
     }
+    if (type == 'torrent.offer') {
+      return _handleTorrent(id, message);
+    }
     if (type == 'stream.download' || type == 'stream.probe') {
       return _handleStream(id, message);
     }
@@ -140,6 +146,98 @@ class NativeHost {
       return _handleProbe(id, message);
     }
     return _error(id, IpcErrorCode.invalidMessage, 'Unknown message');
+  }
+
+  Future<Map<String, Object?>> _handleTorrent(String id, Map<String, Object?> message) async {
+    final magnet = message['magnet'];
+    if (message.length != 3 || torrentOfferIssuedAt(id) == null || !isTorrentOfferMagnet(magnet)) {
+      return _error(torrentOfferIssuedAt(id) == null ? null : id,
+        IpcErrorCode.invalidParams, 'Invalid torrent offer.');
+    }
+    Map<String, Object?> unknown() => _error(
+      id, 'torrent-outcome-unknown', 'PDM did not confirm whether the torrent prompt opened.',
+    );
+    if (_uncertainTorrentOffers.contains(id)) return unknown();
+    if (_uncertainTorrentOffers.length >= 64) {
+      return _error(id, 'torrent-unavailable', 'The PDM torrent prompt is unavailable.');
+    }
+    final clock = Stopwatch()..start();
+    Duration remaining() => torrentOfferTimeout - clock.elapsed;
+    Duration bounded(Duration cap) {
+      final left = remaining();
+      return left < cap ? left : cap;
+    }
+    final IpcClient client;
+    try {
+      client = await _torrentClient(remaining());
+    } catch (_) {
+      return _error(id, 'torrent-unavailable', 'Could not connect to PDM.');
+    }
+    final params = {'id': id, 'magnet': magnet};
+    var uncertain = false;
+    while (remaining() > Duration.zero) {
+      final timeout = bounded(const Duration(seconds: 2));
+      try {
+        final reply = await client.request('torrent.offer', params, timeout).timeout(timeout);
+        if (reply['accepted'] == true) return {'id': id, 'ok': true};
+        uncertain = true;
+        break;
+      } catch (error) {
+        if (uncertain) break;
+        final code = error is DownloadError ? error.code : null;
+        switch (code) {
+          case 'torrent-not-ready':
+            const retryDelay = Duration(milliseconds: 100);
+            if (remaining() <= retryDelay) {
+              return _error(id, 'torrent-not-ready', 'The PDM torrent prompt is not ready.');
+            }
+            await Future<void>.delayed(retryDelay);
+            continue;
+          case 'torrent-busy':
+            return _error(id, code!, 'Close the current PDM download prompt and try again.');
+          case 'torrent-unavailable':
+            return _error(id, code!, 'The PDM torrent prompt is unavailable.');
+          case IpcErrorCode.invalidParams:
+            return _error(id, IpcErrorCode.invalidParams, 'Invalid torrent offer.');
+          case IpcErrorCode.unknownMethod:
+            return _error(id, 'torrent-upgrade-required', 'Update PDM and its browser host to open torrents.');
+        }
+        uncertain = true;
+        if (remaining() <= Duration.zero ||
+            (error is! TimeoutException && code != IpcErrorCode.timeout && code != IpcErrorCode.connectionClosed)) {
+          break;
+        }
+        // Reconnect only using the original client's token, not the
+        // launch factory. Desktop rotates its token on each start.
+        final reconnectTimeout = bounded(const Duration(seconds: 2));
+        try {
+          await client.reconnect(helloTimeout: reconnectTimeout).timeout(reconnectTimeout);
+        } catch (_) {
+          _client = null;
+          unawaited(client.close().catchError((Object _) {}));
+          break;
+        }
+      }
+    }
+    if (!uncertain) return _error(id, 'torrent-not-ready', 'The PDM torrent prompt is not ready.');
+    // Under an unknown result, never let this port replay the request
+    // through a later client. Browser-side tokens enforce the same rule.
+    _uncertainTorrentOffers.add(id);
+    return unknown();
+  }
+
+  Future<IpcClient> _torrentClient(Duration timeout) async {
+    final current = _client;
+    if (current != null) return current;
+    final pending = _clientFactory();
+    try {
+      return _client = await pending.timeout(timeout);
+    } on TimeoutException {
+      // A late connection must neither post an offer nor replace a client
+      // acquired for a later request.
+      unawaited(pending.then((client) => client.close()).catchError((Object _) {}));
+      rethrow;
+    }
   }
 
   Future<Map<String, Object?>> _handleStream(

@@ -1,19 +1,29 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:pdm/core/providers/file_dialog_providers.dart';
 import 'package:pdm/core/services/window_api.dart';
+import 'package:pdm/features/downloads/presentation/providers/download_state.dart';
+import 'package:pdm/features/downloads/presentation/providers/download_workflows.dart';
 import 'package:pdm/features/downloads/presentation/screens/downloads_screen.dart';
+import 'package:pdm/features/downloads/presentation/torrent_dialog.dart';
+import 'package:pdm/features/downloads/providers/download_providers.dart';
 import 'package:pdm/features/settings/presentation/providers/external_tools_controller.dart';
 import 'package:pdm/shared/theme/app_theme.dart';
 import 'package:window_manager/window_manager.dart';
 
-class PdmApp extends StatefulWidget {
+import 'torrent_prompt_coordinator.dart';
+import 'window_service.dart';
+
+class PdmApp extends ConsumerStatefulWidget {
   const PdmApp({super.key});
 
   @override
-  State<PdmApp> createState() => _PdmAppState();
+  ConsumerState<PdmApp> createState() => _PdmAppState();
 }
 
-class _PdmAppState extends State<PdmApp> {
+class _PdmAppState extends ConsumerState<PdmApp> {
+  final _navigator = GlobalKey<NavigatorState>();
+  void Function()? _unregisterTorrent;
   bool _isMaximized = false;
   ListenerId? _windowListenerId;
   bool _disposed = false;
@@ -21,6 +31,15 @@ class _PdmAppState extends State<PdmApp> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || ref.read(torrentEngineProvider) == null) return;
+      _unregisterTorrent = ref.read(torrentPromptCoordinatorProvider).register(
+        _presentTorrent,
+        restore: () {
+          if (adoptedWindow() != null) ref.read(windowServiceProvider.notifier).restoreOwnedWindow();
+        },
+      );
+    });
     // Same pattern as AppHeader: the window may not be discoverable
     // yet when this builds, so the listener is attached once it
     // exists. In a widget test there is no window, so the callback
@@ -37,8 +56,30 @@ class _PdmAppState extends State<PdmApp> {
     });
   }
 
+  // Push synchronously so IPC can acknowledge acceptance without waiting for
+  // either the dialog to close or the user to start metadata discovery.
+  Future<void> _presentTorrent(String magnet) {
+    final context = _navigator.currentState?.overlay?.context;
+    final engine = ref.read(torrentEngineProvider);
+    if (context == null || engine == null) throw StateError('Torrent presenter not ready');
+    final defaultDirectory = ref.read(downloadDirectoryProvider);
+    return showTorrentDialog(
+      context: context,
+      engine: engine,
+      defaultDirectory: defaultDirectory,
+      pickDirectory: ref.read(directoryPickerProvider),
+      initialMagnet: magnet,
+      readFile: ref.read(readTorrentFileProvider),
+    ).then((directory) {
+      if (mounted && directory != null) {
+        ref.read(rememberDownloadDirectoryProvider)(directory, defaultDirectory: defaultDirectory);
+      }
+    });
+  }
+
   @override
   void dispose() {
+    _unregisterTorrent?.call();
     _disposed = true;
     final listenerId = _windowListenerId;
     if (listenerId != null) {
@@ -66,6 +107,7 @@ class _PdmAppState extends State<PdmApp> {
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
+      navigatorKey: _navigator,
       title: 'Ponta Download Manager',
       theme: AppTheme.light,
       darkTheme: AppTheme.dark,

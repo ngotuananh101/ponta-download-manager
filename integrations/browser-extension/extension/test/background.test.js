@@ -308,6 +308,141 @@ function emitMessage(listeners, message, sender = {}) {
   return {response: () => response, async, completed};
 }
 
+const magnetFor = (index) => `magnet:?xt=urn:btih:${index.toString(16).padStart(40, '0')}&tr=https%3A%2F%2Ftracker.test%2Fsecret`;
+
+function withTorrentTab() {
+  const f = fakeChrome();
+  const scans = [];
+  const navigation = {};
+  const {chromeApi, listeners} = f;
+  chromeApi.webNavigation = Object.fromEntries(['onBeforeNavigate', 'onCommitted',
+    'onHistoryStateUpdated', 'onReferenceFragmentUpdated', 'onErrorOccurred'].map((key) =>
+    [key, {addListener: (fn) => (navigation[key] ??= []).push(fn)}]));
+  chromeApi.tabs.sendMessage = (tabId, message, options, reply) => {
+    if (message.type !== 'torrent.scan') return reply();
+    scans.push({tabId, frameId: options.frameId, generation: message.generation,
+      reply: (magnets, generation = message.generation) => reply({type: 'torrent.discovered', generation, magnets})});
+  };
+  setupExtension(chromeApi, {timers: f.fakeTimers});
+  return {...f, scans,
+    nav: (kind, frameId = 0) => navigation[kind]?.forEach((fn) => fn({tabId: 1, frameId})),
+    list: async () => {
+      const call = emitMessage(listeners, {type: 'torrent.list'});
+      assert.equal(call.async, true, 'torrent.list must reply asynchronously');
+      await Promise.resolve();
+      return call.completed;
+    },
+    startList: async () => {
+      const call = emitMessage(listeners, {type: 'torrent.list'});
+      assert.equal(call.async, true, 'torrent.list must reply asynchronously');
+      await Promise.resolve();
+      return call;
+    },
+    open: (token, sender) => emitMessage(listeners, {type: 'torrent.open', token}, sender),
+  };
+}
+
+test('torrent list caps and deduplicates top-frame results without exposing magnets', async () => {
+  const f = withTorrentTab();
+  const call = await f.startList();
+  assert.equal(f.scans[0].tabId, 1);
+  assert.equal(f.scans[0].frameId, 0);
+  f.scans[0].reply([magnetFor(1), magnetFor(1), 'https://example.test',
+    ...Array.from({length: 64}, (_, i) => magnetFor(i + 2))]);
+  const {items} = await call.completed;
+  assert.equal(items.length, 64);
+  assert.equal(new Set(items.map(({token}) => token)).size, 64);
+  assert.ok(items.every((row) => Object.keys(row).sort().join(',') === 'name,token'));
+  assert.doesNotMatch(JSON.stringify(items), /magnet:|tracker|secret/i);
+  assert.equal(f.ports.length, 0);
+  assert.deepEqual(f.cookieRequests, []);
+  assert.doesNotMatch(JSON.stringify(f.sessionValues), /magnet:/i);
+});
+
+test('same-URL reload and tab removal fence late torrent discovery and stale tokens', async () => {
+  const f = withTorrentTab();
+  const initial = await f.startList();
+  f.scans[0].reply([magnetFor(1)]);
+  const oldToken = (await initial.completed).items[0].token;
+  const late = await f.startList();
+  f.nav('onBeforeNavigate');
+  assert.deepEqual(await f.list(), {items: []});
+  f.nav('onCommitted');
+  const fresh = await f.startList();
+  f.scans[1].reply([magnetFor(2)]);
+  assert.deepEqual(await late.completed, {items: []});
+  assert.notEqual(f.scans[1].generation, f.scans[2].generation);
+  f.scans[2].reply([magnetFor(3)]);
+  const freshToken = (await fresh.completed).items[0].token;
+  assert.notEqual(oldToken, freshToken);
+  assert.equal((await f.open(oldToken).completed).code, 'torrent-link-unavailable');
+  const removed = await f.startList();
+  f.listeners.tabRemoved[0](1);
+  f.scans[3].reply([magnetFor(4)]);
+  assert.deepEqual(await removed.completed, {items: []});
+  assert.equal((await f.open(freshToken).completed).code, 'torrent-link-unavailable');
+  assert.equal(f.ports.length, 0);
+});
+
+test('torrent open checks active tab and forwards only the typed offer; busy can retry the same ID', async () => {
+  const f = withTorrentTab();
+  const scan = await f.startList();
+  const magnet = magnetFor(1);
+  f.scans[0].reply([magnet]);
+  const token = (await scan.completed).items[0].token;
+  assert.equal(f.open(token, {tab: {id: 1}, frameId: 0}).async, false);
+  f.setActiveTabId(2);
+  assert.equal((await f.open(token).completed).code, 'torrent-link-unavailable');
+  assert.equal(f.ports.length, 0);
+  f.setActiveTabId(1);
+  const first = f.open(token);
+  await Promise.resolve();
+  const offer = f.ports[0].posted[0];
+  assert.match(offer.id, /^t1:\d{13}:[0-9a-f]{32}$/);
+  assert.deepEqual(offer, {type: 'torrent.offer', id: offer.id, magnet});
+  f.ports[0]._emitMessage({id: offer.id, ok: false, code: 'torrent-busy', message: magnet});
+  assert.deepEqual(await first.completed, {ok: false, code: 'torrent-busy'});
+  const retry = f.open(token);
+  await Promise.resolve();
+  assert.deepEqual(f.ports[1].posted, [offer]);
+  f.ports[1]._emitMessage({id: offer.id, ok: true});
+  assert.deepEqual(await retry.completed, {ok: true});
+  assert.equal((await f.open(token).completed).code, 'torrent-link-unavailable');
+  assert.equal(f.ports.length, 2);
+  assert.deepEqual(f.cookieRequests, []);
+});
+
+test('torrent open keeps an uncertain action but does not replay it through a new native host', async () => {
+  const f = withTorrentTab();
+  const scan = await f.startList();
+  f.scans[0].reply([magnetFor(1)]);
+  const token = (await scan.completed).items[0].token;
+  const first = f.open(token);
+  await Promise.resolve();
+  f.ports[0]._emitDisconnect();
+  assert.deepEqual(await first.completed, {ok: false, code: 'torrent-outcome-unknown'});
+  const refresh = await f.startList();
+  f.scans[1].reply([magnetFor(1)]);
+  assert.equal((await refresh.completed).items[0].token, token);
+  assert.deepEqual(await f.open(token).completed, {ok: false, code: 'torrent-outcome-unknown'});
+  assert.equal(f.ports.length, 1);
+});
+
+test('magnet context action never uses generic download or referrer forwarding', () => {
+  const f = withTorrentTab();
+  const magnet = magnetFor(1).replace('magnet:', 'MAGNET:');
+  f.listeners.clicked[0]({menuItemId: 'pdm-download-link', linkUrl: magnet, pageUrl: 'https://page.test/private'});
+  const [offer] = f.ports[0].posted;
+  assert.deepEqual(offer, {type: 'torrent.offer', id: offer.id, magnet});
+  assert.deepEqual(f.cookieRequests, []);
+  f.ports[0]._emitMessage({id: offer.id, ok: false, code: 'invalid-message', message: magnet});
+  return Promise.resolve().then(() => {
+    assert.equal(f.ports.length, 1);
+    assert.match(f.notifications[0].message, /Update PDM/);
+    assert.doesNotMatch(JSON.stringify(f.notifications), /magnet:|secret/i);
+  });
+});
+
 function withPlaylistCapture({download} = {}) {
   const f = fakeChrome();
   const {chromeApi, sessionValues} = f;

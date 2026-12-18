@@ -10,6 +10,7 @@ import 'package:pdm/app/about_dialog.dart';
 import 'package:pdm/app/app_header.dart';
 import 'package:pdm/app/snail_icon.dart';
 import 'package:pdm/core/error/failures.dart';
+import 'package:pdm/core/providers/download_prompt_provider.dart';
 import 'package:pdm/core/providers/file_dialog_providers.dart';
 import 'package:pdm/core/providers/window_action_providers.dart';
 import 'package:pdm/features/downloads/domain/services/download_export.dart';
@@ -22,6 +23,8 @@ import 'package:pdm/features/downloads/presentation/downloads_filtering.dart';
 import 'package:pdm/features/downloads/presentation/file_conflict_dialog.dart';
 import 'package:pdm/features/downloads/presentation/new_download_dialog.dart';
 import 'package:pdm/features/downloads/presentation/text_input_dialog.dart';
+import 'package:pdm/features/downloads/presentation/torrent_dialog.dart';
+import 'package:pdm/features/downloads/presentation/torrent_publication_dialog.dart';
 import 'package:pdm/features/downloads/presentation/providers/download_state.dart';
 import 'package:pdm/features/downloads/presentation/providers/download_workflows.dart';
 import 'package:pdm/features/downloads/providers/download_providers.dart';
@@ -592,7 +595,17 @@ class _DownloadsScreenState extends ConsumerState<DownloadsScreen> {
   /// `.partial`, whose path is not the filePath.
   bool _hasFinishedFile(Download d) {
     final path = d.filePath;
-    return path != null && ref.read(downloadFileExistsProvider)(path);
+    if (path == null) return false;
+    return d.outputIsDirectory
+        ? ref.read(downloadDirectoryExistsProvider)(path)
+        : ref.read(downloadFileExistsProvider)(path);
+  }
+
+  bool _canDeleteFinishedFile(Download d) => !d.isTorrent && _hasFinishedFile(d);
+
+  bool _canRetryPublication(Download d) {
+    return d.errorCode == 'torrent-destination-taken' ||
+        d.errorCode == 'torrent-publication-failed';
   }
 
   /// Deletes [items]. The saved delete action decides whether the finished
@@ -602,7 +615,7 @@ class _DownloadsScreenState extends ConsumerState<DownloadsScreen> {
   Future<void> _deleteDownloads(List<Download> items) async {
     if (items.isEmpty) return;
     var deleteFile = false;
-    if (items.any(_hasFinishedFile)) {
+    if (items.any(_canDeleteFinishedFile)) {
       final action = ref.read(downloadDeleteChoiceProvider);
       final decided = deleteFileWithoutAsking(action, hasFinishedFile: true);
       if (decided == null) {
@@ -610,6 +623,7 @@ class _DownloadsScreenState extends ConsumerState<DownloadsScreen> {
           context: context,
           count: items.length,
           fileName: items.length == 1 ? items.first.fileName : null,
+          keepTorrentFiles: items.any((item) => item.isTorrent),
         );
         if (decision == null) return;
         deleteFile = decision.deleteFile;
@@ -623,7 +637,7 @@ class _DownloadsScreenState extends ConsumerState<DownloadsScreen> {
     for (final item in items) {
       final result = await actions.deleteDownload(
         item.id,
-        deleteFile: deleteFile,
+        deleteFile: deleteFile && !item.isTorrent,
       );
       result.fold((failure) {
         if (mounted) {
@@ -851,20 +865,22 @@ class _DownloadsScreenState extends ConsumerState<DownloadsScreen> {
           // File actions first, as in IDM: Open needs the finished
           // file on disk, Show in folder only needs its path.
           if (item.state == DownloadState.completed && _hasFinishedFile(item)) {
-            entries.add(_menuItem('open', 'Open'));
+            final label = !item.isTorrent ? 'Open'
+                : item.outputIsDirectory ? 'Open folder' : 'Open file';
+            entries.add(_menuItem('open', label));
           }
-          if (item.filePath != null) {
+          if (!item.isTorrent && item.filePath != null) {
             entries.add(_menuItem('show_in_folder', 'Show in folder'));
           }
           // Priority only matters while a download can still run:
           // the scheduler reorders queued and paused jobs, and a
           // running job keeps the priority it started with.
-          if (item.state == DownloadState.queued ||
-              item.state == DownloadState.paused) {
+          if (!item.isTorrent && (item.state == DownloadState.queued ||
+              item.state == DownloadState.paused)) {
             entries.add(_prioritySubmenu(item));
           }
           // Rename and Move need the finished file on disk.
-          if (_hasFinishedFile(item)) {
+          if (_canDeleteFinishedFile(item)) {
             entries.add(_menuItem('rename', 'Rename file'));
             entries.add(_menuItem('move', 'Move to...'));
           }
@@ -879,14 +895,26 @@ class _DownloadsScreenState extends ConsumerState<DownloadsScreen> {
               entries.add(_menuItem('resume', 'Resume'));
               entries.add(_menuItem('cancel', 'Cancel'));
             case DownloadState.failed:
-              entries.add(_menuItem('retry', 'Retry'));
+              if (item.isTorrent && _canRetryPublication(item)) {
+                if (ref.read(torrentEngineProvider) != null) {
+                  entries.add(_menuItem('retry_publication', 'Retry publication…'));
+                }
+              } else {
+                entries.add(_menuItem('retry', 'Retry'));
+              }
               entries.add(_menuItem('cancel', 'Cancel'));
             case DownloadState.missing:
-              // Re-download the lost file, or drop the row.
-              entries.add(_menuItem('retry', 'Retry'));
+              // Torrent retry retains staging from a failed run; it does
+              // not recreate a removed output from a completed run.
+              if (!item.isTorrent) entries.add(_menuItem('retry', 'Retry'));
             case DownloadState.completed:
             case DownloadState.cancelled:
               break;
+          }
+          if (item.isTorrent) {
+            addDivider();
+            entries.add(_menuItem('delete', 'Remove torrent'));
+            return entries;
           }
           // Control actions above, link and tool actions below.
           addDivider();
@@ -920,7 +948,7 @@ class _DownloadsScreenState extends ConsumerState<DownloadsScreen> {
           // Destructive actions last, behind their own divider.
           addDivider();
           // Delete file only: the row stays and becomes Missing.
-          if (_hasFinishedFile(item)) {
+          if (_canDeleteFinishedFile(item)) {
             entries.add(_menuItem('delete_file', 'Delete file'));
           }
           // Every row can be deleted. When a finished file is on
@@ -1218,7 +1246,11 @@ class _DownloadsScreenState extends ConsumerState<DownloadsScreen> {
     if (action == 'export') {
       final ids = _selected.isNotEmpty ? _selected : {item.id};
       final downloads = ref.read(downloadsProvider).value ?? [];
-      final selected = downloads.where((d) => ids.contains(d.id)).toList();
+      final selected = downloads.where((d) => !d.isTorrent && ids.contains(d.id)).toList();
+      if (selected.isEmpty) {
+        _showMessage('No HTTP or stream URLs selected.');
+        return;
+      }
       final saved = await ref.read(saveFileProvider)(
         'downloads.txt',
         exportUrls(selected),
@@ -1336,6 +1368,22 @@ class _DownloadsScreenState extends ConsumerState<DownloadsScreen> {
       }, (_) {});
       return;
     }
+    if (action == 'retry_publication') {
+      final engine = ref.read(torrentEngineProvider);
+      if (engine == null) return;
+      await showTorrentPublicationDialog(
+        context: context,
+        defaultDirectory: item.filePath == null
+            ? ref.read(downloadDirectoryProvider)
+            : p.dirname(item.filePath!),
+        name: item.fileName,
+        pickDirectory: ref.read(directoryPickerProvider),
+        retry: (directory, name) => engine.retryTorrentPublication(
+          item.id, directory: directory, name: name,
+        ),
+      );
+      return;
+    }
     if (action == 'open' || action == 'show_in_folder') {
       final opener = ref.read(fileOpenerProvider);
       try {
@@ -1419,7 +1467,13 @@ class _DownloadsScreenState extends ConsumerState<DownloadsScreen> {
       color: colorScheme.surface,
       child: Row(
         children: [
-          _buildGlobalToggle(),
+          Tooltip(
+            message: ref.watch(torrentEngineProvider) == null
+                ? 'Snail Mode limits HTTP and stream downloads.'
+                : 'Snail Mode limits HTTP and stream downloads only. '
+                  'Torrents use a separate queue with one active download.',
+            child: _buildGlobalToggle(),
+          ),
           const SizedBox(width: AppSpacing.s4),
           Icon(
             Icons.arrow_downward,
@@ -1573,7 +1627,8 @@ class _DownloadsScreenState extends ConsumerState<DownloadsScreen> {
       final text = data?.text?.trim();
       if (text == null || text.isEmpty) return null;
       final uri = Uri.tryParse(text);
-      if (uri == null || !(uri.scheme == 'http' || uri.scheme == 'https')) {
+      if (uri == null || !(uri.scheme == 'http' || uri.scheme == 'https' ||
+          uri.scheme == 'magnet')) {
         return null;
       }
       return text;
@@ -1587,14 +1642,33 @@ class _DownloadsScreenState extends ConsumerState<DownloadsScreen> {
   /// size); a failed probe stays in this dialog with the error inline,
   /// a successful one opens the New download dialog.
   Future<void> _showAddDialog() async {
-    final initial = await _readClipboardUrl();
-    if (!mounted) return;
-    final probe = await showDialog<ProbeResult>(
-      context: context,
-      builder: (context) => _AddDownloadDialog(initialUrl: initial),
-    );
-    if (probe == null || !mounted) return;
-    await _showNewDownload(probe);
+    final release = ref.read(downloadPromptSlotProvider).tryReserve();
+    if (release == null) return;
+    try {
+      final initial = await _readClipboardUrl();
+      if (!mounted) return;
+      final torrents = ref.read(torrentEngineProvider);
+      final input = await showDialog<_AddInput>(
+        context: context,
+        builder: (_) => _AddDownloadDialog(initialUrl: initial, torrentsEnabled: torrents != null),
+      );
+      if (!mounted || input == null) return;
+      switch (input) {
+        case _HttpInput(:final probe):
+          await _showNewDownload(probe);
+        case _TorrentInput(:final magnet, :final file):
+          if (torrents == null) return;
+          final defaultDirectory = ref.read(downloadDirectoryProvider);
+          final directory = await showTorrentDialog(context: context, engine: torrents,
+            defaultDirectory: defaultDirectory, pickDirectory: ref.read(directoryPickerProvider),
+            initialMagnet: magnet, initialFile: file, readFile: ref.read(readTorrentFileProvider));
+          if (mounted && directory != null) {
+            ref.read(rememberDownloadDirectoryProvider)(directory, defaultDirectory: defaultDirectory);
+          }
+      }
+    } finally {
+      release();
+    }
   }
 
   /// Step 2 of the Add download flow: the save location, file name
@@ -1714,9 +1788,10 @@ class _DownloadsScreenState extends ConsumerState<DownloadsScreen> {
     await _addDownloads(parseUrlList(text));
   }
 
-  /// Exports every download's URL, one per line, to a picked file.
+  /// Exports HTTP and stream URLs, one per line, to a picked file.
   Future<void> _exportAllDownloads() async {
-    final downloads = ref.read(downloadsProvider).value ?? const [];
+    final downloads = (ref.read(downloadsProvider).value ?? const <Download>[])
+        .where((download) => !download.isTorrent).toList();
     final saved = await ref.read(saveFileProvider)(
       'downloads.txt',
       exportUrls(downloads),
@@ -1789,14 +1864,28 @@ class _DownloadsScreenState extends ConsumerState<DownloadsScreen> {
 /// taps the menu items by their labels.
 enum _SelectBy { all, downloadsOnly, uploadsOnly, completed, stopped }
 
+sealed class _AddInput {}
+
+final class _HttpInput extends _AddInput {
+  _HttpInput(this.probe);
+  final ProbeResult probe;
+}
+
+final class _TorrentInput extends _AddInput {
+  _TorrentInput({this.magnet, this.file});
+  final String? magnet;
+  final String? file;
+}
+
 /// Step 1 of the Add download flow: the URL field. The dialog owns its
 /// [TextEditingController], so it is disposed with the dialog route
 /// (after the exit animation), never while the field is still mounted.
 class _AddDownloadDialog extends ConsumerStatefulWidget {
-  const _AddDownloadDialog({required this.initialUrl});
+  const _AddDownloadDialog({required this.initialUrl, required this.torrentsEnabled});
 
   /// The URL prefilled from the clipboard, if it held one.
   final String? initialUrl;
+  final bool torrentsEnabled;
 
   @override
   ConsumerState<_AddDownloadDialog> createState() => _AddDownloadDialogState();
@@ -1806,6 +1895,9 @@ class _AddDownloadDialogState extends ConsumerState<_AddDownloadDialog> {
   late final TextEditingController _controller;
   String? _error;
   var _probing = false;
+  var _picking = false;
+
+  bool get _activeRoute => mounted && ModalRoute.of(context)?.isCurrent == true;
 
   @override
   void initState() {
@@ -1825,8 +1917,31 @@ class _AddDownloadDialogState extends ConsumerState<_AddDownloadDialog> {
     super.dispose();
   }
 
+  Future<void> _pickTorrent() async {
+    if (_picking || _probing) return;
+    setState(() => _picking = true);
+    try {
+      final file = await ref.read(pickTorrentFileProvider)();
+      if (!mounted || !_activeRoute || file == null) return;
+      Navigator.of(context).pop(_TorrentInput(file: file));
+    } catch (_) {
+      if (_activeRoute) setState(() => _error = 'Could not open the .torrent file picker.');
+    } finally {
+      if (_activeRoute) setState(() => _picking = false);
+    }
+  }
+
   Future<void> _probe() async {
+    if (_probing || _picking) return;
     final url = _controller.text.trim();
+    if (url.toLowerCase().startsWith('magnet:')) {
+      if (widget.torrentsEnabled) {
+        Navigator.of(context).pop(_TorrentInput(magnet: url));
+      } else {
+        setState(() => _error = 'Torrent downloads are not available on this platform.');
+      }
+      return;
+    }
     setState(() {
       _probing = true;
       _error = null;
@@ -1840,13 +1955,13 @@ class _AddDownloadDialogState extends ConsumerState<_AddDownloadDialog> {
       // disabled: show it and let the user retry.
       result = Left(UnexpectedFailure(e.toString()));
     }
-    if (!mounted) return;
+    if (!_activeRoute) return;
     result.fold(
       (failure) => setState(() {
         _probing = false;
         _error = failure.message;
       }),
-      (probe) => Navigator.of(context).pop(probe),
+      (probe) => Navigator.of(context).pop(_HttpInput(probe)),
     );
   }
 
@@ -1860,9 +1975,12 @@ class _AddDownloadDialogState extends ConsumerState<_AddDownloadDialog> {
           label: 'Cancel',
           onPressed: () => Navigator.of(context).pop(),
         ),
+        if (widget.torrentsEnabled)
+          PdmDialogButton.secondary(label: 'Open .torrent',
+            onPressed: _probing || _picking ? null : _pickTorrent),
         PdmDialogButton.primary(
           label: 'OK',
-          onPressed: _probing || _controller.text.trim().isEmpty
+          onPressed: _probing || _picking || _controller.text.trim().isEmpty
               ? null
               : _probe,
         ),
@@ -1875,7 +1993,7 @@ class _AddDownloadDialogState extends ConsumerState<_AddDownloadDialog> {
             controller: _controller,
             style: AppTextSize.xs.textStyle(),
             decoration: InputDecoration(
-              hintText: 'https://...',
+              hintText: widget.torrentsEnabled ? 'https://… or magnet:…' : 'https://...',
               hintStyle: AppTextSize.xs.textStyle(),
               contentPadding: const EdgeInsets.symmetric(
                 horizontal: AppSpacing.s3,

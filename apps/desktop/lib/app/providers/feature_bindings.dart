@@ -32,6 +32,11 @@ List<Override> featureBindings({
     downloadRepositoryProvider.overrideWith(
       (ref) => DownloadRepositoryImpl(ref.watch(downloadDatasourceProvider)),
     ),
+  if (downloadRepository == null)
+    torrentEngineProvider.overrideWith((ref) {
+      final engine = ref.watch(downloadDatasourceProvider).engine;
+      return engine.config.enableTorrents ? engine : null;
+    }),
   downloadDirectoryProvider.overrideWith(
     (ref) => ref.watch(effectiveDownloadDirectoryProvider),
   ),

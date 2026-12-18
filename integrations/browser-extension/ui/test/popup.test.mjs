@@ -39,13 +39,35 @@ function choose(select, value) {
 
 test('Settings opens the browser options tab without loading inline controls', async () => {
   const view = await mount();
-  expect(view.messages.map(({type}) => type)).toEqual(['intercept.get', 'media.list', 'ytdlp.probe']);
+  expect(view.messages.map(({type}) => type)).toEqual(['intercept.get', 'media.list', 'ytdlp.probe', 'torrent.list']);
   view.find('#open-settings').click();
   expect(view.calls.options).toBe(1);
   expect(view.find('form, input, details')).toBeNull();
   app.unmount();
   app = null;
   expect(view.listeners.size).toBe(0);
+});
+
+test('torrent popup sends only an opaque token and never renders raw torrent data', async () => {
+  const magnet = 'magnet:?xt=urn:btih:secret';
+  let finish;
+  const view = await mount({handlers: {
+    'torrent.list': (done) => done({items: [{token: 'a'.repeat(32), name: magnet, magnet}]}),
+    'torrent.open': (done) => { finish = done; },
+  }});
+  expect(view.root.textContent).toContain('Torrent links');
+  expect(view.root.innerHTML).not.toContain(magnet);
+  expect(view.messages.some(({type}) => type === 'torrent.open')).toBe(false);
+  const action = view.find('#torrent-list button');
+  action.click();
+  expect(view.messages.at(-1)).toEqual({type: 'torrent.open', token: 'a'.repeat(32)});
+  await settle();
+  expect(action.disabled).toBe(true);
+  finish({ok: false, code: 'torrent-outcome-unknown', message: magnet});
+  await settle();
+  expect(view.root.textContent).toContain('PDM did not confirm');
+  expect(view.root.innerHTML).not.toContain(magnet);
+  expect(action.disabled).toBe(true);
 });
 
 test('stream title is text, captured URL stays private, and selection survives refresh', async () => {

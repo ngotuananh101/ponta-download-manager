@@ -31,6 +31,7 @@ Future<DeleteDownloadDecision?> showDeleteDownloadDialog({
   required BuildContext context,
   required int count,
   String? fileName,
+  bool keepTorrentFiles = false,
 }) {
   // Keeping the file is the safe default: it never destroys data the
   // user may still want.
@@ -63,6 +64,9 @@ Future<DeleteDownloadDecision?> showDeleteDownloadDialog({
                   : 'Delete $count downloads?',
               style: AppTextSize.xs.textStyle(),
             ),
+            if (keepTorrentFiles)
+              Text('Published torrent files will be kept.',
+                style: AppTextSize.xs.textStyle()),
             CheckboxListTile(
               title: Text(
                 single

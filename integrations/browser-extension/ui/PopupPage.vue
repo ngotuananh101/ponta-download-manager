@@ -3,9 +3,11 @@ import {computed, ref} from 'vue';
 import DownloadAction from './DownloadAction.vue';
 import {formatBadge, formatLabel} from './probeFormats.mjs';
 import {usePopupMedia} from './usePopupMedia.mjs';
+import {usePopupTorrents} from './usePopupTorrents.mjs';
 
 const {chromeApi} = defineProps({chromeApi: {type: Object, required: true}});
 const {rows, formats, mediaPending, mediaError, pageProbe, busy, requestQualities, downloadMedia, downloadFormat} = usePopupMedia(chromeApi);
+const {torrentRows, openTorrent} = usePopupTorrents(chromeApi);
 const count = computed(() => rows.value.length + formats.value.length);
 const settingsError = ref(false);
 const isNetwork = (item) => item.source === 'network';
@@ -43,7 +45,22 @@ function openSettings() {
     </header>
     <p v-if="settingsError" role="alert" class="status error">Could not open Settings. Try again from the browser’s extension menu.</p>
 
-    <section class="media" aria-labelledby="media-heading">
+    <div class="media">
+      <section v-if="torrentRows.length" class="torrents" aria-labelledby="torrent-heading">
+        <div class="section-heading"><h1 id="torrent-heading">Torrent links</h1></div>
+        <ul id="torrent-list" class="cards">
+          <li v-for="(row, i) in torrentRows" :key="row.token" class="card">
+            <h2 class="title">Torrent link {{ i + 1 }}</h2>
+            <div class="actions">
+              <button type="button" class="button" :disabled="row.pending || row.closed" @click="openTorrent(row)">
+                {{ row.pending ? 'Opening…' : 'Open in PDM' }}
+              </button>
+              <output v-if="row.detail" class="feedback" role="status">{{ row.detail }}</output>
+            </div>
+          </li>
+        </ul>
+      </section>
+      <section aria-labelledby="media-heading">
       <div class="section-heading">
         <h1 id="media-heading">Media on this tab</h1>
         <span v-if="count" class="count">{{ count }} {{ count === 1 ? 'item' : 'items' }}</span>
@@ -96,7 +113,8 @@ function openSettings() {
         <h2>No media found</h2>
         <output class="muted">Start playback and check again.</output>
       </div>
-    </section>
+      </section>
+    </div>
   </main>
 </template>
 
@@ -114,6 +132,7 @@ function openSettings() {
 .count { flex: none; font-size: 11px; color: var(--muted); padding: 2px 8px; background: var(--raised); border-radius: 20px; }
 .status { display: block; padding: 0 16px; margin: 8px 0; font-size: 12px; }
 .media .status { padding: 0; }
+.torrents { margin-bottom: 16px; }
 .scan-dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--accent); margin-right: 5px; }
 .probe-title { font-weight: 650; color: var(--muted); margin: 8px 0; }
 .cards { display: grid; gap: 9px; padding: 0; margin: 0; list-style: none; }

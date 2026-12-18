@@ -52,6 +52,30 @@ void main() {
     expect(download.errorMessage, 'Not Found');
   });
 
+  test('completed multi-file torrent needs an existing directory', () {
+    final dir = Directory.systemTemp.createTempSync('pdm-torrent-output-');
+    addTearDown(() => dir.deleteSync(recursive: true));
+    final folder = Directory('${dir.path}/collection')..createSync();
+    final file = File('${dir.path}/not-a-folder')..writeAsStringSync('fixture');
+    final info = DownloadInfo(
+      id: 'torrent-1',
+      url: '',
+      fileName: 'collection',
+      status: DownloadStatus.completed,
+      downloadedBytes: 7,
+      totalBytes: 7,
+      sourceKind: DownloadSourceKind.torrent,
+      outputIsDirectory: true,
+      filePath: folder.path,
+    );
+
+    expect(downloadFromInfo(info).state, DownloadState.completed);
+    expect(
+      downloadFromInfo(info.copyWith(filePath: file.path)).state,
+      DownloadState.missing,
+    );
+  });
+
   test('downloadFromInfo leaves createdAt null when the info has none', () {
     const info = DownloadInfo(
       id: 'dl-1',

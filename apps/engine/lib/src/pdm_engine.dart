@@ -1,6 +1,8 @@
 import 'dart:async';
+import 'dart:ffi' show Abi;
 import 'dart:io';
 import 'dart:math';
+import 'dart:typed_data';
 
 import 'package:download_api/download_api.dart';
 import 'package:download_integrity/download_integrity.dart';
@@ -16,6 +18,9 @@ import 'package:path/path.dart' as p;
 
 import 'engine_config.dart';
 import 'file_naming.dart';
+import 'torrent/dtorrent_backend.dart';
+import 'torrent/torrent_backend.dart';
+import 'torrent/torrent_jobs.dart';
 
 final _log = Logger('PdmEngine');
 
@@ -57,7 +62,7 @@ class _CachedProbe {
 /// the scheduler, the SQLite checkpoint store and the bandwidth
 /// limiter. Created with [PdmEngine.open]; shut down with [dispose].
 class PdmEngine
-    implements DownloadEngine, DownloadHandoffEngine, StreamProbeEngine {
+    implements DownloadEngine, DownloadHandoffEngine, StreamProbeEngine, TorrentEngine {
   PdmEngine._({
     required EngineConfig config,
     required DownloadStore store,
@@ -87,6 +92,7 @@ class PdmEngine
     ExternalTools? externalTools,
     Future<ExternalTools> Function()? resolveExternalTools,
     YtDlpDownloader? ytDlpDownloader,
+    TorrentBackend? torrentBackend,
   }) {
     final dbPath = databasePath ?? defaultDatabasePath();
     final ownership = dbPath == ':memory:'
@@ -100,6 +106,7 @@ class PdmEngine
         externalTools: externalTools,
         resolveExternalTools: resolveExternalTools,
         ytDlpDownloader: ytDlpDownloader,
+        torrentBackend: torrentBackend,
       );
     } catch (_) {
       ownership?.close();
@@ -114,6 +121,7 @@ class PdmEngine
     ExternalTools? externalTools,
     Future<ExternalTools> Function()? resolveExternalTools,
     YtDlpDownloader? ytDlpDownloader,
+    TorrentBackend? torrentBackend,
   }) {
     final store = databaseOwnership == null
         ? DownloadStore.inMemory()
@@ -141,17 +149,61 @@ class PdmEngine
     engine._schedulerSub = engine._scheduler.events.listen(
       engine._onSchedulerEvent,
     );
+    if (config.enableTorrents && supportsTorrents) {
+      engine._torrents = TorrentJobs(
+        store, torrentBackend ?? DTorrentBackend(), engine._infoFromRecord, engine._events.add,
+      );
+    }
     engine._recover();
+    engine._torrents?.recover();
     return engine;
   }
 
   EngineConfig get config => _config;
   late EngineConfig _config;
 
+  /// Torrent staging requires descriptor-relative directory operations.
+  static bool get supportsTorrents => Platform.isLinux && Abi.current() == Abi.linuxX64;
+
+  TorrentJobs? _torrents;
+
+  TorrentJobs get _torrentJobs {
+    _throwIfDisposed();
+    return _torrents ?? (throw const DownloadError(
+      'torrent-disabled', 'Torrent downloads are not enabled in this engine.',
+    ));
+  }
+
+  @override
+  Future<TorrentDraft> prepareMagnet(String magnet, {required Future<void> cancelled}) async =>
+      _torrentJobs.prepareMagnet(magnet, cancelled: cancelled);
+
+  @override
+  Future<TorrentDraft> prepareTorrentFile(Uint8List bytes) async =>
+      _torrentJobs.prepareTorrentFile(bytes);
+
+  @override
+  Future<void> discardTorrentDraft(String draftId) async => _torrentJobs.discardDraft(draftId);
+
+  @override
+  Future<DownloadInfo> createTorrent({required String draftId, required Set<int> selected,
+      required String directory}) async =>
+      _torrentJobs.create(draftId: draftId, selected: selected, directory: directory);
+
+  @override
+  Future<void> retryTorrentPublication(String id, {required String directory, required String name}) async {
+    final jobs = _torrentJobs;
+    if (!_isTorrent(id)) throw const DownloadError('torrent-not-found', 'Torrent download not found.');
+    await jobs.retry(id, directory: directory, name: name);
+  }
+
   /// Applies defaults without recreating the engine or interrupting transfers.
   /// Existing records retain their destination and connection count.
   void updateConfig(EngineConfig value) {
     _throwIfDisposed();
+    if (value.enableTorrents != _config.enableTorrents) {
+      throw ArgumentError('Torrent activation can only change when opening the engine');
+    }
     if (value.maxConcurrentDownloads < 1 ||
         value.maxConnectionsPerDownload < 1 ||
         value.downloadDirectory.trim().isEmpty) {
@@ -1011,6 +1063,7 @@ class PdmEngine
         _discardPublicationWitness(id);
         continue;
       }
+      if (_isTorrent(id)) continue;
       final target = File(publication.destinationPath);
       try {
         final media =
@@ -1462,6 +1515,7 @@ class PdmEngine
 
   @override
   Future<void> pauseDownload(String downloadId) async {
+    if (_isTorrent(downloadId)) return _torrentJobs.pause(downloadId);
     final record = _store.getDownload(downloadId);
     // Only a queued or downloading download can be paused. Pausing a
     // terminal download (completed/failed/cancelled) or an already
@@ -1513,7 +1567,8 @@ class PdmEngine
   }
 
   @override
-  Future<void> resumeDownload(String downloadId) {
+  Future<void> resumeDownload(String downloadId) async {
+    if (_isTorrent(downloadId)) return _torrentJobs.resume(downloadId);
     final record = _store.getDownload(downloadId);
     return record != null && _isYtDlpDownload(record)
         ? _withExternalOperation(() => _resumeDownload(downloadId))
@@ -1574,6 +1629,7 @@ class PdmEngine
 
   @override
   Future<void> cancelDownload(String downloadId) async {
+    if (_isTorrent(downloadId)) return _torrentJobs.cancel(downloadId);
     final record = _store.getDownload(downloadId);
     // A completed or cancelled download is not cancelled again: there is
     // nothing to stop and the status is already what cancel means. A
@@ -1680,7 +1736,8 @@ class PdmEngine
   }
 
   @override
-  Future<void> retryDownload(String downloadId) {
+  Future<void> retryDownload(String downloadId) async {
+    if (_isTorrent(downloadId)) return _torrentJobs.retry(downloadId);
     final record = _store.getDownload(downloadId);
     return record != null && _isYtDlpDownload(record)
         ? _withExternalOperation(() => _retryDownload(downloadId))
@@ -1827,7 +1884,11 @@ class PdmEngine
   }
 
   @override
-  Future<void> deleteDownload(String downloadId, {bool deleteFile = false}) {
+  Future<void> deleteDownload(String downloadId, {bool deleteFile = false}) async {
+    if (_isTorrent(downloadId)) {
+      if (deleteFile) _rejectTorrentAction(downloadId);
+      return _torrentJobs.remove(downloadId);
+    }
     final record = _store.getDownload(downloadId);
     return record != null && _isYtDlpDownload(record)
         ? _withExternalOperation(
@@ -1915,7 +1976,8 @@ class PdmEngine
   }
 
   @override
-  Future<void> deleteFile(String downloadId) {
+  Future<void> deleteFile(String downloadId) async {
+    _rejectTorrentAction(downloadId);
     final record = _store.getDownload(downloadId);
     return record != null && _isYtDlpDownload(record)
         ? _withExternalOperation(() => _deleteFile(downloadId))
@@ -1954,6 +2016,7 @@ class PdmEngine
 
   @override
   Future<void> renameFile(String downloadId, String newFileName) async {
+    _rejectTorrentAction(downloadId);
     if (newFileName.isEmpty || p.basename(newFileName) != newFileName) {
       throw const DownloadError(
         'invalid-name',
@@ -1978,6 +2041,7 @@ class PdmEngine
 
   @override
   Future<void> moveFile(String downloadId, String directory) async {
+    _rejectTorrentAction(downloadId);
     final record = _store.getDownload(downloadId);
     if (record == null) {
       return;
@@ -2039,6 +2103,7 @@ class PdmEngine
 
   @override
   Future<void> changeUrl(String downloadId, String url) async {
+    _rejectTorrentAction(downloadId);
     final uri = Uri.tryParse(url);
     if (uri == null ||
         uri.host.isEmpty ||
@@ -2080,6 +2145,7 @@ class PdmEngine
 
   @override
   Future<void> addMirror(String downloadId, String url) async {
+    _rejectTorrentAction(downloadId);
     final uri = Uri.tryParse(url);
     if (uri == null ||
         uri.host.isEmpty ||
@@ -2097,6 +2163,7 @@ class PdmEngine
 
   @override
   Future<void> addTag(String downloadId, String tag) async {
+    _rejectTorrentAction(downloadId);
     final trimmed = tag.trim();
     if (trimmed.isEmpty) {
       throw const DownloadError('invalid-tag', 'A tag cannot be empty.');
@@ -2109,6 +2176,7 @@ class PdmEngine
 
   @override
   Future<void> removeTag(String downloadId, String tag) async {
+    _rejectTorrentAction(downloadId);
     final trimmed = tag.trim();
     if (trimmed.isEmpty) {
       throw const DownloadError('invalid-tag', 'A tag cannot be empty.');
@@ -2123,6 +2191,7 @@ class PdmEngine
 
   @override
   Future<UpdateCheckResult> checkForUpdate(String downloadId) async {
+    _rejectTorrentAction(downloadId);
     final record = _store.getDownload(downloadId);
     if (record == null) {
       throw const DownloadError('not-found', 'Download not found');
@@ -2165,6 +2234,7 @@ class PdmEngine
 
   @override
   Future<IntegrityResult> verifyFile(String downloadId) async {
+    _rejectTorrentAction(downloadId);
     final record = _store.getDownload(downloadId);
     if (record == null) {
       throw const DownloadError('not-found', 'Download not found');
@@ -2177,6 +2247,7 @@ class PdmEngine
 
   @override
   Future<void> setPriority(String downloadId, int priority) async {
+    _rejectTorrentAction(downloadId);
     _scheduler.setPriority(downloadId, priority);
     final record = _store.getDownload(downloadId);
     if (record != null) {
@@ -2194,6 +2265,7 @@ class PdmEngine
     String downloadId,
     int? bytesPerSecond,
   ) async {
+    _rejectTorrentAction(downloadId);
     _limiter.setDownloadLimit(downloadId, bytesPerSecond);
   }
 
@@ -2204,6 +2276,7 @@ class PdmEngine
 
   @override
   Future<List<DownloadSegment>> getSegments(String downloadId) async {
+    if (_isTorrent(downloadId)) return [];
     final record = _store.getDownload(downloadId);
     if (record == null) {
       return [];
@@ -2246,12 +2319,14 @@ class PdmEngine
         .toList();
   }
 
-  Future<void> dispose() async {
-    if (_disposed) {
-      return;
-    }
+  Future<void>? _disposing;
+
+  Future<void> dispose() => _disposing ??= _dispose();
+
+  Future<void> _dispose() async {
     _disposed = true;
     _writer.beginShutdown();
+    await _torrents?.shutdown();
     await _ytDlp?.shutdown();
     // Cancel ordinary subscriptions. A pending delete already removed
     // its row, but still needs the terminal event or stream closure even
@@ -2486,10 +2561,12 @@ class PdmEngine
     // a queued/downloading one is resumed through the downloader
     // (yt-dlp resumes from its partial when present). Terminal
     // records are left alone.
-    final ytDlpRecords = _store.listNonTerminal().where(_isYtDlpDownload);
-    final nativeDecisions = Recovery(
-      _store,
-    ).reconcile(include: (record) => !_isYtDlpDownload(record));
+    final ytDlpRecords = _store.listNonTerminal().where(
+      (record) => !_isTorrent(record.id) && _isYtDlpDownload(record),
+    );
+    final nativeDecisions = Recovery(_store).reconcile(
+      include: (record) => !_isTorrent(record.id) && !_isYtDlpDownload(record),
+    );
     for (final record in ytDlpRecords) {
       final paused = record.status == DownloadStatus.paused;
       if (record.status == DownloadStatus.completed ||
@@ -2671,10 +2748,27 @@ class PdmEngine
     }
   }
 
+  bool _isTorrent(String id) => _store.torrentOutputIsDirectory(id) != null;
+
+  void _rejectTorrentAction(String id) {
+    _throwIfDisposed();
+    if (_isTorrent(id)) {
+      throw const DownloadError(
+        'torrent-action-unavailable',
+        'This action is not available for torrent downloads.',
+      );
+    }
+  }
+
   DownloadInfo _infoFromRecord(DownloadRecord record) {
+    final torrentDirectory = _store.torrentOutputIsDirectory(record.id);
     return DownloadInfo(
       id: record.id,
-      url: record.url,
+      url: torrentDirectory == null ? record.url : '',
+      sourceKind: torrentDirectory == null
+          ? DownloadSourceKind.http
+          : DownloadSourceKind.torrent,
+      outputIsDirectory: torrentDirectory ?? false,
       fileName: record.fileName,
       status: record.status,
       downloadedBytes: record.downloadedBytes,

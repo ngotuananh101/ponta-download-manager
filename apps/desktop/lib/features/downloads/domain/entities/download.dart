@@ -23,7 +23,10 @@ class Download extends Equatable {
     this.bytesPerSecond = 0,
     this.createdAt,
     this.filePath,
+    this.errorCode,
     this.errorMessage,
+    this.isTorrent = false,
+    this.outputIsDirectory = false,
     this.priority = 0,
     this.tags = const [],
   });
@@ -49,6 +52,9 @@ class Download extends Equatable {
   /// ffmpeg/yt-dlp are missing for a stream). Null unless the
   /// download is failed. Shown as a tooltip on the Status cell.
   final String? errorMessage;
+  final String? errorCode;
+  final bool isTorrent;
+  final bool outputIsDirectory;
 
   /// Queue priority. Higher runs first; 0 is the default (normal).
   /// Shown as high / normal / low on the details panel's GENERAL tab.
@@ -70,6 +76,7 @@ class Download extends Equatable {
     int? bytesPerSecond,
     DateTime? createdAt,
     String? filePath,
+    String? errorCode,
     String? errorMessage,
     int? priority,
     List<String>? tags,
@@ -85,9 +92,10 @@ class Download extends Equatable {
       bytesPerSecond: bytesPerSecond ?? this.bytesPerSecond,
       createdAt: createdAt ?? this.createdAt,
       filePath: filePath ?? this.filePath,
-      errorMessage: clearErrorMessage
-          ? null
-          : errorMessage ?? this.errorMessage,
+      errorCode: clearErrorMessage ? null : errorCode ?? this.errorCode,
+      errorMessage: clearErrorMessage ? null : errorMessage ?? this.errorMessage,
+      isTorrent: isTorrent,
+      outputIsDirectory: outputIsDirectory,
       priority: priority ?? this.priority,
       tags: tags ?? this.tags,
     );
@@ -104,7 +112,10 @@ class Download extends Equatable {
     bytesPerSecond,
     createdAt,
     filePath,
+    errorCode,
     errorMessage,
+    isTorrent,
+    outputIsDirectory,
     priority,
     tags,
   ];

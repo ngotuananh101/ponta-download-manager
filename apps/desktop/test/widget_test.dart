@@ -10,13 +10,18 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:fpdart/fpdart.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:mocktail/mocktail.dart';
+import 'package:nativeapi/nativeapi.dart' as native;
 import 'package:path/path.dart' as p;
 import 'package:pdm/features/settings/providers/settings_dependencies.dart';
 import 'package:pdm/app/app.dart';
 import 'package:pdm/app/providers/feature_bindings.dart';
+import 'package:pdm/app/torrent_prompt_coordinator.dart';
+import 'package:pdm/app/window_service.dart';
+import 'package:pdm/core/services/window_api.dart';
 import 'package:pdm/app/snail_icon.dart';
 import 'package:pdm/core/error/failures.dart';
 import 'package:pdm/features/settings/data/json_settings_repository.dart';
+import 'package:pdm/features/downloads/data/datasources/engine_download_datasource.dart';
 import 'package:pdm/features/downloads/data/services/file_opener.dart';
 import 'package:pdm/features/downloads/domain/entities/download.dart';
 import 'package:pdm/features/downloads/domain/repositories/download_repository.dart';
@@ -24,14 +29,27 @@ import 'package:pdm/features/downloads/presentation/download_details_panel.dart'
 import 'package:pdm/features/downloads/presentation/downloads_filtering.dart';
 import 'package:pdm/features/downloads/presentation/providers/download_state.dart';
 import 'package:pdm/core/providers/file_dialog_providers.dart';
+import 'package:pdm/core/providers/download_prompt_provider.dart';
 import 'package:pdm/features/downloads/providers/download_providers.dart';
 import 'package:pdm/features/settings/presentation/providers/external_tools_controller.dart';
 import 'package:pdm/features/settings/domain/browser_integration_snapshot.dart';
 import 'package:pdm/features/settings/presentation/providers/browser_integration_status.dart';
 import 'package:pdm/features/settings/presentation/settings_screen.dart';
 import 'package:pdm/shared/widgets/pdm_dialog.dart';
+import 'package:pdm_engine/pdm_engine.dart';
 
 class MockDownloadRepository extends Mock implements DownloadRepository {}
+
+class MockTorrentEngine extends Mock implements TorrentEngine {}
+
+class MockPdmEngine extends Mock implements PdmEngine {}
+
+class _Window extends Mock implements native.Window {}
+
+class _TraylessWindowService extends WindowService {
+  @override
+  Future<void> build() async {}
+}
 
 const _download = Download(
   id: 'dl-1',
@@ -54,7 +72,9 @@ const _queuedDownload = Download(
 
 Widget app({
   List<Download> downloads = const [_download],
+  Stream<List<Download>>? downloadEvents,
   MockDownloadRepository? actions,
+  TorrentEngine? torrentEngine,
   String? settingsPath,
   FileOpener? fileOpener,
   Future<String?> Function()? directoryPicker,
@@ -66,9 +86,14 @@ Widget app({
 }) {
   return ProviderScope(
     overrides: [
-      ...featureBindings(downloadRepository: actions, quitApp: quitApp),
+      ...featureBindings(
+        downloadRepository: actions ?? MockDownloadRepository(),
+        quitApp: quitApp,
+      ),
+      if (torrentEngine != null) torrentEngineProvider.overrideWithValue(torrentEngine),
+      windowServiceProvider.overrideWith(_TraylessWindowService.new),
       externalToolsStartupCheckProvider.overrideWith((ref) async {}),
-      downloadsProvider.overrideWith((ref) => Stream.value(downloads)),
+      downloadsProvider.overrideWith((ref) => downloadEvents ?? Stream.value(downloads)),
       if (settingsPath != null)
         settingsFilePathProvider.overrideWithValue(settingsPath),
       if (fileOpener != null)
@@ -97,7 +122,9 @@ Widget app({
 Future<void> pumpApp(
   WidgetTester tester, {
   List<Download> downloads = const [_download],
+  Stream<List<Download>>? downloadEvents,
   MockDownloadRepository? actions,
+  TorrentEngine? torrentEngine,
   String? settingsPath,
   FileOpener? fileOpener,
   Future<String?> Function()? directoryPicker,
@@ -115,7 +142,9 @@ Future<void> pumpApp(
   await tester.pumpWidget(
     app(
       downloads: downloads,
+      downloadEvents: downloadEvents,
       actions: actions,
+      torrentEngine: torrentEngine,
       settingsPath: settingsPath,
       fileOpener: fileOpener,
       directoryPicker: directoryPicker,
@@ -239,6 +268,181 @@ void stubProbe(MockDownloadRepository actions) {
 }
 
 void main() {
+  testWidgets('browser offer opens one prompt without requesting metadata', (tester) async {
+    final engine = MockTorrentEngine();
+    await pumpApp(tester, torrentEngine: engine);
+    final container = ProviderScope.containerOf(tester.element(find.byType(PdmApp)));
+    final coordinator = container.read(torrentPromptCoordinatorProvider);
+    final id = 't1:${DateTime.now().millisecondsSinceEpoch}:0123456789abcdef0123456789abcdef';
+    const magnet = 'magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567';
+    await coordinator.offer(id, magnet);
+    await coordinator.offer(id, magnet);
+    await tester.pumpAndSettle();
+    expect(find.text('Get file list'), findsOneWidget);
+    expect(find.text(magnet), findsOneWidget);
+    expect(container.read(downloadPromptSlotProvider).tryReserve(), isNull);
+    verifyZeroInteractions(engine);
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    container.read(downloadPromptSlotProvider).tryReserve()!();
+  });
+
+  testWidgets('browser offer restores the adopted window, not the foreground window', (tester) async {
+    final owned = _Window();
+    final foreground = _Window();
+    for (final window in [owned, foreground]) {
+      when(() => window.isMaximized).thenReturn(true);
+      when(() => window.isMinimized).thenReturn(true);
+      when(() => window.addListener(any())).thenReturn(1);
+      when(() => window.removeListener(any())).thenReturn(true);
+    }
+    final previous = debugSetCurrentWindowResolver(() => foreground);
+    addTearDown(() => debugSetCurrentWindowResolver(previous));
+    await initializeRunnerWindow(readHandle: () async => 1, wrapHandle: (_) => owned);
+    await pumpApp(tester, torrentEngine: MockTorrentEngine());
+    final container = ProviderScope.containerOf(tester.element(find.byType(PdmApp)));
+    final coordinator = container.read(torrentPromptCoordinatorProvider);
+    final id = 't1:${DateTime.now().millisecondsSinceEpoch}:0123456789abcdef0123456789abcdef';
+    const magnet = 'magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567';
+    await coordinator.offer(id, magnet);
+    await coordinator.offer(id, magnet);
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.pumpAndSettle();
+    expect(find.text('Get file list'), findsOneWidget);
+    verifyInOrder([() => owned.restore(), () => owned.show(), () => owned.focus()]);
+    verifyNever(() => owned.show());
+    verifyZeroInteractions(foreground);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('Add download routes pasted magnets before the HTTP probe', (tester) async {
+    final actions = MockDownloadRepository();
+    final torrents = MockTorrentEngine();
+    const magnet = 'MAGNET:?xt=urn:btih:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+    mockClipboard(tester, null);
+    await pumpApp(tester, actions: actions, torrentEngine: torrents);
+    await tester.tap(find.text('Add download'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField).last, magnet);
+    await tester.pump();
+    await tester.tap(find.text('OK'));
+    await tester.pumpAndSettle();
+    expect(find.text('Add torrent'), findsOneWidget);
+    expect(find.text('Get file list'), findsOneWidget);
+    verifyNever(() => actions.probeUrl(any()));
+    verifyZeroInteractions(torrents);
+  });
+
+  testWidgets('Add download waits for an existing foreground prompt to close', (tester) async {
+    mockClipboard(tester, null);
+    await pumpApp(tester);
+    final container = ProviderScope.containerOf(tester.element(find.byType(PdmApp)));
+    final release = container.read(downloadPromptSlotProvider).tryReserve()!;
+    await tester.tap(find.text('Add download'));
+    await tester.pumpAndSettle();
+    expect(find.text('Cancel'), findsNothing);
+    release();
+    await tester.tap(find.text('Add download'));
+    await tester.pumpAndSettle();
+    expect(find.text('Cancel'), findsOneWidget);
+  });
+
+  testWidgets('Open .torrent in Add uses local metadata without probing a URL', (tester) async {
+    final actions = MockDownloadRepository();
+    final torrents = MockTorrentEngine();
+    final bytes = Uint8List.fromList([1, 2, 3]);
+    final paths = <String>[];
+    when(() => torrents.prepareTorrentFile(bytes)).thenAnswer((_) async =>
+      TorrentDraft(id: 'draft', name: 'collection', isMultiFile: false,
+        files: const [TorrentDraftFile(index: 0, path: 'file.bin', length: 3)]));
+    when(() => torrents.discardTorrentDraft('draft')).thenAnswer((_) async {});
+    mockClipboard(tester, null);
+    await tester.pumpWidget(ProviderScope(
+      overrides: [
+        pickTorrentFileProvider.overrideWithValue(() async => '/fixture/test.torrent'),
+        readTorrentFileProvider.overrideWithValue((path) async {
+          paths.add(path);
+          return bytes;
+        }),
+      ],
+      child: app(actions: actions, torrentEngine: torrents),
+    ));
+    tester.view.physicalSize = const Size(950, 650);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Add download'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Open .torrent'));
+    await tester.pump();
+    expect(paths, ['/fixture/test.torrent']);
+    await tester.pumpAndSettle();
+    expect(find.text('file.bin'), findsOneWidget);
+    expect(find.text('Start download'), findsOneWidget);
+    verify(() => torrents.prepareTorrentFile(bytes)).called(1);
+    verifyNever(() => torrents.prepareMagnet(any(), cancelled: any(named: 'cancelled')));
+    verifyNever(() => torrents.createTorrent(draftId: any(named: 'draftId'),
+      selected: any(named: 'selected'), directory: any(named: 'directory')));
+    verifyNever(() => actions.probeUrl(any()));
+  });
+
+  setUpAll(() {
+    registerFallbackValue(Future<void>.value());
+    registerFallbackValue(<int>{});
+  });
+
+  testWidgets('torrent rows follow engine events, not the create response', (tester) async {
+    final engine = MockPdmEngine();
+    final events = StreamController<DownloadEvent>();
+    const created = DownloadInfo(id: 'torrent-1', url: '', fileName: 'collection',
+      status: DownloadStatus.queued, downloadedBytes: 0, totalBytes: 1,
+      sourceKind: DownloadSourceKind.torrent, outputIsDirectory: true);
+    List<DownloadInfo> snapshot = [];
+    when(() => engine.events).thenAnswer((_) => events.stream);
+    when(() => engine.listDownloads()).thenAnswer((_) async => snapshot);
+    when(() => engine.dispose()).thenAnswer((_) async {});
+    when(() => engine.prepareMagnet(any(), cancelled: any(named: 'cancelled')))
+        .thenAnswer((_) async => TorrentDraft(id: 'draft', name: 'collection',
+          isMultiFile: true, files: const [TorrentDraftFile(index: 0, path: 'piece.bin', length: 1)]));
+    when(() => engine.createTorrent(draftId: 'draft', selected: any(named: 'selected'),
+      directory: any(named: 'directory'))).thenAnswer((_) async => created);
+    final source = EngineDownloadDatasource(engine: engine, downloadDirectory: '/fixture');
+    addTearDown(() async {
+      await source.dispose();
+      await events.close();
+    });
+    mockClipboard(tester, 'magnet:?xt=urn:btih:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa');
+    await pumpApp(tester, actions: MockDownloadRepository(), torrentEngine: engine,
+      downloadEvents: source.watchDownloads());
+    await tester.tap(find.text('Add download'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('OK'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Get file list'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Start download'));
+    await tester.pumpAndSettle();
+    expect(find.text('Add torrent'), findsNothing);
+    expect(find.text('collection'), findsNothing);
+
+    snapshot = [created];
+    events.add(const DownloadEvent.stateChanged(downloadId: 'torrent-1', status: DownloadStatus.queued));
+    await tester.pumpAndSettle();
+    expect(find.text('collection'), findsOneWidget);
+    expect(find.text('Queued'), findsOneWidget);
+    events.add(const DownloadEvent.completed(downloadId: 'torrent-1', filePath: '/fixture/new-name'));
+    await tester.pumpAndSettle();
+    expect(find.text('new-name'), findsOneWidget);
+    expect(find.text('Completed'), findsOneWidget);
+  });
+
+  testWidgets('Snail Mode explains the separate torrent limit', (tester) async {
+    await pumpApp(tester, actions: MockDownloadRepository(), torrentEngine: MockTorrentEngine());
+    expect(find.byTooltip('Snail Mode limits HTTP and stream downloads only. '
+      'Torrents use a separate queue with one active download.'), findsOneWidget);
+  });
+
   testWidgets('shows the download table with the FDM columns', (tester) async {
     await pumpApp(tester);
     expect(find.text('Ponta Download Manager'), findsOneWidget);
@@ -795,6 +999,117 @@ void main() {
     expect(calls, [
       ['xdg-open', filePath],
     ]);
+  });
+
+  testWidgets('a completed multi-file torrent opens its published folder', (tester) async {
+    final (:opener, :calls) = recordingOpener();
+    final dir = Directory.systemTemp.createTempSync('pdm-open-torrent-');
+    addTearDown(() => dir.deleteSync(recursive: true));
+    final output = Directory(p.join(dir.path, 'collection'))..createSync();
+    await pumpApp(tester, fileOpener: opener, downloads: [
+      Download(id: 'torrent-1', url: '', fileName: 'collection',
+        state: DownloadState.completed, totalBytes: 1, downloadedBytes: 1,
+        filePath: output.path, isTorrent: true, outputIsDirectory: true),
+    ]);
+    await tester.tap(find.byTooltip('Actions'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Open folder'));
+    await tester.pumpAndSettle();
+    expect(calls, [['xdg-open', output.path]]);
+  });
+
+  testWidgets('torrent details show verified progress without HTTP fields', (tester) async {
+    const torrent = Download(id: 'torrent-1', url: '', fileName: 'collection',
+      state: DownloadState.downloading, totalBytes: 2, downloadedBytes: 1,
+      isTorrent: true);
+    await pumpApp(tester, downloads: const [torrent]);
+    await tester.tap(find.text('collection').first);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('collection').last);
+    await tester.pumpAndSettle();
+    final panel = find.byType(DownloadDetailsPanel);
+    expect(find.descendant(of: panel, matching: find.text('50%')), findsOneWidget);
+    for (final label in ['Priority', 'Tags', 'File', 'PROGRESS', 'CONNECTIONS']) {
+      expect(find.descendant(of: panel, matching: find.text(label)), findsNothing);
+    }
+  });
+
+  testWidgets('a published torrent file has no HTTP or file mutation actions', (tester) async {
+    final dir = Directory.systemTemp.createTempSync('pdm-torrent-actions-');
+    addTearDown(() => dir.deleteSync(recursive: true));
+    final output = File(p.join(dir.path, 'fixture.bin'))..writeAsStringSync('a');
+    await pumpApp(tester, downloads: [
+      Download(id: 'torrent-1', url: '', fileName: 'fixture.bin',
+        state: DownloadState.completed, totalBytes: 1, downloadedBytes: 1,
+        filePath: output.path, isTorrent: true),
+    ]);
+    await tester.tap(find.byTooltip('Actions'));
+    await tester.pumpAndSettle();
+    for (final label in ['Rename file', 'Move to...', 'Delete file', 'Copy link',
+      'File integrity', 'Check for update', 'Add mirror', 'Add tag',
+      'Export selected downloads']) {
+      expect(find.text(label), findsNothing, reason: label);
+    }
+    expect(find.text('Open file'), findsOneWidget);
+    expect(find.text('Remove torrent'), findsOneWidget);
+  });
+
+  testWidgets('bulk delete removes torrent rows without deleting published files', (tester) async {
+    final dir = Directory.systemTemp.createTempSync('pdm-bulk-torrent-');
+    addTearDown(() => dir.deleteSync(recursive: true));
+    final torrentFile = File(p.join(dir.path, 'torrent.bin'))..writeAsStringSync('a');
+    final httpFile = File(p.join(dir.path, 'f.bin'))..writeAsStringSync('b');
+    final actions = MockDownloadRepository();
+    when(() => actions.deleteDownload(any(), deleteFile: any(named: 'deleteFile')))
+      .thenAnswer((_) async => const Right(unit));
+    await pumpApp(tester, actions: actions, downloads: [
+      completedWithFile(httpFile.path),
+      Download(id: 'torrent-1', url: '', fileName: 'torrent.bin',
+        state: DownloadState.completed, totalBytes: 1, downloadedBytes: 1,
+        filePath: torrentFile.path, isTorrent: true),
+    ]);
+    await tester.tap(find.text('f.bin').first);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('torrent.bin').first);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Delete'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Also delete the files from disk'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Delete').last);
+    await tester.pumpAndSettle();
+    verify(() => actions.deleteDownload('dl-1', deleteFile: true)).called(1);
+    verify(() => actions.deleteDownload('torrent-1', deleteFile: false)).called(1);
+  });
+
+  testWidgets('torrent publication conflict retries the same job at a corrected destination', (tester) async {
+    final engine = MockTorrentEngine();
+    final submitted = <(String, String, String)>[];
+    when(() => engine.retryTorrentPublication(any(), directory: any(named: 'directory'),
+      name: any(named: 'name'))).thenAnswer((invocation) async {
+        submitted.add((invocation.positionalArguments.single as String,
+          invocation.namedArguments[#directory] as String,
+          invocation.namedArguments[#name] as String));
+    });
+    await pumpApp(tester, actions: MockDownloadRepository(), torrentEngine: engine,
+      directoryPicker: () async => '/other', downloads: const [
+      Download(id: 'torrent-1', url: '', fileName: 'collection',
+        state: DownloadState.failed, totalBytes: 1, downloadedBytes: 1,
+        filePath: '/first/collection', isTorrent: true, outputIsDirectory: true,
+        errorCode: 'torrent-destination-taken'),
+    ]);
+    await tester.tap(find.byTooltip('Actions'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Retry publication…'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Browse'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField).last, 'collection-2');
+    await tester.tap(find.text('Retry publication'));
+    await tester.pumpAndSettle();
+    expect(submitted, [('torrent-1', '/other', 'collection-2')]);
+    expect(find.text('Failed'), findsOneWidget);
+    expect(find.text('collection-2'), findsNothing);
   });
 
   testWidgets('Show in folder opens the download folder', (tester) async {
@@ -1922,6 +2237,21 @@ void main() {
     expect(find.textContaining('PdmEngine disposed'), findsOneWidget);
     expect(find.text('New download'), findsNothing);
     verifyNever(() => actions.addDownload(any()));
+  });
+
+  testWidgets('Pause all includes queued and active torrent jobs', (tester) async {
+    const active = Download(id: 'active', url: '', fileName: 'collection',
+      state: DownloadState.downloading, totalBytes: 3, isTorrent: true);
+    final queued = active.copyWith(id: 'queued', state: DownloadState.queued);
+    final actions = MockDownloadRepository();
+    when(() => actions.pauseDownload(any())).thenAnswer((_) async => const Right(unit));
+    await pumpApp(tester, actions: actions, downloads: [active, queued]);
+    await tester.tap(find.byTooltip('Menu'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Pause all'));
+    await tester.pumpAndSettle();
+    verify(() => actions.pauseDownload('active')).called(1);
+    verify(() => actions.pauseDownload('queued')).called(1);
   });
 
   testWidgets('Pause all reports failed pauses', (tester) async {

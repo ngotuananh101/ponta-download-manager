@@ -123,6 +123,39 @@ class FakeEngine implements DownloadEngine {
 }
 
 void main() {
+  test('a pinned IPC client cannot replay an offer after desktop restart', () async {
+    final temp = await Directory.systemTemp.createTemp('pdm-torrent-ipc-');
+    addTearDown(() => temp.delete(recursive: true));
+    final socketPath = '${temp.path}/engine.sock';
+    final engine = FakeEngine();
+    var first = 0;
+    var second = 0;
+    final host = await EngineIpcHost.start(engine: engine, socketPath: socketPath,
+      offerTorrent: (_, _) async { first++; });
+    addTearDown(host.close);
+    final client = await IpcClient.connect(
+      channelFactory: () => UnixSocketTransport(socketPath: socketPath).connect(),
+      token: await File('$socketPath.token').readAsString(),
+    );
+    addTearDown(client.close);
+    final params = {
+      'id': 't1:1797552000000:0123456789abcdef0123456789abcdef',
+      'magnet': 'magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567',
+    };
+    expect(await client.request('torrent.offer', params), {'accepted': true});
+    await client.reconnect();
+    expect(await client.request('torrent.offer', params), {'accepted': true});
+    expect(first, 2);
+    await host.close();
+    final restarted = await EngineIpcHost.start(engine: engine, socketPath: socketPath,
+      offerTorrent: (_, _) async { second++; });
+    addTearDown(restarted.close);
+    await expectLater(client.reconnect(), throwsA(isA<DownloadError>()
+      .having((e) => e.code, 'code', IpcErrorCode.unauthorized)));
+    expect(second, 0);
+    expect(engine.calls, isEmpty);
+  });
+
   test('the app-hosted IPC server answers a real client', () async {
     final temp = await Directory.systemTemp.createTemp('pdm-ipc-host-');
     addTearDown(() => temp.delete(recursive: true));

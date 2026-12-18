@@ -25,6 +25,13 @@ _DownloadInfo _$DownloadInfoFromJson(Map<String, dynamic> json) =>
           const [],
       errorCode: json['errorCode'] as String?,
       errorMessage: json['errorMessage'] as String?,
+      sourceKind:
+          $enumDecodeNullable(
+            _$DownloadSourceKindEnumMap,
+            json['sourceKind'],
+          ) ??
+          DownloadSourceKind.http,
+      outputIsDirectory: json['outputIsDirectory'] as bool? ?? false,
     );
 
 Map<String, dynamic> _$DownloadInfoToJson(_DownloadInfo instance) =>
@@ -42,6 +49,8 @@ Map<String, dynamic> _$DownloadInfoToJson(_DownloadInfo instance) =>
       'tags': instance.tags,
       'errorCode': instance.errorCode,
       'errorMessage': instance.errorMessage,
+      'sourceKind': _$DownloadSourceKindEnumMap[instance.sourceKind]!,
+      'outputIsDirectory': instance.outputIsDirectory,
     };
 
 const _$DownloadStatusEnumMap = {
@@ -51,4 +60,9 @@ const _$DownloadStatusEnumMap = {
   DownloadStatus.completed: 'completed',
   DownloadStatus.failed: 'failed',
   DownloadStatus.cancelled: 'cancelled',
+};
+
+const _$DownloadSourceKindEnumMap = {
+  DownloadSourceKind.http: 'http',
+  DownloadSourceKind.torrent: 'torrent',
 };

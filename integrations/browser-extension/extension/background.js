@@ -5,10 +5,12 @@
 // substitute a fake.
 
 if (typeof importScripts === 'function') {
-  importScripts('network_playlist.js', 'playlist_capture.js');
+  importScripts('network_playlist.js', 'playlist_capture.js', 'torrent_bridge.js');
 }
 const playlistCaptureHelpers = typeof module !== 'undefined' && module.exports
   ? require('./playlist_capture.js') : globalThis;
+const torrentBridgeHelpers = typeof module !== 'undefined' && module.exports
+  ? require('./torrent_bridge.js') : globalThis;
 let playlistCapture;
 let activeViewVersion = 0;
 // Detected playlists can be downloaded only by selecting a current candidate.
@@ -1364,11 +1366,25 @@ function handleInterceptMessage(chromeApi, message, sender, sendResponse) {
   return true;
 }
 
-function handleMessage(chromeApi, message, sender, sendResponse) {
+function handleMessage(chromeApi, torrent, message, sender, sendResponse) {
   if (!message || typeof message.type !== 'string') {
     return false;
   }
   switch (message.type) {
+    case 'torrent.changed':
+      torrent.hint(message, sender);
+      return false;
+    case 'torrent.list':
+    case 'torrent.open': {
+      const isOpen = message.type === 'torrent.open';
+      const popupUrl = chromeApi.runtime.getURL?.('popup.html');
+      if (sender?.tab || (popupUrl && sender?.url !== popupUrl) ||
+          Object.keys(message).length !== (isOpen ? 2 : 1)) return false;
+      const action = isOpen ? torrent.open(message.token) : torrent.list();
+      action.then(sendResponse, () => sendResponse(isOpen ? {ok: false, code: 'torrent-outcome-unknown'} : {items: []}))
+        .catch(() => { /* The popup may have closed. */ });
+      return true;
+    }
     case 'playlist.capture.status': {
       playlistCapture.status().then((enabled) => sendResponse({enabled}));
       return true;
@@ -1421,6 +1437,10 @@ function setupExtension(chromeApi, options) {
   pendingProbes.clear();
   pendingIntercept.clear();
   handoffTimers = options?.timers || defaultTimers;
+  const torrent = torrentBridgeHelpers.createTorrentBridge(chromeApi, {
+    host: HOST_NAME, timers: handoffTimers, activeTab: () => activeTab(chromeApi),
+  });
+  torrent.setup();
   loadInterceptSetting(chromeApi);
   recoverHandoffs(chromeApi);
   playlistDownloadsEnabled = options?.playlistDownloadsEnabled ?? PLAYLIST_DOWNLOADS_ENABLED_BY_DEFAULT;
@@ -1447,8 +1467,22 @@ function setupExtension(chromeApi, options) {
     });
   });
 
-  chromeApi.contextMenus.onClicked.addListener((info) => {
+  chromeApi.contextMenus.onClicked.addListener((info, tab) => {
     const url = info.linkUrl || info.srcUrl;
+    if (/^magnet:/i.test(url)) {
+      if (info.menuItemId !== 'pdm-download-link' || !info.linkUrl || tab?.incognito) return;
+      torrent.contextOpen(url).then(({ok, code}) => {
+        if (ok) return;
+        const messages = {
+          'torrent-upgrade-required': 'Update PDM and its browser host to open torrents.',
+          'torrent-busy': 'Close the current PDM download prompt and try again.',
+          'torrent-outcome-unknown': 'PDM did not confirm whether the torrent prompt opened. Check PDM before trying again.',
+          'invalid-params': 'This magnet link is not supported.',
+        };
+        showError(chromeApi, messages[code] ?? 'Could not open the torrent prompt in PDM.');
+      });
+      return;
+    }
     if (!url) {
       return;
     }
@@ -1479,13 +1513,14 @@ function setupExtension(chromeApi, options) {
 
   if (chromeApi.runtime.onMessage) {
     chromeApi.runtime.onMessage.addListener((message, sender, sendResponse) => {
-      return handleMessage(chromeApi, message, sender, sendResponse);
+      return handleMessage(chromeApi, torrent, message, sender, sendResponse);
     });
   }
 
   if (chromeApi.tabs) {
     if (chromeApi.tabs.onRemoved) {
       chromeApi.tabs.onRemoved.addListener((tabId) => {
+        torrent.removeTab(tabId);
         clearMediaForTab(chromeApi, tabId);
       });
     }

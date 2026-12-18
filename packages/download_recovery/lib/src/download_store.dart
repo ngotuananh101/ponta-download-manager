@@ -1,9 +1,11 @@
 import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:download_api/download_api.dart';
 import 'package:sqlite3/sqlite3.dart';
 
 import 'download_record.dart';
+import 'torrent_record.dart';
 
 /// Thin SQLite repository for downloads and their segments (§9).
 /// The API is synchronous: SQLite writes are fast, and the callers
@@ -132,6 +134,7 @@ class DownloadStore {
         rethrow;
       }
     }
+    if (version < 7) _migrateToV7();
     _db.execute('''
       CREATE TABLE IF NOT EXISTS browser_handoffs (
         id TEXT PRIMARY KEY,
@@ -180,7 +183,181 @@ class DownloadStore {
     }
   }
 
+  static const _liveStatuses = "('queued', 'downloading', 'paused')";
+  static const _duplicateTorrent = 'duplicate live torrent';
+
+  void _migrateToV7() {
+    _db.execute('BEGIN IMMEDIATE;');
+    try {
+      // Check both ways a job can enter the live set: attaching a new child
+      // and updating an existing parent's status. SQLite serializes writers.
+      _db.execute('''
+        CREATE TABLE IF NOT EXISTS torrent_jobs (
+          download_id TEXT PRIMARY KEY NOT NULL
+            REFERENCES downloads(id) ON DELETE CASCADE,
+          info_hash TEXT NOT NULL CHECK (
+            length(info_hash) = 40 AND info_hash NOT GLOB '*[^0-9a-f]*'
+          ),
+          metainfo BLOB NOT NULL,
+          selected_indices TEXT NOT NULL,
+          workspace_path TEXT NOT NULL,
+          workspace_identity TEXT NOT NULL,
+          output_is_directory INTEGER NOT NULL CHECK (output_is_directory IN (0, 1)),
+          prepared_identity TEXT,
+          publication_destination TEXT,
+          publication_staging_path TEXT,
+          publication_staging_identity TEXT,
+          CHECK ((prepared_identity IS NULL) = (publication_destination IS NULL)),
+          CHECK ((publication_staging_path IS NULL) = (publication_staging_identity IS NULL)),
+          CHECK (prepared_identity IS NOT NULL OR publication_staging_path IS NULL)
+        );
+        CREATE TABLE IF NOT EXISTS torrent_staging_roots (
+          download_id TEXT NOT NULL REFERENCES torrent_jobs(download_id) ON DELETE CASCADE,
+          path TEXT NOT NULL,
+          identity TEXT NOT NULL,
+          PRIMARY KEY (download_id, path)
+        );
+        CREATE INDEX IF NOT EXISTS torrent_jobs_info_hash ON torrent_jobs(info_hash);
+        CREATE TRIGGER IF NOT EXISTS torrent_jobs_live_insert
+        BEFORE INSERT ON torrent_jobs
+        WHEN (SELECT status FROM downloads WHERE id = NEW.download_id) IN $_liveStatuses
+          AND EXISTS (
+            SELECT 1 FROM torrent_jobs AS job JOIN downloads AS download
+              ON download.id = job.download_id
+            WHERE job.info_hash = NEW.info_hash AND download.status IN $_liveStatuses
+              AND job.download_id != NEW.download_id
+          )
+        BEGIN SELECT RAISE(ABORT, '$_duplicateTorrent'); END;
+        CREATE TRIGGER IF NOT EXISTS torrent_jobs_live_retry
+        BEFORE UPDATE OF status ON downloads
+        WHEN NEW.status IN $_liveStatuses AND OLD.status NOT IN $_liveStatuses
+          AND EXISTS (
+            SELECT 1 FROM torrent_jobs AS current
+            JOIN torrent_jobs AS other ON other.info_hash = current.info_hash
+            JOIN downloads AS download ON download.id = other.download_id
+            WHERE current.download_id = NEW.id AND other.download_id != NEW.id
+              AND download.status IN $_liveStatuses
+          )
+        BEGIN SELECT RAISE(ABORT, '$_duplicateTorrent'); END;
+      ''');
+      _db.userVersion = 7;
+      _db.execute('COMMIT;');
+    } catch (_) {
+      _db.execute('ROLLBACK;');
+      rethrow;
+    }
+  }
+
+  /// Creates a torrent job. Either both rows commit or neither changes.
+  void saveTorrent(DownloadRecord download, TorrentRecord torrent) {
+    if (download.id != torrent.downloadId) {
+      throw ArgumentError('Torrent and download IDs must match');
+    }
+    _db.execute('BEGIN IMMEDIATE;');
+    try {
+      if (getDownload(download.id) != null) {
+        throw StateError('Download ID already exists');
+      }
+      upsertDownload(download);
+      _db.execute('''
+        INSERT INTO torrent_jobs (
+          download_id, info_hash, metainfo, selected_indices, workspace_path,
+          workspace_identity, output_is_directory, prepared_identity,
+          publication_destination, publication_staging_path, publication_staging_identity
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ''', [
+        download.id,
+        torrent.infoHash,
+        torrent.metainfo,
+        jsonEncode(torrent.selectedIndices.toList()..sort()),
+        torrent.workspacePath,
+        torrent.workspaceIdentity,
+        torrent.outputIsDirectory ? 1 : 0,
+        torrent.publication?.preparedIdentity,
+        torrent.publication?.destination,
+        torrent.publication?.stagingPath,
+        torrent.publication?.stagingIdentity,
+      ]);
+      _db.execute('COMMIT;');
+    } catch (error) {
+      _db.execute('ROLLBACK;');
+      if (error is SqliteException && _isDuplicateTorrent(error)) {
+        throw const DuplicateLiveTorrent();
+      }
+      rethrow;
+    }
+  }
+
+  void saveTorrentStagingRoot(String id, String path, String identity) {
+    _db.execute('INSERT INTO torrent_staging_roots VALUES (?, ?, ?)', [id, path, identity]);
+  }
+
+  List<({String path, String identity})> getTorrentStagingRoots(String id) => _db.select(
+    'SELECT path, identity FROM torrent_staging_roots WHERE download_id = ?', [id],
+  ).map((row) => (path: row['path'] as String, identity: row['identity'] as String)).toList();
+
+  void forgetTorrentStagingRoot(String id, String path, String identity) {
+    _db.execute('DELETE FROM torrent_staging_roots WHERE download_id = ? AND path = ? AND identity = ?',
+      [id, path, identity]);
+  }
+
+  void setTorrentPublication(String id, TorrentPublication? publication) {
+    _db.execute('''
+      UPDATE torrent_jobs SET prepared_identity = ?, publication_destination = ?,
+        publication_staging_path = ?, publication_staging_identity = ?
+      WHERE download_id = ?
+    ''', [
+      publication?.preparedIdentity, publication?.destination,
+      publication?.stagingPath, publication?.stagingIdentity, id,
+    ]);
+    if (_db.updatedRows != 1) throw StateError('Torrent job not found');
+  }
+
+  /// Reads the source discriminator without loading potentially large metainfo.
+  bool? torrentOutputIsDirectory(String id) {
+    final rows = _db.select(
+      'SELECT output_is_directory FROM torrent_jobs WHERE download_id = ?',
+      [id],
+    );
+    return rows.isEmpty ? null : rows.single['output_is_directory'] == 1;
+  }
+
+  TorrentRecord? getTorrent(String id) {
+    final rows = _db.select('SELECT * FROM torrent_jobs WHERE download_id = ?', [id]);
+    if (rows.isEmpty) return null;
+    final row = rows.single;
+    final preparedIdentity = row['prepared_identity'] as String?;
+    return TorrentRecord(
+      downloadId: id,
+      infoHash: row['info_hash'] as String,
+      metainfo: row['metainfo'] as Uint8List,
+      selectedIndices: (jsonDecode(row['selected_indices'] as String) as List)
+          .cast<int>().toSet(),
+      workspacePath: row['workspace_path'] as String,
+      workspaceIdentity: row['workspace_identity'] as String,
+      outputIsDirectory: row['output_is_directory'] == 1,
+      publication: preparedIdentity == null ? null : TorrentPublication(
+        preparedIdentity: preparedIdentity,
+        destination: row['publication_destination'] as String,
+        stagingPath: row['publication_staging_path'] as String?,
+        stagingIdentity: row['publication_staging_identity'] as String?,
+      ),
+    );
+  }
+
+  static bool _isDuplicateTorrent(SqliteException error) =>
+      error.extendedResultCode == 1811 && error.message == _duplicateTorrent;
+
   void upsertDownload(DownloadRecord record) {
+    try {
+      _upsertDownload(record);
+    } on SqliteException catch (error) {
+      if (_isDuplicateTorrent(error)) throw const DuplicateLiveTorrent();
+      rethrow;
+    }
+  }
+
+  void _upsertDownload(DownloadRecord record) {
     final now = DateTime.now().millisecondsSinceEpoch;
     _db.execute(
       '''

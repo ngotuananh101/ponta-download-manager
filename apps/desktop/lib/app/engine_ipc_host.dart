@@ -28,6 +28,7 @@ class EngineIpcHost {
     String? socketPath,
     bool? isWindows,
     Map<String, Object?> Function(Map<String, bool> edits)? syncExclusions,
+    Future<void> Function(String id, String magnet)? offerTorrent,
   }) async {
     final path = socketPath ?? defaultSocketPath();
     final token = _randomToken();
@@ -41,6 +42,7 @@ class EngineIpcHost {
       connections: await transport.listen(),
       token: token,
       syncExclusions: syncExclusions,
+      offerTorrent: offerTorrent,
     );
     String? portPath;
     if (transport is LoopbackTcpTransport) {

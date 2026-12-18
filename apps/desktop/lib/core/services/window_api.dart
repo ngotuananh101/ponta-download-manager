@@ -51,6 +51,9 @@ Future<void> initializeRunnerWindow({
 
 Window? currentWindow() => _adoptedWindow ?? _currentWindow();
 
+/// Resolve only the window already adopted by the application.
+Window? adoptedWindow() => _adoptedWindow;
+
 /// The window first resolved for this app, once one was found.
 Window? _adoptedWindow;
 

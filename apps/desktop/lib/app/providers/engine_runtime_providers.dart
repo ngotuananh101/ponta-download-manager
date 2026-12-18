@@ -9,6 +9,7 @@ import 'package:pdm/features/settings/presentation/providers/settings_controller
 import 'package:pdm_engine/pdm_engine.dart';
 
 import '../engine_ipc_host.dart';
+import '../torrent_prompt_coordinator.dart';
 
 /// The default download directory. A separate provider so the screen can read
 /// it without opening the engine.
@@ -33,6 +34,7 @@ final downloadDatasourceProvider = Provider<EngineDownloadDatasource>((ref) {
       downloadDirectory: ref.read(effectiveDownloadDirectoryProvider),
       maxConcurrentDownloads: settings.maxConcurrentDownloads,
       maxConnectionsPerDownload: settings.maxConnectionsPerDownload,
+      enableTorrents: PdmEngine.supportsTorrents,
     );
   }
 
@@ -49,10 +51,13 @@ final downloadDatasourceProvider = Provider<EngineDownloadDatasource>((ref) {
 /// The IPC server the browser extension's native host talks to.
 /// Started at app startup; closed on quit (and by onDispose).
 final engineIpcHostProvider = FutureProvider<EngineIpcHost>((ref) async {
+  final engine = ref.watch(downloadDatasourceProvider).engine;
   final host = EngineIpcHost.start(
-    engine: ref.watch(downloadDatasourceProvider).engine,
+    engine: engine,
     socketPath: ref.watch(engineIpcSocketPathProvider),
     syncExclusions: ref.read(appSettingsProvider.notifier).syncExclusions,
+    offerTorrent: engine.config.enableTorrents
+      ? ref.watch(torrentPromptCoordinatorProvider).offer : null,
   );
   ref.onDispose(
     () => unawaited(

@@ -17,7 +17,10 @@ Download downloadFromInfo(DownloadInfo info) {
     filePath: info.filePath,
     priority: info.priority,
     tags: info.tags,
+    errorCode: info.errorCode,
     errorMessage: info.errorMessage,
+    isTorrent: info.sourceKind == DownloadSourceKind.torrent,
+    outputIsDirectory: info.outputIsDirectory,
   );
 }
 
@@ -32,7 +35,7 @@ DownloadState _stateWithMissingCheck(DownloadInfo info) {
   final path = info.filePath;
   if (state == DownloadState.completed &&
       path != null &&
-      !File(path).existsSync()) {
+      !(info.outputIsDirectory ? Directory(path) : File(path)).existsSync()) {
     return DownloadState.missing;
   }
   return state;

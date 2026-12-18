@@ -138,8 +138,8 @@ class IpcChannel {
       } else {
         _sendError(IpcErrorCode.invalidMessage, 'Message is not a JSON object');
       }
-    } on FormatException catch (e) {
-      _sendError(IpcErrorCode.invalidMessage, e.message);
+    } on FormatException {
+      _sendError(IpcErrorCode.invalidMessage, 'Malformed IPC message');
     }
   }
 

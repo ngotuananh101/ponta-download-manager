@@ -310,6 +310,11 @@ class IpcClient {
     }
     _closed = true;
     _helloTimer?.cancel();
+    final hello = _helloCompleter;
+    _helloCompleter = null;
+    if (hello != null && !hello.isCompleted) {
+      hello.completeError(StateError('IpcClient closed'));
+    }
     await _subscription?.cancel();
     await _channel?.close();
     for (final pending in _pending.values) {
@@ -324,10 +329,17 @@ class IpcClient {
   }
 
   Future<void> _bind(IpcChannel channel, Duration helloTimeout) async {
-    await _subscription?.cancel();
-    await _channel?.close();
+    if (!_closed) {
+      await _subscription?.cancel();
+      await _channel?.close();
+    }
+    if (_closed) {
+      await channel.close();
+      throw StateError('IpcClient closed');
+    }
     _channel = channel;
-    _helloCompleter = Completer<void>();
+    final hello = Completer<void>();
+    _helloCompleter = hello;
     _subscription = channel.messages.listen(
       _onMessage,
       onDone: _handleChannelClosed,
@@ -342,12 +354,10 @@ class IpcClient {
         );
       }
     });
-    await channel.send({
-      'type': 'hello',
-      'v': ipcProtocolVersion,
-      'token': _token,
-    });
-    await _helloCompleter!.future;
+    await Future.wait<void>([
+      hello.future,
+      channel.send({'type': 'hello', 'v': ipcProtocolVersion, 'token': _token}),
+    ], eagerError: true);
   }
 
   void _onMessage(Map<String, Object?> message) {

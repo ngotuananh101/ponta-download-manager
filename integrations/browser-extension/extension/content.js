@@ -121,6 +121,19 @@ function collectMedia(doc) {
   return items;
 }
 
+function collectTorrentMagnets(doc) {
+  const magnets = new Set();
+  const encoder = new TextEncoder();
+  for (const link of doc.querySelectorAll('a[href]')) {
+    const href = link.getAttribute('href');
+    if (!href || href.length > 16384 || !/^magnet:\?/i.test(href) ||
+        encoder.encode(href).length > 16384) continue;
+    magnets.add(href);
+    if (magnets.size === 64) break;
+  }
+  return [...magnets];
+}
+
 let lastScan;
 function scanAndSend() {
   // After the extension is reloaded, the content script in an
@@ -146,9 +159,20 @@ function scanAndSend() {
 // In the real extension, scan once at load and re-scan (debounced)
 // when the DOM changes, so dynamically added media is picked up.
 if (typeof chrome !== 'undefined' && chrome.runtime?.id) {
-  chrome.runtime.onMessage?.addListener((message, sender) => {
-    if (sender.id !== chrome.runtime.id || message?.type !== 'media.rescan' ||
-        message.url !== document.location.href) return;
+  let torrentGeneration;
+  let torrentSignature;
+  const readMagnets = () => collectTorrentMagnets(document);
+  chrome.runtime.onMessage?.addListener((message, sender, reply) => {
+    if (sender.id !== chrome.runtime.id) return;
+    if (message?.type === 'torrent.scan' && typeof message.generation === 'string' &&
+        /^[\da-f]{32}$/.test(message.generation)) {
+      const magnets = readMagnets();
+      torrentGeneration = message.generation;
+      torrentSignature = JSON.stringify(magnets);
+      reply({type: 'torrent.discovered', generation: torrentGeneration, magnets});
+      return;
+    }
+    if (message?.type !== 'media.rescan' || message.url !== document.location.href) return;
     // The background cleared its list even if this document and its media stayed the same.
     lastScan = undefined;
     scanAndSend();
@@ -162,6 +186,14 @@ if (typeof chrome !== 'undefined' && chrome.runtime?.id) {
     scanTimer = setTimeout(() => {
       scanTimer = null;
       scanAndSend();
+      if (!torrentGeneration || !chrome.runtime?.id) return;
+      const signature = JSON.stringify(readMagnets());
+      if (signature === torrentSignature) return;
+      torrentSignature = signature;
+      try {
+        chrome.runtime.sendMessage({type: 'torrent.changed', generation: torrentGeneration},
+          () => { void chrome.runtime.lastError; });
+      } catch { /* Extension context was invalidated. */ }
     }, 500);
   };
   for (const event of ['loadedmetadata', 'resize', 'emptied', 'loadstart']) {
@@ -181,6 +213,7 @@ if (typeof chrome !== 'undefined' && chrome.runtime?.id) {
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = {
   collectMedia,
+  collectTorrentMagnets,
   isMediaUrl,
   mediaType,
   fileNameFromMediaUrl,

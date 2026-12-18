@@ -41,6 +41,30 @@ void main() {
   });
 
   group('DownloadInfo', () {
+    test('legacy snapshots default to HTTP and a file destination', () {
+      final restored = DownloadInfo.fromJson({
+        'id': 'old',
+        'url': 'https://example.test/file',
+        'fileName': 'file',
+        'status': 'paused',
+        'totalBytes': 12,
+      });
+      expect(restored.sourceKind, DownloadSourceKind.http);
+      expect(restored.outputIsDirectory, isFalse);
+    });
+
+    test('torrent snapshots preserve source kind and directory output', () {
+      const info = DownloadInfo(
+        id: 'torrent', url: '', fileName: 'files', status: DownloadStatus.queued,
+        totalBytes: 12, sourceKind: DownloadSourceKind.torrent, outputIsDirectory: true,
+      );
+      final json = info.toJson();
+      expect(json['sourceKind'], 'torrent');
+      expect(json['outputIsDirectory'], isTrue);
+      expect(json['url'], isEmpty);
+      expect(DownloadInfo.fromJson(json), info);
+    });
+
     test('round-trips through JSON', () {
       const info = DownloadInfo(
         id: 'd1',

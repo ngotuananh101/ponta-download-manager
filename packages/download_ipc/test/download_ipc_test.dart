@@ -84,7 +84,7 @@ void main() {
         final messages = await errors;
         expect(messages.single['type'], 'error');
         final error = messages.single['error'] as Map<String, Object?>;
-        expect(error['code'], 'invalid-message');
+        expect(error, {'code': 'invalid-message', 'message': 'Malformed IPC message'});
       },
     );
 
@@ -205,6 +205,9 @@ void main() {
     late FakeEngine engine;
     late StreamController<IpcChannel> connections;
     late IpcServer server;
+    late Future<void> Function(String, String) acceptTorrent;
+    const offerId = 't1:1797552000000:0123456789abcdef0123456789abcdef';
+    const magnet = 'magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567';
 
     setUp(() {
       engine = _PlaylistEngine();
@@ -212,6 +215,7 @@ void main() {
       server = IpcServer(
         engine: engine,
         connections: connections.stream,
+        offerTorrent: (id, magnet) => acceptTorrent(id, magnet),
         syncExclusions: (edits) => {
           'excludedSites': edits.keys.where((k) => edits[k]!).toList(),
           'otherPreference': 'must stay on desktop',
@@ -241,6 +245,58 @@ void main() {
       addTearDown(client.close);
       return client;
     }
+
+    test('torrent offer acknowledgement waits for acceptance, not engine work', () async {
+      final client = await connectClient();
+      final offered = Completer<(String, String)>();
+      final accepted = Completer<void>();
+      acceptTorrent = (id, value) {
+        offered.complete((id, value));
+        return accepted.future;
+      };
+      var replied = false;
+      final reply = client.request('torrent.offer', {'id': offerId, 'magnet': magnet})
+        .then((result) { replied = true; return result; });
+      // Attach the error handler even on a broken, early reply.
+      final check = expectLater(reply, completion({'accepted': true}));
+      expect(await offered.future.timeout(const Duration(seconds: 1)), (offerId, magnet));
+      expect(replied, isFalse);
+      accepted.complete();
+      await check;
+      expect(await engine.listDownloads(), isEmpty);
+    });
+
+    test('torrent offer rejects extra fields, malformed IDs, and overlong UTF-8', () async {
+      final client = await connectClient();
+      acceptTorrent = (_, _) async => fail('Invalid offer reached desktop');
+      for (final params in <Map<String, Object?>>[
+        {'id': offerId, 'magnet': magnet, 'Cookie': 'fixture'},
+        {'id': 'not-an-offer-id', 'magnet': magnet},
+        {'id': offerId, 'magnet': 'https://example.invalid/file'},
+        {'id': offerId, 'magnet': '$magnet&dn=${'é' * 8200}'},
+        {'id': offerId, 'magnet': 'magnet:?xt=urn:btmh:123'},
+      ]) {
+        await expectLater(client.request('torrent.offer', params), throwsA(
+          isA<DownloadError>().having((e) => e.code, 'code', IpcErrorCode.invalidParams),
+        ));
+      }
+    });
+
+    test('torrent offer errors preserve only known codes and fixed messages', () async {
+      final client = await connectClient();
+      for (final (code, expected) in [
+        ('torrent-not-ready', 'torrent-not-ready'),
+        ('torrent-busy', 'torrent-busy'),
+        ('torrent-unavailable', 'torrent-unavailable'),
+        (magnet, IpcErrorCode.internal),
+      ]) {
+        acceptTorrent = (_, _) async => throw DownloadError(code, magnet);
+        await expectLater(client.request('torrent.offer', {'id': offerId, 'magnet': magnet}), throwsA(
+          isA<DownloadError>().having((e) => e.code, 'code', expected)
+            .having((e) => e.message, 'message', isNot(contains(magnet))),
+        ));
+      }
+    });
 
     test(
       'settings sync accepts only canonical hostname changes, never arbitrary settings',
@@ -868,6 +924,27 @@ void main() {
         connectClient(token: 'wrong-token'),
         throwsA(isA<DownloadError>()),
       );
+    });
+
+    test('closing during reconnect discards a channel that arrives late', () async {
+      final lateChannel = Completer<IpcChannel>();
+      final (serverSide, clientSide) = createChannelPair();
+      final (unusedServer, unusedClient) = createChannelPair();
+      addTearDown(serverSide.close);
+      addTearDown(unusedServer.close);
+      addTearDown(unusedClient.close);
+      connections.add(serverSide);
+      var calls = 0;
+      final client = await IpcClient.connect(
+        channelFactory: () async => ++calls == 1 ? clientSide : lateChannel.future,
+        token: 'test-token',
+      );
+      final reconnect = client.reconnect(helloTimeout: const Duration(milliseconds: 20));
+      final check = expectLater(reconnect, throwsStateError);
+      await client.close();
+      lateChannel.complete(unusedClient);
+      await check;
+      expect(unusedClient.isClosed, isTrue);
     });
 
     test('reconnect resyncs the current downloads', () async {

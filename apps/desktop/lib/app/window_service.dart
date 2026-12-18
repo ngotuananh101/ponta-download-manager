@@ -18,6 +18,7 @@ import '../features/settings/presentation/providers/settings_controller.dart';
 import '../features/settings/providers/system_log_providers.dart';
 import '../features/downloads/presentation/providers/download_state.dart';
 import 'providers/engine_runtime_providers.dart';
+import 'torrent_prompt_coordinator.dart';
 import 'window_preferences.dart';
 import '../core/services/window_restore.dart';
 import '../core/services/linux_desktop_service.dart';
@@ -198,6 +199,7 @@ class WindowService extends _$WindowService {
   Future<void> quit() {
     if (_quitFuture != null) return _quitFuture!;
     _isQuitting = true;
+    ref.read(torrentPromptCoordinatorProvider).close();
     return _quitFuture = _finishQuit();
   }
 
@@ -211,10 +213,12 @@ class WindowService extends _$WindowService {
   ///
   /// Show, focus, and the frame/size work that makes a restored window
   /// actually paint live in [TrayRestore].
-  void _showWindow() {
-    if (currentWindow() == null) return;
+  void _showWindow() => restoreOwnedWindow();
+
+  void restoreOwnedWindow() {
+    if (_isQuitting || adoptedWindow() == null) return;
     final restore = _trayRestore ??= TrayRestore(
-      _WindowRestoreHost(currentWindow),
+      _WindowRestoreHost(adoptedWindow),
       log: _log.info,
     );
     restore.showFromTray();

@@ -191,6 +191,32 @@ browser authentication or install force policies. See
 [`integrations/browser-extension/README.md`](integrations/browser-extension/README.md)
 for platform limits and development setup.
 
+## BitTorrent
+
+Torrent downloads are currently enabled on Linux x64 desktop only. PDM
+accepts `btih` magnet links and local v1 `.torrent` files. Hybrid torrents
+work through their v1 metadata and hashes; v2-only torrents are not supported.
+
+- Paste a magnet in **Add download**, or choose **Open .torrent** to inspect a
+  local file without network access. In the extension, choose a detected link
+  under **Torrent links**, or use PDM's link context menu on a magnet. This
+  brings back PDM's own window and opens a prompt; detection does not launch a
+  download.
+- **Get file list** authorizes magnet metadata lookup. Trackers and peers can
+  see your IP address. Magnets without trackers may use read-only public DHT.
+  If that lookup finds private metadata, use the original `.torrent` file.
+  No browser credentials or referrer are passed along.
+- Choose files and a destination, then click **Start download**. PDM verifies
+  pieces before publishing selected files and never replaces an existing
+  destination. Interrupted jobs can resume after restart; paused jobs remain
+  paused. Removing a completed torrent from the list keeps its output.
+
+PDM uses one torrent transfer slot and one outbound TCP peer at a time. It
+neither uploads payload nor seeds after completion, and Snail Mode does not
+cap torrent traffic. Some swarms are not reachable with these limits. See
+[BitTorrent architecture](docs/architecture.md#121-bittorrent-offers) for
+network and staging details.
+
 ## Notes
 
 - The app id is `com.ponta.pdm`, matching the installed `.desktop` file

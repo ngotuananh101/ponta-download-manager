@@ -13,6 +13,17 @@ import pytest
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
 
+def test_desktop_packages_exact_dtorrent_notice():
+    desktop = REPO_ROOT / "apps" / "desktop"
+    asset = "assets/licenses/dtorrent_task_v2.txt"
+    pubspec = (desktop / "pubspec.yaml").read_text(encoding="utf-8")
+    flutter_assets = re.search(r"(?m)^flutter:\n(?:[ \t].*\n|\n)*?^  assets:\n((?:^    - [^\n]+\n)+)", pubspec)
+    assert flutter_assets is not None
+    assert f"    - {asset}" in flutter_assets.group(1).splitlines()
+    license_path = REPO_ROOT / "third_party" / "dtorrent_task_v2" / "LICENSE"
+    assert (desktop / asset).read_bytes() == license_path.read_bytes()
+
+
 def git(root, *args):
     return subprocess.check_output(["git", "-C", str(root), *args], text=True).strip()
 

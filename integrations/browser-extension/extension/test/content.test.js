@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const {collectMedia, mediaType, fileNameFromMediaUrl, scanAndSend} =
+const {collectMedia, collectTorrentMagnets, mediaType, fileNameFromMediaUrl, scanAndSend} =
   require('../content.js');
 
 function el(tag, attrs, children = []) {
@@ -27,6 +27,17 @@ function fakeDoc(elements, baseURI = 'https://example.com/page/') {
     },
   };
 }
+
+test('torrent scan collects bounded unique magnet anchors without reading their targets', () => {
+  const magnet = (index) => `magnet:?xt=urn:btih:${index.toString(16).padStart(40, '0')}`;
+  const first = magnet(1).replace('magnet:', 'MAGNET:');
+  const doc = fakeDoc([
+    el('a', {href: first}), el('a', {href: first}), el('a', {href: 'https://example.test/file.torrent'}),
+    el('a', {href: `magnet:?${'x'.repeat(16384)}`}), el('video', {href: magnet(2)}),
+    ...Array.from({length: 70}, (_, i) => el('a', {href: magnet(i + 3)})),
+  ]);
+  assert.deepEqual(collectTorrentMagnets(doc), [first, ...Array.from({length: 63}, (_, i) => magnet(i + 3))]);
+});
 
 test('mediaType classifies video and audio by extension', () => {
   assert.equal(mediaType('https://example.com/a.mp4'), 'video');

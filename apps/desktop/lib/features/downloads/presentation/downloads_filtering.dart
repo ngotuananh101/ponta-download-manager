@@ -117,7 +117,7 @@ bool _matchesFilter(Download d, DownloadFilter filter) {
     case DownloadFilter.completed:
       return d.state == DownloadState.completed;
     case DownloadFilter.torrent:
-      return _extension(d.fileName) == 'torrent';
+      return d.isTorrent || _extension(d.fileName) == 'torrent';
     case DownloadFilter.video:
       return _videoExtensions.contains(_extension(d.fileName));
     case DownloadFilter.music:

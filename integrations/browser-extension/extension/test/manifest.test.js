@@ -14,7 +14,7 @@ test('the manifest declares a background script for Firefox as well as a service
   // top level and uses no service-worker-only globals.
   assert.equal(manifest.background.service_worker, 'background.js');
   assert.deepEqual(manifest.background.scripts, [
-    'network_playlist.js', 'playlist_capture.js', 'background.js',
+    'network_playlist.js', 'playlist_capture.js', 'torrent_bridge.js', 'background.js',
   ]);
 });
 

@@ -6,6 +6,7 @@ import 'package:logging/logging.dart';
 import 'excluded_sites.dart';
 import 'ipc_channel.dart';
 import 'protocol.dart';
+import 'torrent_offer.dart';
 
 final _log = Logger('IpcServer');
 
@@ -24,6 +25,7 @@ class IpcServer {
     required Stream<IpcChannel> connections,
     required this.token,
     this.syncExclusions,
+    this.offerTorrent,
   }) : _engine = engine {
     _eventsSubscription = _engine.events.listen(_broadcastEvent);
     _connectionsSubscription = connections.listen(_handleConnection);
@@ -32,6 +34,7 @@ class IpcServer {
   final DownloadEngine _engine;
   final String token;
   final Map<String, Object?> Function(Map<String, bool> edits)? syncExclusions;
+  final Future<void> Function(String id, String magnet)? offerTorrent;
   late final StreamSubscription<DownloadEvent> _eventsSubscription;
   late final StreamSubscription<IpcChannel> _connectionsSubscription;
   final _clients = <_ClientConnection>[];
@@ -249,6 +252,33 @@ class _ClientConnection {
     }
   }
 
+  Future<Map<String, Object?>> _offerTorrent(Map<String, Object?> params) async {
+    final id = params['id'];
+    final magnet = params['magnet'];
+    if (params.length != 2 || id is! String || torrentOfferIssuedAt(id) == null ||
+        magnet is! String || !isTorrentOfferMagnet(magnet)) {
+      throw const DownloadError(IpcErrorCode.invalidParams, 'Invalid torrent offer.');
+    }
+    final offer = _server.offerTorrent;
+    if (offer == null || _server._closed) {
+      throw const DownloadError('torrent-unavailable', 'The torrent prompt is unavailable.');
+    }
+    try {
+      await offer(id, magnet);
+    } on DownloadError catch (e) {
+      throw switch (e.code) {
+        IpcErrorCode.invalidParams => const DownloadError(IpcErrorCode.invalidParams, 'Invalid torrent offer.'),
+        'torrent-not-ready' => const DownloadError('torrent-not-ready', 'The torrent prompt is not ready.'),
+        'torrent-busy' => const DownloadError('torrent-busy', 'Another download prompt is open.'),
+        'torrent-unavailable' => const DownloadError('torrent-unavailable', 'The torrent prompt is unavailable.'),
+        _ => const DownloadError(IpcErrorCode.internal, 'Could not confirm the torrent prompt.'),
+      };
+    } catch (_) {
+      throw const DownloadError(IpcErrorCode.internal, 'Could not confirm the torrent prompt.');
+    }
+    return {'accepted': true};
+  }
+
   String _handoffId(Map<String, Object?> params) {
     final id = params['handoffId'];
     if (id is! String || id.isEmpty || id.length > 128) {
@@ -266,6 +296,8 @@ class _ClientConnection {
   ) async {
     final engine = _server._engine;
     switch (method) {
+      case 'torrent.offer':
+        return _offerTorrent(params);
       case 'settings.exclusions.sync':
         final sync = _server.syncExclusions;
         if (sync == null) {

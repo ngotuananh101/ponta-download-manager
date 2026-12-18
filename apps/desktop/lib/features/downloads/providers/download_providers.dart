@@ -1,3 +1,5 @@
+import 'dart:typed_data';
+
 import 'package:download_api/download_api.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:fpdart/fpdart.dart';
@@ -14,6 +16,8 @@ final downloadRepositoryProvider = Provider<DownloadRepository>(
   (ref) =>
       throw StateError('Download repository must be bound at the app root'),
 );
+
+final torrentEngineProvider = Provider<TorrentEngine?>((ref) => null);
 
 final downloadsActionsProvider = Provider<DownloadsActions>((ref) {
   return DownloadsActions(ref.watch(downloadRepositoryProvider));
@@ -38,6 +42,12 @@ final readDownloadTextProvider = Provider<Future<String> Function(String)>(
 );
 final downloadFileExistsProvider = Provider<bool Function(String)>(
   (ref) => downloadFileExists,
+);
+final downloadDirectoryExistsProvider = Provider<bool Function(String)>(
+  (ref) => downloadDirectoryExists,
+);
+final readTorrentFileProvider = Provider<Future<Uint8List> Function(String)>(
+  (ref) => readLocalTorrent,
 );
 final suggestUniqueDownloadPathProvider = Provider<String Function(String)>(
   (ref) => suggestUniqueDownloadPath,

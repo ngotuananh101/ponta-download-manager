@@ -80,6 +80,7 @@ YtDlpProbeResult probeResult() {
 void main() {
   setUpAll(() {
     registerFallbackValue('');
+    registerFallbackValue(Duration.zero);
     registerFallbackValue(
       CreateDownloadRequest(
         url: 'http://127.0.0.1:9/f.bin',
@@ -125,6 +126,143 @@ void main() {
         downloadDirectory: '/tmp/dl',
       );
     }
+
+    const magnet = 'magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567';
+    const torrentId = 't1:1797552000000:0123456789abcdef0123456789abcdef';
+    const torrentMessage = {'type': 'torrent.offer', 'id': torrentId, 'magnet': magnet};
+    const torrentParams = {'id': torrentId, 'magnet': magnet};
+
+    test('torrent offers reject extra fields and oversized UTF-8 without launching', () async {
+      final replies = await runWith(host(factory: () async => fail('must not connect')), [
+        {...torrentMessage, 'Referer': 'https://example.invalid/'},
+        {...torrentMessage, 'magnet': '$magnet&dn=${'é' * 8200}'},
+        {...torrentMessage, 'id': 'invalid'},
+      ]);
+      expect(replies.map((reply) => reply['code']), everyElement('invalid-params'));
+    });
+
+    test('malformed native torrent input never enters logs', () async {
+      final records = <LogRecord>[];
+      final sub = Logger.root.onRecord.listen(records.add);
+      addTearDown(sub.cancel);
+      final frame = NativeMessageCodec.encode(torrentMessage);
+      frame[frame.length - 1] = 0x21;
+      final output = StreamController<List<int>>();
+      final received = output.stream.toList();
+      await host(factory: () async => fail('must not connect')).run(Stream.value(frame), output.sink);
+      await output.close();
+      expect(await received, isEmpty);
+      expect(records.map((record) => record.message), ['Dropping malformed native message']);
+    });
+
+    test('torrent offer retries explicit not-ready responses using the same ID', () async {
+      var requests = 0;
+      when(() => client.request('torrent.offer', torrentParams, any())).thenAnswer((_) async {
+        if (++requests == 1) throw const DownloadError('torrent-not-ready', magnet);
+        return {'accepted': true};
+      });
+      final replies = await runWith(host(), [torrentMessage]);
+      expect(replies.single, {'id': torrentId, 'ok': true});
+      expect(requests, 2);
+    });
+
+    test('torrent errors do not retry busy, quit, or old desktop', () async {
+      for (final (code, expected) in <(String, String)>[
+        ('torrent-busy', 'torrent-busy'),
+        ('torrent-unavailable', 'torrent-unavailable'),
+        (IpcErrorCode.unknownMethod, 'torrent-upgrade-required'),
+      ]) {
+        var requests = 0;
+        when(() => client.request('torrent.offer', torrentParams, any())).thenAnswer((_) async {
+          requests++;
+          throw DownloadError(code, magnet);
+        });
+        final replies = await runWith(host(), [torrentMessage]);
+        expect(replies.single['code'], expected);
+        expect(replies.single['message'], isNot(contains(magnet)));
+        expect(requests, 1);
+      }
+    });
+
+    test('lost torrent ACK can reconcile through the pinned IPC client', () async {
+      var requests = 0;
+      when(() => client.reconnect(helloTimeout: any(named: 'helloTimeout'))).thenAnswer((_) async {});
+      when(() => client.request('torrent.offer', torrentParams, any())).thenAnswer((_) async {
+        if (++requests == 1) throw const DownloadError(IpcErrorCode.timeout, magnet);
+        return {'accepted': true};
+      });
+      final replies = await runWith(host(), [torrentMessage]);
+      expect(replies.single, {'id': torrentId, 'ok': true});
+      expect(requests, 2);
+      verify(() => client.reconnect(helloTimeout: any(named: 'helloTimeout'))).called(1);
+    });
+
+    test('rejected pinned reconnect never opens a fresh desktop session', () async {
+      var connects = 0;
+      var requests = 0;
+      when(() => client.reconnect(helloTimeout: any(named: 'helloTimeout'))).thenThrow(
+        const DownloadError(IpcErrorCode.unauthorized, magnet),
+      );
+      when(() => client.request('torrent.offer', torrentParams, any())).thenAnswer((_) async {
+        requests++;
+        throw const DownloadError(IpcErrorCode.connectionClosed, magnet);
+      });
+      final replies = await runWith(host(factory: () async { connects++; return client; }), [torrentMessage]);
+      expect(replies.single['code'], 'torrent-outcome-unknown');
+      expect(replies.single['message'], isNot(contains(magnet)));
+      expect(connects, 1);
+      expect(requests, 1);
+    });
+
+    test('a repeated uncertain offer on the native port never switches desktop sessions', () async {
+      var connects = 0;
+      when(() => client.reconnect(helloTimeout: any(named: 'helloTimeout'))).thenThrow(
+        const DownloadError(IpcErrorCode.unauthorized, magnet),
+      );
+      when(() => client.request('torrent.offer', torrentParams, any())).thenThrow(
+        const DownloadError(IpcErrorCode.connectionClosed, magnet),
+      );
+      final replies = await runWith(host(factory: () async { connects++; return client; }),
+        [torrentMessage, torrentMessage]);
+      expect(replies.map((reply) => reply['code']), everyElement('torrent-outcome-unknown'));
+      expect(connects, 1);
+      verify(() => client.request('torrent.offer', torrentParams, any())).called(1);
+    });
+
+    test('torrent launch deadline never sends an offer through a late client', () async {
+      final lateClient = Completer<IpcClient>();
+      final output = StreamController<List<int>>();
+      final firstReply = NativeMessageCodec.decode(output.stream).first;
+      final native = NativeHost(clientFactory: () => lateClient.future, downloadDirectory: '/tmp/dl',
+        torrentOfferTimeout: const Duration(milliseconds: 20));
+      final run = native.run(Stream.value(NativeMessageCodec.encode(torrentMessage)), output.sink);
+      try {
+        expect((await firstReply.timeout(const Duration(seconds: 1)))['code'], 'torrent-unavailable');
+      } finally {
+        lateClient.complete(client);
+        await run;
+        await output.close();
+      }
+      verifyNever(() => client.request('torrent.offer', torrentParams, any()));
+      verify(() => client.close()).called(1);
+    });
+
+    test('torrent readiness deadline reports a known rejection, not an unknown outcome', () async {
+      when(() => client.request('torrent.offer', torrentParams, any())).thenThrow(
+        const DownloadError('torrent-not-ready', magnet),
+      );
+      final native = NativeHost(clientFactory: () async => client, downloadDirectory: '/tmp/dl',
+        torrentOfferTimeout: const Duration(milliseconds: 50));
+      final replies = await runWith(native, [torrentMessage]);
+      expect(replies.single['code'], 'torrent-not-ready');
+      verify(() => client.request('torrent.offer', torrentParams, any())).called(1);
+    });
+
+    test('torrent success needs an explicit acceptance flag', () async {
+      when(() => client.request('torrent.offer', torrentParams, any())).thenAnswer((_) async => {});
+      final replies = await runWith(host(), [torrentMessage]);
+      expect(replies.single['code'], 'torrent-outcome-unknown');
+    });
 
     const streamMessage = {
       'type': 'stream.download',

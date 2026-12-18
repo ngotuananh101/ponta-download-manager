@@ -206,6 +206,7 @@ class EngineDownloadDatasource {
         _downloads[downloadId] = current.copyWith(
           state: DownloadState.failed,
           bytesPerSecond: 0,
+          errorCode: code,
           errorMessage: message,
         );
         _emit();

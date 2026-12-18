@@ -20,11 +20,9 @@ enum DetailsTab { general, progress, connections }
 /// thumbnail on the left, name and info on the right, progress below),
 /// PROGRESS (a segment
 /// bitmap), CONNECTIONS (a table of connections: # / host / port /
-/// downloaded / progress, one row per segment; torrent downloads
-/// will list one row per peer in the same table). The PROGRESS
-/// and CONNECTIONS tabs fetch per-segment progress when they are
-/// opened and whenever the download's bytes change; GENERAL needs no
-/// segment data.
+/// downloaded / progress, one row per segment). PROGRESS and
+/// CONNECTIONS fetch HTTP segment data when opened and when bytes
+/// change. Torrents show verified progress on GENERAL only.
 class DownloadDetailsPanel extends ConsumerStatefulWidget {
   const DownloadDetailsPanel({
     super.key,
@@ -97,6 +95,7 @@ class _DownloadDetailsPanelState extends ConsumerState<DownloadDetailsPanel> {
     if (idChanged) {
       _segments = [];
     }
+    if (widget.download.isTorrent) _tab = DetailsTab.general;
     if ((idChanged || bytesChanged) && _tab != DetailsTab.general) {
       unawaited(_fetchSegments());
     }
@@ -168,8 +167,10 @@ class _DownloadDetailsPanelState extends ConsumerState<DownloadDetailsPanel> {
     return Row(
       children: [
         tab(DetailsTab.general, 'GENERAL'),
-        tab(DetailsTab.progress, 'PROGRESS'),
-        tab(DetailsTab.connections, 'CONNECTIONS'),
+        if (!widget.download.isTorrent) ...[
+          tab(DetailsTab.progress, 'PROGRESS'),
+          tab(DetailsTab.connections, 'CONNECTIONS'),
+        ],
         const Spacer(),
         IconButton(
           icon: const Icon(Icons.close, size: 18),
@@ -238,28 +239,30 @@ class _DownloadDetailsPanelState extends ConsumerState<DownloadDetailsPanel> {
                     labelStyle,
                     valueStyle,
                   ),
-                  const SizedBox(height: AppSpacing.s1),
-                  _buildLabelValue(
-                    'Priority',
-                    priorityLabel(download.priority),
-                    labelStyle,
-                    valueStyle,
-                  ),
-                  const SizedBox(height: AppSpacing.s1),
-                  _buildLabelValue(
-                    'Tags',
-                    download.tags.isEmpty ? '\u2014' : download.tags.join(', '),
-                    labelStyle,
-                    valueStyle,
-                  ),
-                  const SizedBox(height: AppSpacing.s1),
-                  _buildCopyRow(
-                    label: 'File',
-                    value: download.url,
-                    labelStyle: labelStyle,
-                    valueStyle: valueStyle,
-                    colorScheme: colorScheme,
-                  ),
+                  if (!download.isTorrent) ...[
+                    const SizedBox(height: AppSpacing.s1),
+                    _buildLabelValue(
+                      'Priority',
+                      priorityLabel(download.priority),
+                      labelStyle,
+                      valueStyle,
+                    ),
+                    const SizedBox(height: AppSpacing.s1),
+                    _buildLabelValue(
+                      'Tags',
+                      download.tags.isEmpty ? '\u2014' : download.tags.join(', '),
+                      labelStyle,
+                      valueStyle,
+                    ),
+                    const SizedBox(height: AppSpacing.s1),
+                    _buildCopyRow(
+                      label: 'File',
+                      value: download.url,
+                      labelStyle: labelStyle,
+                      valueStyle: valueStyle,
+                      colorScheme: colorScheme,
+                    ),
+                  ],
                 ],
               ),
             ),
