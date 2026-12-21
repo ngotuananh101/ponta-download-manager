@@ -66,6 +66,7 @@ test('torrent popup sends only an opaque token and never renders raw torrent dat
   finish({ok: false, code: 'torrent-outcome-unknown', message: magnet});
   await settle();
   expect(view.root.textContent).toContain('PDM did not confirm');
+  expect(view.find('#torrent-list output').hasAttribute('role')).toBe(false);
   expect(view.root.innerHTML).not.toContain(magnet);
   expect(action.disabled).toBe(true);
 });

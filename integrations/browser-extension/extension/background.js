@@ -1366,6 +1366,17 @@ function handleInterceptMessage(chromeApi, message, sender, sendResponse) {
   return true;
 }
 
+function handleTorrentPopup(chromeApi, torrent, message, sender, sendResponse) {
+  const isOpen = message.type === 'torrent.open';
+  const popupUrl = chromeApi.runtime.getURL?.('popup.html');
+  if (sender?.tab || (popupUrl && sender?.url !== popupUrl) ||
+      Object.keys(message).length !== (isOpen ? 2 : 1)) return false;
+  const action = isOpen ? torrent.open(message.token) : torrent.list();
+  action.then(sendResponse, () => sendResponse(isOpen ? {ok: false, code: 'torrent-outcome-unknown'} : {items: []}))
+    .catch(() => { /* The popup may have closed. */ });
+  return true;
+}
+
 function handleMessage(chromeApi, torrent, message, sender, sendResponse) {
   if (!message || typeof message.type !== 'string') {
     return false;
@@ -1375,16 +1386,8 @@ function handleMessage(chromeApi, torrent, message, sender, sendResponse) {
       torrent.hint(message, sender);
       return false;
     case 'torrent.list':
-    case 'torrent.open': {
-      const isOpen = message.type === 'torrent.open';
-      const popupUrl = chromeApi.runtime.getURL?.('popup.html');
-      if (sender?.tab || (popupUrl && sender?.url !== popupUrl) ||
-          Object.keys(message).length !== (isOpen ? 2 : 1)) return false;
-      const action = isOpen ? torrent.open(message.token) : torrent.list();
-      action.then(sendResponse, () => sendResponse(isOpen ? {ok: false, code: 'torrent-outcome-unknown'} : {items: []}))
-        .catch(() => { /* The popup may have closed. */ });
-      return true;
-    }
+    case 'torrent.open':
+      return handleTorrentPopup(chromeApi, torrent, message, sender, sendResponse);
     case 'playlist.capture.status': {
       playlistCapture.status().then((enabled) => sendResponse({enabled}));
       return true;

@@ -51,13 +51,18 @@ function createTorrentBridge(chromeApi, {host, timers, activeTab}) {
     chromeApi.windows?.onFocusChanged?.addListener(changeView);
   }
 
-  function readRows(state, magnets) {
+  function visibleMagnets(magnets) {
     const present = new Set();
     // Bound both the processed message and the retained distinct rows.
     for (const magnet of magnets.slice(0, TORRENT_ACTION_LIMIT)) {
       if (isTorrentMagnet(magnet)) present.add(magnet);
       if (present.size === TORRENT_ROW_LIMIT) break;
     }
+    return present;
+  }
+
+  function readRows(state, magnets) {
+    const present = visibleMagnets(magnets);
     for (const [magnet, row] of state.rows) {
       row.visible = present.has(magnet);
       if (!row.visible && !row.request && !row.accepted && !row.uncertain) state.rows.delete(magnet);

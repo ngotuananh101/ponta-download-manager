@@ -192,7 +192,7 @@ if (typeof chrome !== 'undefined' && chrome.runtime?.id) {
       torrentSignature = signature;
       try {
         chrome.runtime.sendMessage({type: 'torrent.changed', generation: torrentGeneration},
-          () => { void chrome.runtime.lastError; });
+          () => chrome.runtime.lastError);
       } catch { /* Extension context was invalidated. */ }
     }, 500);
   };

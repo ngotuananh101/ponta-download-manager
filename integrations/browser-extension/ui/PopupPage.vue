@@ -55,7 +55,7 @@ function openSettings() {
               <button type="button" class="button" :disabled="row.pending || row.closed" @click="openTorrent(row)">
                 {{ row.pending ? 'Opening…' : 'Open in PDM' }}
               </button>
-              <output v-if="row.detail" class="feedback" role="status">{{ row.detail }}</output>
+              <output v-if="row.detail" class="feedback">{{ row.detail }}</output>
             </div>
           </li>
         </ul>

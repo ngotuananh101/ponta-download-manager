@@ -47,6 +47,7 @@ Future<void> main(List<String> arguments) async {
     await _verifyTrackerLookup(fixture, policy, '$tlsTracker/redirect?fixture=pdm');
     await _verifyRejectedTracker(fixture, policy, '$tlsTracker/foreign?fixture=pdm');
     await _verifyRedirectRequests();
+    await _verifyRedirectPrivacy(fixture, tlsTracker);
     await _verifyCancellation(fixture, policy);
     await _verifyMetadataPeer(fixture, policy, '/oversize', 'closed:0', 'closed:0');
     await _verifyMetadataPeer(fixture, policy, '/at-limit', 'requested:1', 'closed:1');
@@ -137,6 +138,26 @@ bool _sameList<T>(List<T> a, List<T> b) {
 Future<void> _verifyRedirectRequests() async {
   if (await _fixtureStatus('/tls-checks') != '1:1:1:0') {
     throw StateError('Unexpected tracker redirect requests');
+  }
+}
+
+Future<void> _verifyRedirectPrivacy(TorrentMetadata fixture, String origin) async {
+  final client = HttpClient()..connectionTimeout = const Duration(seconds: 2);
+  try {
+    final hash = fixture.infoHash.replaceAllMapped(RegExp('..'), (match) => '%${match[0]}');
+    for (final path in ['redirect', 'foreign']) {
+      final url = Uri.parse('$origin/$path?fixture=pdm&info_hash=$hash&extra=discard');
+      final request = await client.getUrl(url);
+      request.followRedirects = false;
+      final response = await request.close().timeout(const Duration(seconds: 3));
+      final location = response.headers.value(HttpHeaders.locationHeader);
+      await response.drain<void>();
+      if (response.statusCode != HttpStatus.found || location == null || location.contains('extra=')) {
+        throw StateError('Fixture redirect must not reflect arbitrary query fields');
+      }
+    }
+  } finally {
+    client.close(force: true);
   }
 }
 

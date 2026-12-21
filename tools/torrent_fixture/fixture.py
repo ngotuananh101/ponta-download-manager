@@ -10,12 +10,14 @@ import tempfile
 import threading
 import time
 from pathlib import Path
-from urllib.parse import unquote_to_bytes, urlsplit
+from urllib.parse import quote_from_bytes, unquote_to_bytes, urlsplit
 
 import libtorrent as lt
 
 
 TRACKER_PORT = 8080
+# The internal Docker network tests plain HTTP announces and rejected TLS downgrades.
+TRACKER_ORIGIN = f"http://swarm:{TRACKER_PORT}"
 TLS_TRACKER_PORT = 8443
 PEER_PORT = 6881
 DHT_PORT = 6882
@@ -23,6 +25,11 @@ UDP_TRACKER_PORT = 6883
 OBSERVED_PEER_PORT = 6884
 METADATA_CHECK_PEER_PORT = 6885
 PIECE_SIZE = 16384
+FOREIGN_REDIRECT = "/foreign"
+DOWNGRADE_TARGET = "/unexpected"
+PRIVATE_ANNOUNCE = "/private-announce"
+HYBRID_ANNOUNCE = "/hybrid-announce"
+METADATA_MODES = {"/oversize": "oversize", "/at-limit": "limit", "/stalled-handshake": "stalled"}
 FILES = {
     b"first.bin": b"first" * 2001,
     b"middle.bin": b"middle" * 6201,
@@ -46,11 +53,37 @@ def make_info(name=b"fixture", files=FILES, *, padding=False):
         b"name": name,
         b"piece length": PIECE_SIZE,
         b"pieces": b"".join(
-            hashlib.sha1(contents[i:i + PIECE_SIZE]).digest()
+            # BEP 3 piece digests for synthetic content, not authentication.
+            hashlib.sha1(contents[i:i + PIECE_SIZE], usedforsecurity=False).digest()
             for i in range(0, len(contents), PIECE_SIZE)
         ),
         b"files": entries,
     }
+
+
+def dht_response(message, info_hash, compact_peer, compact_node):
+    if not isinstance(message, dict) or message.get(b"y") != b"q":
+        return None
+    transaction = message.get(b"t")
+    arguments = message.get(b"a")
+    if (not isinstance(transaction, bytes) or not transaction
+            or not isinstance(arguments, dict)
+            or not isinstance(arguments.get(b"id"), bytes)
+            or len(arguments[b"id"]) != 20
+            or message.get(b"ro") != 1):
+        return None
+    query = message.get(b"q")
+    if query == b"find_node":
+        target = arguments.get(b"target")
+        if not isinstance(target, bytes) or len(target) != 20:
+            return None
+        result = {b"nodes": compact_node}
+    elif query == b"get_peers" and arguments.get(b"info_hash") == info_hash:
+        # Synthetic BEP 5 response only. This read-only fixture never accepts announces.
+        result = {b"token": b"pdm-fixture-token", b"values": [compact_peer]}
+    else:
+        return None
+    return {b"t": transaction, b"y": b"r", b"r": result}
 
 
 def serve_synthetic_dht(server, info_hash, compact_peer, compact_node):
@@ -61,31 +94,9 @@ def serve_synthetic_dht(server, info_hash, compact_peer, compact_node):
             message = lt.bdecode(data)
         except RuntimeError:
             continue
-        if not isinstance(message, dict) or message.get(b"y") != b"q":
-            continue
-        query = message.get(b"q")
-        transaction = message.get(b"t")
-        arguments = message.get(b"a")
-        if (not isinstance(transaction, bytes) or not transaction
-                or not isinstance(arguments, dict)
-                or not isinstance(arguments.get(b"id"), bytes)
-                or len(arguments[b"id"]) != 20
-                or message.get(b"ro") != 1):
-            continue
-        if query == b"find_node":
-            target = arguments.get(b"target")
-            if not isinstance(target, bytes) or len(target) != 20:
-                continue
-            response = {b"t": transaction, b"y": b"r",
-                        b"r": {b"nodes": compact_node}}
-        elif query == b"get_peers" and arguments.get(b"info_hash") == info_hash:
-            response = {b"t": transaction, b"y": b"r", b"r": {
-                b"token": b"pdm-fixture-token",
-                b"values": [compact_peer],
-            }}
-        else:
-            continue
-        server.sendto(lt.bencode(response), address)
+        response = dht_response(message, info_hash, compact_peer, compact_node)
+        if response is not None:
+            server.sendto(lt.bencode(response), address)
 
 
 def serve_udp_tracker(server, info_hash, compact_peer):
@@ -217,118 +228,156 @@ class MetadataCheckPeer(socketserver.BaseRequestHandler):
             self.server.state = state
 
 
+def v1_info_hash(info):
+    # BEP 3 requires SHA-1 of the bencoded info dictionary, including for hybrid v1.
+    return hashlib.sha1(lt.bencode(info), usedforsecurity=False).digest()
+
+
+def payload_metainfo(path, info):
+    return lt.bencode({
+        b"announce": f"{TRACKER_ORIGIN}{path}?fixture=pdm".encode("ascii"),
+        b"info": info,
+    })
+
+
+def valid_announce(query, expected_hash):
+    fields = {key: unquote_to_bytes(value) for pair in query.split("&")
+              if "=" in pair for key, value in [pair.split("=", 1)]}
+    return fields.get("info_hash") == expected_hash and fields.get("fixture") == b"pdm"
+
+
+class TrackerState:
+    """One set of synthetic responses and observations shared by HTTP and HTTPS."""
+
+    def __init__(self, info, private_info, hybrid_root, compact_peer, observed, metadata_check):
+        self.observed = observed
+        self.metadata_check = metadata_check
+        self.tls_checks = dict.fromkeys(("/redirect", FOREIGN_REDIRECT, "/redirected", DOWNGRADE_TARGET), 0)
+        self.tls_lock = threading.Lock()
+        self.pending = threading.Event()
+        self.closed = threading.Event()
+        self.info_hash = v1_info_hash(info)
+        self.responses = {
+            "/ready": self.info_hash.hex().encode("ascii"),
+            "/metainfo": lt.bencode({b"info": info}),
+            "/transfer-metainfo": payload_metainfo("/transfer-announce", info),
+            "/empty-swarm-metainfo": payload_metainfo("/empty-swarm", info),
+            "/private-metainfo": payload_metainfo(PRIVATE_ANNOUNCE, private_info),
+            "/hybrid-metainfo": lt.bencode(hybrid_root),
+            "/stalled-payload-metainfo": payload_metainfo("/stalled-handshake", info),
+        }
+        observed_peer = compact_address(*observed.server_address)
+        self.announces = {
+            "/announce": (self.info_hash, compact_peer),
+            "/redirected": (self.info_hash, compact_peer),
+            DOWNGRADE_TARGET: (self.info_hash, compact_peer),
+            "/transfer-announce": (self.info_hash, observed_peer),
+            "/empty-swarm": (self.info_hash, b""),
+            PRIVATE_ANNOUNCE: (v1_info_hash(private_info), observed_peer),
+            HYBRID_ANNOUNCE: (v1_info_hash(hybrid_root[b"info"]), observed_peer),
+        }
+        encoded_hash = quote_from_bytes(self.info_hash, safe="")
+        self.redirects = {
+            FOREIGN_REDIRECT: TRACKER_ORIGIN + DOWNGRADE_TARGET,
+            "/redirect": f"/redirected?fixture=pdm&info_hash={encoded_hash}",
+        }
+
+    def observe(self, path):
+        if path in self.tls_checks:
+            with self.tls_lock:
+                self.tls_checks[path] += 1
+
+    def response(self, request):
+        path = request.path
+        if path in self.responses:
+            return self.responses[path]
+        if path in self.announces:
+            expected, peers = self.announces[path]
+            if not valid_announce(request.query, expected):
+                return lt.bencode({b"failure reason": b"Invalid fixture announce"})
+            return lt.bencode({b"interval": 300, b"peers": peers})
+        if path == "/piece-requests":
+            with self.observed.lock:
+                indices = ",".join(map(str, self.observed.requests))
+                self.observed.requests.clear()
+            return indices.encode("ascii")
+        if path == "/tls-checks":
+            with self.tls_lock:
+                return ":".join(map(str, self.tls_checks.values())).encode("ascii")
+        if path == "/stalled-state":
+            if self.closed.is_set():
+                return b"closed"
+            return b"pending" if self.pending.is_set() else b"idle"
+        return self.metadata_response(path)
+
+    def metadata_response(self, path):
+        peer = self.metadata_check
+        with peer.lock:
+            if path == "/metadata-peer-state":
+                return peer.state + (b":1" if peer.requested else b":0")
+            if path not in METADATA_MODES:
+                return None
+            peer.mode = METADATA_MODES[path]
+            peer.state = b"idle"
+            peer.requested = False
+        return lt.bencode({b"interval": 300, b"peers": compact_address(*peer.server_address)})
+
+
+class Tracker(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        request = urlsplit(self.path)
+        state = self.server.fixture
+        state.observe(request.path)
+        if request.path == "/stalled":
+            self.wait_for_close(state)
+            return
+        if request.path in state.redirects:
+            if not valid_announce(request.query, state.info_hash):
+                self.send_error(400)
+                return
+            # Never reflect the request query into a response header.
+            self.send_response(302)
+            self.send_header("Location", state.redirects[request.path])
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        response = state.response(request)
+        if response is None:
+            self.send_error(404)
+            return
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(response)))
+        self.end_headers()
+        self.wfile.write(response)
+
+    def wait_for_close(self, state):
+        state.pending.set()
+        self.connection.settimeout(6)
+        try:
+            if not self.connection.recv(1):
+                state.closed.set()
+        except ConnectionResetError:
+            state.closed.set()
+        except TimeoutError:
+            pass
+
+    def log_message(self, *_):
+        # Suppress the default request-line logger: announce URLs contain tracker query data.
+        pass
+
+
+def compact_address(ip, port):
+    return socket.inet_aton(ip) + port.to_bytes(2, "big")
+
+
 def main():
     ip = socket.gethostbyname(socket.gethostname())
-    compact_peer = socket.inet_aton(ip) + PEER_PORT.to_bytes(2, "big")
-    compact_dht_node = hashlib.sha1(b"pdm-dht-node").digest() + socket.inet_aton(ip) + DHT_PORT.to_bytes(2, "big")
+    compact_peer = compact_address(ip, PEER_PORT)
+    compact_dht_node = b"pdm-dht-node".ljust(20, b"\0") + compact_address(ip, DHT_PORT)
     info = make_info()
-    info_bytes = lt.bencode(info)
-    info_hash = hashlib.sha1(info_bytes).digest()
     metainfo = lt.bencode({b"info": info})
     private_info = make_info(b"private-fixture", padding=True)
     private_info[b"private"] = 1
-    private_hash = hashlib.sha1(lt.bencode(private_info)).digest()
-
-    def payload_metainfo(route, payload_info=info):
-        return lt.bencode({
-            b"announce": f"http://swarm:8080/{route}?fixture=pdm".encode("ascii"),
-            b"info": payload_info,
-        })
-
-    observed_peer = socket.inet_aton(ip) + OBSERVED_PEER_PORT.to_bytes(2, "big")
-    metadata_peer = socket.inet_aton(ip) + METADATA_CHECK_PEER_PORT.to_bytes(2, "big")
-    tls_checks = dict.fromkeys(("redirect", "foreign", "redirected", "unexpected"), 0)
-    tls_lock = threading.Lock()
-    pending_announce = threading.Event()
-    closed_announce = threading.Event()
-
-    class Tracker(http.server.BaseHTTPRequestHandler):
-        def do_GET(self):
-            request = urlsplit(self.path)
-            if request.path == "/ready":
-                response = info_hash.hex().encode("ascii")
-            elif request.path == "/metainfo":
-                response = metainfo
-            elif request.path == "/transfer-metainfo":
-                response = payload_metainfo("transfer-announce")
-            elif request.path == "/empty-swarm-metainfo":
-                response = payload_metainfo("empty-swarm")
-            elif request.path == "/private-metainfo":
-                response = payload_metainfo("private-announce", private_info)
-            elif request.path == "/hybrid-metainfo":
-                response = hybrid_metainfo
-            elif request.path == "/stalled-payload-metainfo":
-                response = payload_metainfo("stalled-handshake")
-            elif request.path == "/metadata-peer-state":
-                with metadata_check.lock:
-                    response = metadata_check.state + (b":1" if metadata_check.requested else b":0")
-            elif request.path in ("/oversize", "/at-limit", "/stalled-handshake"):
-                with metadata_check.lock:
-                    metadata_check.mode = {"/oversize": "oversize", "/at-limit": "limit",
-                                           "/stalled-handshake": "stalled"}[request.path]
-                    metadata_check.state = b"idle"
-                    metadata_check.requested = False
-                response = lt.bencode({b"interval": 300, b"peers": metadata_peer})
-            elif request.path == "/piece-requests":
-                with observed.lock:
-                    response = ",".join(map(str, observed.requests)).encode("ascii")
-                    observed.requests.clear()
-            elif request.path == "/stalled":
-                pending_announce.set()
-                self.connection.settimeout(6)
-                try:
-                    if not self.connection.recv(1):
-                        closed_announce.set()
-                except ConnectionResetError:
-                    closed_announce.set()
-                except TimeoutError:
-                    pass
-                return
-            elif request.path == "/stalled-state":
-                response = b"closed" if closed_announce.is_set() else (
-                    b"pending" if pending_announce.is_set() else b"idle"
-                )
-            elif request.path == "/tls-checks":
-                with tls_lock:
-                    response = ":".join(str(count) for count in tls_checks.values()).encode("ascii")
-            elif request.path in ("/redirect", "/foreign"):
-                with tls_lock:
-                    tls_checks[request.path[1:]] += 1
-                if request.path == "/foreign":
-                    location = f"http://swarm:{TRACKER_PORT}/unexpected?{request.query}"
-                else:
-                    location = f"/redirected?{request.query}"
-                self.send_response(302)
-                self.send_header("Location", location)
-                self.send_header("Content-Length", "0")
-                self.end_headers()
-                return
-            elif request.path in ("/announce", "/redirected", "/unexpected",
-                                  "/transfer-announce", "/empty-swarm", "/private-announce",
-                                  "/hybrid-announce"):
-                if request.path in ("/redirected", "/unexpected"):
-                    with tls_lock:
-                        tls_checks[request.path[1:]] += 1
-                query = {key: unquote_to_bytes(value) for pair in request.query.split("&")
-                         if "=" in pair for key, value in [pair.split("=", 1)]}
-                expected_hash = {"/private-announce": private_hash,
-                                 "/hybrid-announce": hybrid_hash}.get(request.path, info_hash)
-                if query.get("info_hash") != expected_hash or query.get("fixture") != b"pdm":
-                    response = lt.bencode({b"failure reason": b"Invalid fixture announce"})
-                else:
-                    peers = {"/transfer-announce": observed_peer, "/private-announce": observed_peer,
-                             "/hybrid-announce": observed_peer, "/empty-swarm": b""}.get(request.path, compact_peer)
-                    response = lt.bencode({b"interval": 300, b"peers": peers})
-            else:
-                self.send_error(404)
-                return
-            self.send_response(200)
-            self.send_header("Content-Length", str(len(response)))
-            self.end_headers()
-            self.wfile.write(response)
-
-        def log_message(self, *_):
-            pass
 
     with tempfile.TemporaryDirectory() as directory:
         for root in ("fixture", "private-fixture", "hybrid-fixture"):
@@ -347,12 +396,10 @@ def main():
         for filename in sorted(FILES):
             hybrid_files.add_file(f"hybrid-fixture/{filename.decode('ascii')}", len(FILES[filename]))
         hybrid = lt.create_torrent(hybrid_files, PIECE_SIZE, 0)
-        hybrid.add_tracker("http://swarm:8080/hybrid-announce?fixture=pdm")
+        hybrid.add_tracker(f"{TRACKER_ORIGIN}{HYBRID_ANNOUNCE}?fixture=pdm")
         lt.set_piece_hashes(hybrid, directory)
         hybrid_root = hybrid.generate()
         hybrid_metainfo = lt.bencode(hybrid_root)
-        hybrid_info = hybrid_root[b"info"]
-        hybrid_hash = hashlib.sha1(lt.bencode(hybrid_info)).digest()
         handles = [session.add_torrent({
             "ti": lt.torrent_info(source),
             "save_path": directory,
@@ -386,6 +433,10 @@ def main():
             metadata_check.state = b"idle"
             metadata_check.requested = False
             threading.Thread(target=metadata_check.serve_forever, daemon=True).start()
+            tracker.fixture = https.fixture = TrackerState(
+                info, private_info, hybrid_root, compact_peer, observed, metadata_check,
+            )
+            info_hash = tracker.fixture.info_hash
             https.socket = tls.wrap_socket(https.socket, server_side=True)
             threading.Thread(target=https.serve_forever, daemon=True).start()
             dht.bind((ip, DHT_PORT))
