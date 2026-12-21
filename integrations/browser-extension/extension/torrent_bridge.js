@@ -19,6 +19,16 @@ function isTorrentMagnet(value) {
   }
 }
 
+function visibleMagnets(magnets) {
+  const present = new Set();
+  // Bound both the processed message and the retained distinct rows.
+  for (const magnet of magnets.slice(0, TORRENT_ACTION_LIMIT)) {
+    if (isTorrentMagnet(magnet)) present.add(magnet);
+    if (present.size === TORRENT_ROW_LIMIT) break;
+  }
+  return present;
+}
+
 function createTorrentBridge(chromeApi, {host, timers, activeTab}) {
   const tabs = new Map();
   let view = 0;
@@ -49,16 +59,6 @@ function createTorrentBridge(chromeApi, {host, timers, activeTab}) {
     chromeApi.tabs?.onReplaced?.addListener((_, oldId) => invalidate(oldId, false));
     chromeApi.tabs?.onActivated?.addListener(changeView);
     chromeApi.windows?.onFocusChanged?.addListener(changeView);
-  }
-
-  function visibleMagnets(magnets) {
-    const present = new Set();
-    // Bound both the processed message and the retained distinct rows.
-    for (const magnet of magnets.slice(0, TORRENT_ACTION_LIMIT)) {
-      if (isTorrentMagnet(magnet)) present.add(magnet);
-      if (present.size === TORRENT_ROW_LIMIT) break;
-    }
-    return present;
   }
 
   function readRows(state, magnets) {
